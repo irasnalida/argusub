@@ -1,0 +1,86 @@
+mod actions;
+mod editor;
+mod theme;
+mod ui;
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext, Bounds, Focusable, KeyBinding, Point, Size, TitlebarOptions, WindowBounds,
+    WindowKind, WindowOptions, px,
+};
+
+use actions::*;
+use editor::Editor;
+
+const WIDTH: f32 = 1280.;
+const HEIGHT: f32 = 820.;
+
+fn main() {
+    let path = std::env::args_os().nth(1).map(PathBuf::from);
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("right", StepForward, Some("SubtitleEditor")),
+            KeyBinding::new("left", StepBack, Some("SubtitleEditor")),
+            KeyBinding::new("shift-right", StepForward10, Some("SubtitleEditor")),
+            KeyBinding::new("shift-left", StepBack10, Some("SubtitleEditor")),
+            KeyBinding::new("space", TogglePlay, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
+        ]);
+
+        let mut width = WIDTH;
+        let mut height = HEIGHT;
+        let mut origin = Point {
+            x: px(0.),
+            y: px(0.),
+        };
+        if let Some(display) = cx.primary_display() {
+            let visible = display.visible_bounds();
+            let available_width = (f32::from(visible.size.width) - 8.0).max(900.0);
+            let available_height = (f32::from(visible.size.height) - 8.0).max(560.0);
+            width = width.min(available_width);
+            height = height.min(available_height);
+            origin = Point {
+                x: visible.origin.x + px((f32::from(visible.size.width) - width) / 2.0),
+                y: visible.origin.y + px((f32::from(visible.size.height) - height) / 2.0),
+            };
+        }
+        let bounds = Bounds {
+            origin,
+            size: Size {
+                width: px(width),
+                height: px(height),
+            },
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("argusub".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            show: true,
+            focus: true,
+            is_resizable: true,
+            window_min_size: Some(Size {
+                width: px(900.),
+                height: px(560.),
+            }),
+            kind: WindowKind::Normal,
+            ..Default::default()
+        };
+
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(Editor::new);
+            if let Some(path) = path.clone() {
+                view.update(cx, |editor, cx| editor.open(path, window, cx));
+            }
+            let handle = view.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+            view
+        })
+        .expect("opening the editor window");
+        cx.activate(true);
+    });
+}

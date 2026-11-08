@@ -1,0 +1,48 @@
+[package]
+name = "gpui_video"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+license = "Apache-2.0"
+description = "Video surface for GPUI Fast on Windows: FFmpeg D3D11VA decode presented through a DirectComposition swap chain"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[[example]]
+name = "player"
+path = "examples/player.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+# GPUI Fast's `gpui` (crates/gpui). The composition API used here
+# (`Window::enable_window_composition`, `WindowComposition`, ...) only exists in
+# this fork, not in upstream GPUI.
+gpui.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Needs FFmpeg development libraries at build time; see README.md.
+ffmpeg-next = "9"
+# Audio output and the lock-free ring buffer between its worker and the
+# sound card callback.
+cpal = "0.18"
+ringbuf = "0.5"
+parking_lot = "0.12"
+# Must resolve to the same `windows` version gpui_windows uses (the workspace
+# one): the DirectComposition visual it hands out is that version's `IUnknown`.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[dev-dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
