@@ -15,7 +15,10 @@ pub enum HwStep {
     /// A packet was consumed but no video frame is ready yet.
     PacketRead,
     /// `HwDecoder::frame` holds a new frame.
-    Frame { frame_idx: usize, pts_us: i64 },
+    Frame {
+        frame_idx: usize,
+        pts_us: i64,
+    },
     Eof,
 }
 
@@ -76,11 +79,9 @@ impl HwDecoder {
         if !is_hw_active {
             // D3D11VA does not support frame threading; software decoding wants
             // all the threads it can get.
-            codec_context.set_threading(ffmpeg::codec::threading::Config {
-                kind: ffmpeg::codec::threading::Type::Frame,
-                count: 0,
-                ..Default::default()
-            });
+            codec_context.set_threading(ffmpeg::codec::threading::Config::kind(
+                ffmpeg::codec::threading::Type::Frame,
+            ));
         }
 
         let decoder = codec_context

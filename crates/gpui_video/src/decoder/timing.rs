@@ -42,10 +42,7 @@ pub fn compute_scaled_size(source_w: u32, source_h: u32, box_w: u32, box_h: u32)
     let scale = (box_w as f64 / source_w as f64)
         .min(box_h as f64 / source_h as f64)
         .min(1.0);
-    (
-        even(source_w as f64 * scale),
-        even(source_h as f64 * scale),
-    )
+    (even(source_w as f64 * scale), even(source_h as f64 * scale))
 }
 
 pub fn seek_input(input: &mut ffmpeg::format::context::Input, target_us: i64) -> Result<()> {

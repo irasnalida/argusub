@@ -264,9 +264,7 @@ fn session(
             input.duration()
         } else {
             let time_base = stream.time_base();
-            (i128::from(stream.duration().max(0))
-                * i128::from(time_base.numerator())
-                * 1_000_000
+            (i128::from(stream.duration().max(0)) * i128::from(time_base.numerator()) * 1_000_000
                 / i128::from(time_base.denominator().max(1))) as i64
         };
 
@@ -291,7 +289,9 @@ fn session(
     shared.duration_us.store(duration_us, Ordering::Relaxed);
     shared.width.store(width, Ordering::Relaxed);
     shared.height.store(height, Ordering::Relaxed);
-    shared.hw_active.store(hw_decoder.is_hw_active, Ordering::Relaxed);
+    shared
+        .hw_active
+        .store(hw_decoder.is_hw_active, Ordering::Relaxed);
 
     let display_box = shared.display_size();
     let mut control = Control {
@@ -312,12 +312,8 @@ fn session(
         .cache_threads
         .store(sw_engine.threads, Ordering::Relaxed);
     let (scaled_width, scaled_height) = sw_engine.scaled_size();
-    shared
-        .scaled_width
-        .store(scaled_width, Ordering::Relaxed);
-    shared
-        .scaled_height
-        .store(scaled_height, Ordering::Relaxed);
+    shared.scaled_width.store(scaled_width, Ordering::Relaxed);
+    shared.scaled_height.store(scaled_height, Ordering::Relaxed);
     sw_engine.update_display_box(display_box, shared);
 
     let mut presenter = FramePresenter::default();
@@ -359,7 +355,9 @@ fn session(
             anchor = None;
 
             if control.presented_frame != Some(control.current_frame) {
-                if let Some(cached) = sw_engine.get_or_decode_frame(control.current_frame, shared)? {
+                if let Some(cached) =
+                    sw_engine.get_or_decode_frame(control.current_frame, shared)?
+                {
                     if cached.frame_index < control.current_frame && sw_engine.eof {
                         control.current_frame = cached.frame_index;
                         shared
@@ -367,9 +365,7 @@ fn session(
                             .store(cached.frame_index + 1, Ordering::Relaxed);
                     }
                     present_cached(&mut renderer, &cached, control.display_box)?;
-                    shared
-                        .position_us
-                        .store(cached.pts_us, Ordering::Relaxed);
+                    shared.position_us.store(cached.pts_us, Ordering::Relaxed);
                     shared
                         .current_frame
                         .store(cached.frame_index, Ordering::Relaxed);
@@ -517,12 +513,7 @@ impl FramePresenter {
         match frame.format() {
             Pixel::D3D11 => {
                 let (texture, slice) = crate::hw::frame_texture(frame)?;
-                renderer.present_texture(
-                    &texture,
-                    slice,
-                    (frame.width(), frame.height()),
-                    colors,
-                )
+                renderer.present_texture(&texture, slice, (frame.width(), frame.height()), colors)
             }
             Pixel::NV12 => renderer.present_nv12(frame, colors),
             _ => {

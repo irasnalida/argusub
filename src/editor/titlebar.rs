@@ -45,9 +45,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Item {
                     label: "Play / Pause",
                     shortcut: "Space",
-                    run: |editor, window, cx| {
-                        editor.on_toggle_play(&TogglePlay, window, cx)
-                    },
+                    run: |editor, window, cx| editor.on_toggle_play(&TogglePlay, window, cx),
                 },
                 Sep,
                 Item {
@@ -58,23 +56,17 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Item {
                     label: "Step Forward",
                     shortcut: "Right",
-                    run: |editor, window, cx| {
-                        editor.on_step_forward(&StepForward, window, cx)
-                    },
+                    run: |editor, window, cx| editor.on_step_forward(&StepForward, window, cx),
                 },
                 Item {
                     label: "Back 10 Frames",
                     shortcut: "Shift+Left",
-                    run: |editor, window, cx| {
-                        editor.on_step_back10(&StepBack10, window, cx)
-                    },
+                    run: |editor, window, cx| editor.on_step_back10(&StepBack10, window, cx),
                 },
                 Item {
                     label: "Forward 10 Frames",
                     shortcut: "Shift+Right",
-                    run: |editor, window, cx| {
-                        editor.on_step_forward10(&StepForward10, window, cx)
-                    },
+                    run: |editor, window, cx| editor.on_step_forward10(&StepForward10, window, cx),
                 },
             ],
         ),
@@ -82,6 +74,15 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
 }
 
 impl Editor {
+    fn window_title(&self) -> String {
+        self.video_path
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .and_then(|name| name.to_str())
+            .map(|name| format!("argusub — {name}"))
+            .unwrap_or_else(|| "argusub".to_string())
+    }
+
     pub(super) fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.open_menu;
 
@@ -125,9 +126,7 @@ impl Editor {
                         )
                         // Once one menu is open, hovering a neighbour switches to it.
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered
-                                && this.open_menu.is_some()
-                                && this.open_menu != Some(index)
+                            if *hovered && this.open_menu.is_some() && this.open_menu != Some(index)
                             {
                                 this.open_menu = Some(index);
                                 cx.notify();
@@ -181,13 +180,11 @@ impl Editor {
                             .hover(|style| style.bg(rgb(PANEL_HI)))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(
-                                    move |this, _: &MouseDownEvent, window, cx| {
-                                        this.open_menu = None;
-                                        run(this, window, cx);
-                                        cx.notify();
-                                    },
-                                ),
+                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                    this.open_menu = None;
+                                    run(this, window, cx);
+                                    cx.notify();
+                                }),
                             )
                             .child(label)
                             .child(div().text_color(rgb(TEXT_DIM)).child(shortcut))

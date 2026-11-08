@@ -1,0 +1,88 @@
+//! Playback commands and the action handlers that invoke them.
+
+use gpui::{Context, PathPromptOptions, Window};
+
+use crate::actions::*;
+
+use super::Editor;
+
+impl Editor {
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.step_frames(delta);
+            cx.notify();
+        }
+    }
+
+    fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.toggle_pause();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_step_forward(
+        &mut self,
+        _: &StepForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(1, cx);
+    }
+
+    pub(super) fn on_step_back(&mut self, _: &StepBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    pub(super) fn on_step_forward10(
+        &mut self,
+        _: &StepForward10,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(10, cx);
+    }
+
+    pub(super) fn on_step_back10(
+        &mut self,
+        _: &StepBack10,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(-10, cx);
+    }
+
+    pub(super) fn on_toggle_play(
+        &mut self,
+        _: &TogglePlay,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_play(cx);
+    }
+
+    pub(super) fn on_open_file(
+        &mut self,
+        _: &OpenFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = window.window_handle();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |editor, cx| editor.open(path, window, cx));
+                });
+            }
+        })
+        .detach();
+    }
+}

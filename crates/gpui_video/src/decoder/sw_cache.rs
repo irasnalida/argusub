@@ -154,7 +154,8 @@ impl SwCacheEngine {
         (self.scaled_w, self.scaled_h)
     }
 
-    pub fn update_display_box(&mut self, display_box: (u32, u32), shared: &Shared) -> bool {        let (new_w, new_h) =
+    pub fn update_display_box(&mut self, display_box: (u32, u32), shared: &Shared) -> bool {
+        let (new_w, new_h) =
             compute_scaled_size(self.src_w, self.src_h, display_box.0, display_box.1);
         if (new_w, new_h) != (self.scaled_w, self.scaled_h) {
             self.scaled_w = new_w;
