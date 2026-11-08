@@ -1,4 +1,0 @@
-[env]
-FFMPEG_DIR = "H:/.dev/vcpkg/installed/x64-windows"
-LIBASS_DIR = "H:/.dev/vcpkg/installed/x64-windows"
-LIBCLANG_PATH = "C:/Program Files/LLVM/bin/"
