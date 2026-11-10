@@ -32,7 +32,7 @@ pub struct Editor {
     pub(super) player: Option<VideoSurface>,
     pub(super) status: SharedString,
     open_menu: Option<usize>,
-    video_fixed_size: Option<(f32, f32)>,
+    video_display_size: Option<(f32, f32)>,
     play_ticker_gen: u64,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     video_path: Option<PathBuf>,
@@ -51,7 +51,7 @@ impl Editor {
             player: None,
             status: "Press Ctrl+O to open a video".into(),
             open_menu: None,
-            video_fixed_size: None,
+            video_display_size: None,
             play_ticker_gen: 0,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
@@ -62,7 +62,7 @@ impl Editor {
         if let Some(player) = self.player.take() {
             player.close(window).ok();
         }
-        self.video_fixed_size = None;
+        self.video_display_size = None;
         match VideoSurface::open_paused(window, &path) {
             Ok(player) => {
                 self.status = format!("Loaded: {}", path.display()).into();
@@ -111,14 +111,17 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
 
-        // Fit the video once, the first time it is shown; later window
-        // resizes never change this size.
-        if self.video_fixed_size.is_none()
+        // Size the video once, the first time it is shown; later window
+        // resizes never change this size. This mirrors Aegisub's fixed-size
+        // docked canvas: source resolution at the default zoom, reduced once
+        // when the video is large relative to the window.
+        if self.video_display_size.is_none()
             && let Some(player) = &self.player
         {
-            self.video_fixed_size = video_pane::fitted_size(viewport, player.video_size());
+            self.video_display_size =
+                video_pane::initial_display_size(viewport, player.video_size());
         }
-        let layout = video_pane::VideoPaneLayout::new(viewport, self.video_fixed_size);
+        let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
 
         let controls = div()
             .w_full()
