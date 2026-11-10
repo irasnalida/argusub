@@ -1,6 +1,6 @@
 //! The transport controls and the status bar under the video.
 
-use gpui::{
+use gpui_kit::{
     Bounds, Context, MouseButton, MouseDownEvent, Point, Size, canvas, div, fill, prelude::*, px,
     rgb,
 };

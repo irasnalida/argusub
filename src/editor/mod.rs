@@ -12,7 +12,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use gpui::{
+use gpui_kit::{
     Bounds, Context, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString, Window,
     deferred, div, prelude::*, px, rgb,
 };
@@ -39,7 +39,7 @@ pub struct Editor {
 }
 
 impl Focusable for Editor {
-    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
         self.focus.clone()
     }
 }

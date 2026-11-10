@@ -1,7 +1,7 @@
 //! The video pane: the fixed display size, the clipping row it lives in, and
 //! the layout numbers that keep the transport bar visible.
 
-use gpui::{Div, Pixels, Size, div, prelude::*, px, rgb};
+use gpui_kit::{Div, Pixels, Size, div, prelude::*, px, rgb};
 use gpui_video::VideoSurface;
 
 use crate::theme::*;

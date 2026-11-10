@@ -5,14 +5,16 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-gpui.workspace = true
-gpui_platform = { workspace = true, features = ["font-kit"] }
+# One dependency for GPUI, its platform layer and the base widgets. The
+# `gpui-fast` feature selects GPUI Fast as the engine; without it the kit uses
+# upstream GPUI, which has no composition API.
+gpui-kit.workspace = true
 gpui_video = { path = "crates/gpui_video" }
 parking_lot = "0.12"
 
 [workspace]
 resolver = "2"
-members = ["crates/gpui_video"]
+members = ["crates/gpui_video", "crates/kit_playground"]
 
 [workspace.package]
 edition = "2024"
@@ -20,10 +22,14 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0"
 log = "0.4"
-# GPUI Fast's `gpui`/`gpui_platform`. Pinned to one revision so the whole
-# graph stays in lockstep (the composition API is not in upstream GPUI).
-gpui = { git = "https://github.com/irasnalida/gpui-fast", rev = "61dccec2536ecbb6845a2c0cdf5fb17651b10bc5", default-features = false }
-gpui_platform = { git = "https://github.com/irasnalida/gpui-fast", rev = "61dccec2536ecbb6845a2c0cdf5fb17651b10bc5", default-features = false }
+# The app-facing GPUI facade. `gpui-fast` makes the kit re-export GPUI Fast,
+# whose composition API `gpui_video` needs. No component/icons layer: argusub
+# draws its own UI.
+gpui-kit = { version = "0.9.1", default-features = false, features = ["gpui-fast"] }
+# The engine itself, for `gpui_video` and its example. This is the same
+# gpui-fast build gpui-kit selects, so the `Window`/surface types are identical.
+gpui = { package = "gpui-fast", version = "0.1.14", default-features = false }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.14", default-features = false }
 windows = "0.62"
 
 [workspace.lints.rust]

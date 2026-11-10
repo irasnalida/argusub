@@ -1,6 +1,6 @@
 //! Playback commands and the action handlers that invoke them.
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui_kit::{Context, PathPromptOptions, Window};
 
 use crate::actions::*;
 

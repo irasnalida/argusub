@@ -1,4 +1,4 @@
-use gpui::{App, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use gpui_kit::{App, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 
 pub const TITLEBAR: u32 = 0x121316;
 pub const BG: u32 = 0x17181c;
@@ -22,14 +22,14 @@ pub const TOOLBAR_H: f32 = 30.;
 pub const TOOLBAR_W: f32 = 40.;
 pub const TIMELINE_PANEL_H: f32 = 180.;
 
-pub fn cell(width: f32, text: impl Into<SharedString>) -> gpui::Div {
+pub fn cell(width: f32, text: impl Into<SharedString>) -> gpui_kit::Div {
     div().w(px(width)).flex_none().child(text.into())
 }
 
 pub fn button(
     id: &'static str,
     label: &'static str,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .id(id)

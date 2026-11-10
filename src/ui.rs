@@ -1,4 +1,4 @@
-use gpui::{
+use gpui_kit::{
     AnyElement, IntoElement, SharedString, Window, WindowControlArea, div, prelude::*, px, rgb,
 };
 

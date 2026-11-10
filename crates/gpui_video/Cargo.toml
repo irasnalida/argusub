@@ -20,9 +20,10 @@ path = "examples/player.rs"
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
-# GPUI Fast's `gpui` (crates/gpui). The composition API used here
-# (`Window::enable_window_composition`, `WindowComposition`, ...) only exists in
-# this fork, not in upstream GPUI.
+# The published GPUI Fast engine (`gpui-fast`, library name `gpui`). It exposes
+# the composition API used here (`Window::enable_window_composition`,
+# `WindowComposition`, `PlatformSurfaceAttachment`, ...), which upstream GPUI
+# does not have.
 gpui.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]

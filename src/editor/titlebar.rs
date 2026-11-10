@@ -1,4 +1,4 @@
-use gpui::{
+use gpui_kit::{
     Context, IntoElement, MouseButton, MouseDownEvent, Window, deferred, div, prelude::*, px, rgb,
 };
 

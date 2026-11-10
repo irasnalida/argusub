@@ -5,7 +5,7 @@ mod ui;
 
 use std::path::PathBuf;
 
-use gpui::{
+use gpui_kit::{
     App, AppContext, Bounds, Focusable, KeyBinding, Point, Size, TitlebarOptions, WindowBounds,
     WindowKind, WindowOptions, px,
 };
@@ -19,7 +19,7 @@ const HEIGHT: f32 = 820.;
 fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_kit::application().run(move |cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("right", StepForward, Some("SubtitleEditor")),
             KeyBinding::new("left", StepBack, Some("SubtitleEditor")),

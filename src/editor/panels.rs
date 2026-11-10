@@ -1,7 +1,7 @@
 //! Placeholder toolbars and panels: the strips stand in for widgets that are
 //! not implemented yet.
 
-use gpui::{IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{IntoElement, div, prelude::*, px, rgb};
 
 use crate::theme::*;
 

@@ -1,4 +1,4 @@
-use gpui::actions;
+use gpui_kit::actions;
 
 actions!(
     subtitle_editor,
