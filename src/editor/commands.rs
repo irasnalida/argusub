@@ -85,4 +85,26 @@ impl Editor {
         })
         .detach();
     }
+
+    pub(super) fn on_open_subtitles(
+        &mut self,
+        _: &OpenSubtitles,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |editor, cx| editor.open_subtitles(path, cx));
+            }
+        })
+        .detach();
+    }
 }

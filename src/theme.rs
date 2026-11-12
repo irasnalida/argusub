@@ -9,7 +9,12 @@ pub const TEXT: u32 = 0xd4d7de;
 pub const TEXT_DIM: u32 = 0x7f8594;
 pub const ACCENT: u32 = 0x3b82f6;
 
+// Cue table row states.
+pub const ROW_SELECTED: u32 = 0x213c2c;
+pub const ROW_ACTIVE: u32 = 0x3a3620;
+
 pub const UI_FONT: &str = "Inter";
+pub const TAG_FONT: &str = "Consolas";
 
 // Layout (px). The render() height math uses these.
 pub const TITLEBAR_H: f32 = 32.;

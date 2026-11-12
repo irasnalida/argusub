@@ -61,47 +61,6 @@ pub(super) fn placeholder_toolbar_vertical(id: &'static str, heights: &[f32]) ->
 }
 
 impl Editor {
-    pub(super) fn table_placeholder(&self, height: f32) -> impl IntoElement {
-        div()
-            .h(px(height))
-            .min_h(px(0.))
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(PANEL))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .text_sm()
-            .child(
-                div()
-                    .h(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_color(rgb(TEXT_DIM))
-                    .text_xs()
-                    .child(cell(110., "Start"))
-                    .child(cell(110., "End"))
-                    .child(cell(120., "Style"))
-                    .child(div().flex_1().child("Text")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(TEXT_DIM))
-                    .child("Subtitle table (placeholder)"),
-            )
-    }
-
     pub(super) fn timeline_placeholder(&self) -> impl IntoElement {
         div()
             .w_full()

@@ -1,0 +1,269 @@
+//! Subtitle model plus SRT parsing helpers.
+
+pub const DEFAULT_STYLE_NAME: &str = "Default";
+
+#[derive(Clone, Debug)]
+pub struct Cue {
+    pub id: u64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// Plain text, without ASS override blocks.
+    pub text: String,
+    pub translation: String,
+    pub style: String,
+}
+
+impl Cue {
+    pub fn duration_ms(&self) -> u64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
+
+    pub fn cps(&self) -> Option<u64> {
+        let duration_ms = self.duration_ms();
+        if duration_ms == 0 {
+            return None;
+        }
+        let chars = strip_ass_text(self.render_text()).chars().count() as u64;
+        Some((chars.saturating_mul(1_000) + duration_ms / 2) / duration_ms)
+    }
+
+    /// Text the table shows: the translation when there is one, else the source.
+    pub fn render_text(&self) -> &str {
+        if self.translation.is_empty() {
+            &self.text
+        } else {
+            &self.translation
+        }
+    }
+}
+
+/// `HH:MM:SS,mmm` (SRT style).
+pub fn format_ts(ms: u64) -> String {
+    let h = ms / 3_600_000;
+    let m = (ms / 60_000) % 60;
+    let s = (ms / 1000) % 60;
+    let r = ms % 1000;
+    format!("{h:02}:{m:02}:{s:02},{r:03}")
+}
+
+/// Parses `HH:MM:SS,mmm` and the ASS `H:MM:SS.cc` form.
+pub(crate) fn parse_srt_time(raw: &str) -> Option<u64> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (hms, frac) = if let Some((a, b)) = raw.rsplit_once(',') {
+        (a, b)
+    } else if let Some((a, b)) = raw.rsplit_once('.') {
+        (a, b)
+    } else {
+        (raw, "0")
+    };
+    let parts = hms
+        .split(':')
+        .map(|p| p.trim().parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let (h, m, s) = match parts.as_slice() {
+        [h, m, s] => (*h, *m, *s),
+        [m, s] => (0, *m, *s),
+        [s] => (0, 0, *s),
+        _ => return None,
+    };
+    let mut frac_digits: String = frac.chars().filter(|c| c.is_ascii_digit()).collect();
+    if frac_digits.is_empty() {
+        frac_digits.push('0');
+    }
+    frac_digits.truncate(3);
+    while frac_digits.len() < 3 {
+        frac_digits.push('0');
+    }
+    let ms = frac_digits.parse::<u64>().ok()?;
+    Some(h * 3_600_000 + m * 60_000 + s * 1000 + ms)
+}
+
+fn split_translation(text: &str) -> (String, String) {
+    let lower = text.to_ascii_lowercase();
+    match lower.find("<tr>") {
+        Some(index) => (
+            text[..index].trim().to_string(),
+            text[index + 4..].trim().to_string(),
+        ),
+        None => (text.trim().to_string(), String::new()),
+    }
+}
+
+/// Parses SRT, including the `source<tr>translation` convention.
+pub fn parse_srt(input: &str) -> Vec<Cue> {
+    let input = input
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut cues = Vec::new();
+    for block in input.split("\n\n") {
+        let block = block.trim();
+        if block.is_empty() {
+            continue;
+        }
+        let mut lines = block.lines();
+        let first = lines.next().unwrap_or("").trim();
+        let time_line = if first.contains("-->") {
+            first
+        } else {
+            match lines.next() {
+                Some(line) => line.trim(),
+                None => continue,
+            }
+        };
+        let (start_raw, end_raw) = match time_line.split_once("-->") {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let end_token = end_raw.split_whitespace().next().unwrap_or("");
+        let (Some(start_ms), Some(end_ms)) = (parse_srt_time(start_raw), parse_srt_time(end_token))
+        else {
+            continue;
+        };
+        let raw_text = lines.collect::<Vec<_>>().join("\n");
+        let (text, translation) = split_translation(raw_text.trim());
+        let id = cues.len() as u64 + 1;
+        cues.push(Cue {
+            id,
+            start_ms,
+            end_ms: end_ms.max(start_ms),
+            text,
+            translation,
+            style: DEFAULT_STYLE_NAME.to_string(),
+        });
+    }
+    cues.sort_by_key(|cue| (cue.start_ms, cue.id));
+    cues
+}
+
+/// Index of the cue that contains `ms`, if any.
+pub fn active_cue(cues: &[Cue], ms: u64) -> Option<usize> {
+    cues.iter().position(|c| ms >= c.start_ms && ms < c.end_ms)
+}
+
+/// Splits leading `{...}` override blocks from the remaining ASS event text.
+pub(crate) fn split_ass_prefix(text: &str) -> (String, String) {
+    let mut rest = text;
+    let mut prefix = String::new();
+    loop {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if !trimmed.starts_with('{') {
+            break;
+        }
+        let Some(end) = trimmed.find('}') else {
+            break;
+        };
+        prefix.push_str(&trimmed[..=end]);
+        rest = &trimmed[end + 1..];
+    }
+    (prefix, rest.to_string())
+}
+
+/// Plain text for the cue table: drops `{...}` override blocks and vector drawings, and turns
+/// `\N` / `\n` / `\h` into spaces.
+pub fn strip_ass_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut drawing = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => {
+                let mut block = String::new();
+                for b in chars.by_ref() {
+                    if b == '}' {
+                        break;
+                    }
+                    block.push(b);
+                }
+                // `\p1`..`\p9` starts a vector drawing, `\p0` ends it.
+                if let Some(pos) = block.rfind("\\p") {
+                    let digits: String = block[pos + 2..]
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect();
+                    if let Ok(level) = digits.parse::<u32>() {
+                        drawing = level > 0;
+                    }
+                }
+            }
+            '\\' => match chars.peek() {
+                Some('N' | 'n' | 'h') => {
+                    chars.next();
+                    if !drawing && !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                }
+                _ => {
+                    if !drawing {
+                        out.push('\\');
+                    }
+                }
+            },
+            _ if drawing => {}
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_srt_with_translation() {
+        let input = "\u{feff}1\r\n00:00:01,000 --> 00:00:03,500\r\nHello<tr>Hola\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nWorld\r\n";
+        let cues = parse_srt(input);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "Hello");
+        assert_eq!(cues[0].translation, "Hola");
+        assert_eq!(cues[1].translation, "");
+        assert_eq!(cues[1].start_ms, 4_000);
+    }
+
+    #[test]
+    fn cps_uses_rendered_text_and_rounds() {
+        let mut cue = Cue {
+            id: 1,
+            start_ms: 0,
+            end_ms: 2_000,
+            text: "{\\i1}Hello".to_string(),
+            translation: String::new(),
+            style: DEFAULT_STYLE_NAME.to_string(),
+        };
+        assert_eq!(cue.cps(), Some(3));
+
+        cue.translation = "Hola".into();
+        assert_eq!(cue.cps(), Some(2));
+
+        cue.end_ms = cue.start_ms;
+        assert_eq!(cue.cps(), None);
+    }
+
+    #[test]
+    fn sorts_cues_by_start_time() {
+        let input =
+            "1\n00:00:04,000 --> 00:00:05,000\nSecond\n\n2\n00:00:01,000 --> 00:00:02,000\nFirst\n";
+        let cues = parse_srt(input);
+        assert_eq!(cues[0].text, "First");
+        assert_eq!(cues[1].text, "Second");
+    }
+
+    #[test]
+    fn active_cue_is_end_exclusive() {
+        let cues = parse_srt("1\n00:00:01,000 --> 00:00:02,000\nHello\n");
+        assert_eq!(active_cue(&cues, 999), None);
+        assert_eq!(active_cue(&cues, 1_000), Some(0));
+        assert_eq!(active_cue(&cues, 1_999), Some(0));
+        assert_eq!(active_cue(&cues, 2_000), None);
+    }
+
+    #[test]
+    fn ass_text_drops_overrides_and_drawings() {
+        assert_eq!(strip_ass_text("{\\i1}Hello\\Nworld"), "Hello world");
+        assert_eq!(strip_ass_text("{\\p1}m 0 0 l 10 0{\\p0}"), "");
+    }
+}

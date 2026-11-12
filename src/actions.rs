@@ -8,6 +8,7 @@ actions!(
         StepForward10,
         StepBack10,
         TogglePlay,
-        OpenFile
+        OpenFile,
+        OpenSubtitles
     ]
 );

@@ -1,5 +1,7 @@
 mod actions;
+mod ass;
 mod editor;
+mod subtitles;
 mod theme;
 mod ui;
 
@@ -27,6 +29,7 @@ fn main() {
             KeyBinding::new("shift-left", StepBack10, Some("SubtitleEditor")),
             KeyBinding::new("space", TogglePlay, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-shift-o", OpenSubtitles, Some("SubtitleEditor")),
         ]);
 
         let mut width = WIDTH;

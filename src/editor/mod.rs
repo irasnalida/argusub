@@ -1,16 +1,24 @@
-//! The subtitle editor window. Only playback is implemented for now; the
-//! subtitle table and the timeline panel are static placeholders.
+//! The subtitle editor window. Playback and the subtitle table are implemented;
+//! the timeline panel is still a static placeholder.
 //!
-//! `Editor` owns the playback state and the root layout. The rest of the
-//! window lives in sibling modules:
+//! `Editor` owns the playback state, the cue model and the root layout. The
+//! rest of the window lives in sibling modules:
 //!
 //! - `commands`: action handlers and playback commands.
 //! - `controls`: global timeline, transport bar and status bar.
-//! - `panels`: placeholder toolbars, subtitle table and timeline panel.
+//! - `panels`: placeholder toolbars and the timeline panel.
+//! - `table`: the subtitle table.
 //! - `titlebar`: custom title bar and menus.
 //! - `video_pane`: fixed video size and the layout around it.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::Context as _;
 
 use gpui_kit::{
     Bounds, Context, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString, Window,
@@ -19,11 +27,16 @@ use gpui_kit::{
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
-use crate::theme::*;
+use crate::{
+    ass,
+    subtitles::{Cue, parse_srt},
+    theme::*,
+};
 
 mod commands;
 mod controls;
 mod panels;
+mod table;
 mod titlebar;
 mod video_pane;
 
@@ -31,6 +44,9 @@ pub struct Editor {
     pub(super) focus: FocusHandle,
     pub(super) player: Option<VideoSurface>,
     pub(super) status: SharedString,
+    pub(super) cues: Vec<Cue>,
+    pub(super) selected_ids: BTreeSet<u64>,
+    pub(super) anchor_id: Option<u64>,
     open_menu: Option<usize>,
     video_display_size: Option<(f32, f32)>,
     play_ticker_gen: u64,
@@ -50,6 +66,9 @@ impl Editor {
             focus: cx.focus_handle(),
             player: None,
             status: "Press Ctrl+O to open a video".into(),
+            cues: Vec::new(),
+            selected_ids: BTreeSet::new(),
+            anchor_id: None,
             open_menu: None,
             video_display_size: None,
             play_ticker_gen: 0,
@@ -67,13 +86,44 @@ impl Editor {
             Ok(player) => {
                 self.status = format!("Loaded: {}", path.display()).into();
                 self.player = Some(player);
-                self.video_path = Some(path);
+                self.video_path = Some(path.clone());
                 self.start_ui_ticker(cx);
+
+                // A new video starts without subtitles; a sibling file is loaded below.
+                self.cues.clear();
+                self.selected_ids.clear();
+                self.anchor_id = None;
+
+                for ext in ["srt", "ass", "ssa"] {
+                    let sibling = path.with_extension(ext);
+                    if sibling.is_file() {
+                        self.open_subtitles(sibling, cx);
+                        break;
+                    }
+                }
             }
             Err(error) => {
                 self.status = format!("Error opening video: {error:#}").into();
                 self.player = None;
                 self.video_path = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Loads a subtitle file into the cue table, replacing the current cues only
+    /// when the file parses.
+    pub(super) fn open_subtitles(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        match load_subtitles(&path) {
+            Ok(cues) => {
+                self.cues = cues;
+                self.selected_ids.clear();
+                self.anchor_id = None;
+                self.status =
+                    format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
+            }
+            Err(error) => {
+                self.status = format!("Error opening subtitles: {error:#}").into();
             }
         }
         cx.notify();
@@ -145,6 +195,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_step_back10))
             .on_action(cx.listener(Self::on_toggle_play))
             .on_action(cx.listener(Self::on_open_file))
+            .on_action(cx.listener(Self::on_open_subtitles))
             .relative()
             .size_full()
             .flex()
@@ -191,7 +242,24 @@ impl Render for Editor {
                             .child(self.timeline_placeholder()),
                     ),
             )
-            .child(self.table_placeholder(layout.table_h))
+            .child(self.cue_table(layout.table_h, cx))
             .child(self.status_bar())
+    }
+}
+
+fn load_subtitles(path: &Path) -> anyhow::Result<Vec<Cue>> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "srt" => {
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("reading subtitle file {}", path.display()))?;
+            Ok(parse_srt(&String::from_utf8_lossy(&bytes)))
+        }
+        "ass" | "ssa" => ass::from_file(path),
+        other => anyhow::bail!("unsupported subtitle format: {other}"),
     }
 }

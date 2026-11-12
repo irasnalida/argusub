@@ -31,6 +31,11 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     shortcut: "Ctrl+O",
                     run: |editor, window, cx| editor.on_open_file(&OpenFile, window, cx),
                 },
+                Item {
+                    label: "Open Subtitles...",
+                    shortcut: "Ctrl+Shift+O",
+                    run: |editor, window, cx| editor.on_open_subtitles(&OpenSubtitles, window, cx),
+                },
                 Sep,
                 Item {
                     label: "Exit",

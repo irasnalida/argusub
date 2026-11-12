@@ -11,7 +11,7 @@ use crate::{actions::*, theme::*};
 use super::Editor;
 
 impl Editor {
-    fn current_ms(&self) -> u64 {
+    pub(super) fn current_ms(&self) -> u64 {
         self.player
             .as_ref()
             .map_or(0, |player| (player.position_us().max(0) / 1000) as u64)
