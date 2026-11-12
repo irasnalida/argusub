@@ -1,5 +1,6 @@
 use gpui_kit::{
-    AnyElement, IntoElement, SharedString, Window, WindowControlArea, div, prelude::*, px, rgb,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement, LayoutId, Pixels,
+    SharedString, Window, WindowControlArea, div, prelude::*, px, rgb,
 };
 
 use crate::theme::{BORDER, PANEL_HI, TEXT, TEXT_DIM, TITLEBAR, TITLEBAR_H};
@@ -166,4 +167,79 @@ fn caption_button(
         })
         .window_control_area(area)
         .child(glyph)
+}
+
+/// Builds a deferred element that records the content mask active where it appears.
+///
+/// [`gpui_kit::deferred`] records no content mask, which is what floating menus want: they
+/// paint over everything. The subtitle overlay is a deferred draw above the native video
+/// surface, but it should still be clipped by the window like everything else, so this
+/// variant keeps the ambient mask instead of dropping it.
+pub fn deferred_clipped(child: impl IntoElement) -> DeferredClipped {
+    DeferredClipped {
+        child: Some(child.into_any_element()),
+    }
+}
+
+pub struct DeferredClipped {
+    child: Option<AnyElement>,
+}
+
+impl IntoElement for DeferredClipped {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for DeferredClipped {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let child = self.child.as_mut().expect("deferred child was prepainted");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        let child = self.child.take().expect("deferred child was prepainted");
+        let offset = window.element_offset();
+        let mask = window.content_mask();
+        window.defer_draw(child, offset, 0, Some(mask));
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
 }

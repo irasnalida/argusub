@@ -21,14 +21,14 @@ use std::{
 use anyhow::Context as _;
 
 use gpui_kit::{
-    Bounds, Context, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString, Window,
-    deferred, div, prelude::*, px, rgb,
+    Bounds, Context, FocusHandle, Focusable, IntoElement, Pixels, Render, RenderImage,
+    SharedString, Window, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
 use crate::{
-    ass,
+    ass::{self, AssRenderer, Rendered},
     subtitles::{Cue, parse_srt},
     theme::*,
 };
@@ -52,6 +52,20 @@ pub struct Editor {
     play_ticker_gen: u64,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     video_path: Option<PathBuf>,
+    /// libass renderer for the loaded script. `!Send`, so it must stay on the UI thread.
+    ass: Option<AssRenderer>,
+    /// The bitmap currently drawn over the video, if any.
+    overlay: Option<video_pane::AssOverlay>,
+    /// The ASS script libass should draw; empty when there are no subtitles.
+    ass_script: Arc<String>,
+    /// Bumped whenever `ass_script` is replaced.
+    ass_script_gen: u64,
+    /// Generation already handed to the renderer.
+    ass_script_applied: u64,
+    /// Whether `ass_script` was generated from `cues` (SRT) rather than loaded verbatim.
+    ass_generated: bool,
+    /// Video size the generated script was built for; `(0, 0)` until the stream is parsed.
+    ass_play_res: (u32, u32),
 }
 
 impl Focusable for Editor {
@@ -74,6 +88,13 @@ impl Editor {
             play_ticker_gen: 0,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
+            ass: None,
+            overlay: None,
+            ass_script: Arc::new(String::new()),
+            ass_script_gen: 0,
+            ass_script_applied: 0,
+            ass_generated: false,
+            ass_play_res: (0, 0),
         }
     }
 
@@ -82,6 +103,12 @@ impl Editor {
             player.close(window).ok();
         }
         self.video_display_size = None;
+        // Drop the old subtitle overlay; a sibling file may load a new one below.
+        self.ass_script = Arc::new(String::new());
+        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        self.ass_generated = false;
+        self.ass_play_res = (0, 0);
+        self.clear_overlay(window);
         match VideoSurface::open_paused(window, &path) {
             Ok(player) => {
                 self.status = format!("Loaded: {}", path.display()).into();
@@ -114,11 +141,22 @@ impl Editor {
     /// Loads a subtitle file into the cue table, replacing the current cues only
     /// when the file parses.
     pub(super) fn open_subtitles(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match load_subtitles(&path) {
-            Ok(cues) => {
-                self.cues = cues;
+        // The stream may not be parsed yet when a sibling file is auto-loaded, in
+        // which case `sync_ass` regenerates the script once the size is known.
+        let video_size = self
+            .player
+            .as_ref()
+            .map(|player| player.video_size())
+            .unwrap_or((0, 0));
+        match load_subtitles(&path, video_size) {
+            Ok(loaded) => {
+                self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                self.ass_script = loaded.script;
+                self.ass_generated = loaded.generated;
+                self.ass_play_res = video_size;
+                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 self.status =
                     format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
             }
@@ -127,6 +165,108 @@ impl Editor {
             }
         }
         cx.notify();
+    }
+
+    /// Hands the current script to libass, creating or reloading the renderer when it changed.
+    fn sync_ass(&mut self, window: &mut Window) {
+        // A generated script's PlayRes has to match the video, which is unknown
+        // until the decoder has parsed the stream.
+        if self.ass_generated
+            && let Some(player) = &self.player
+        {
+            let size = player.video_size();
+            if size.0 > 0 && size.1 > 0 && size != self.ass_play_res && !self.cues.is_empty() {
+                self.ass_script =
+                    Arc::new(ass::AssScript::default_for(size.0, size.1).render(&self.cues));
+                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                self.ass_play_res = size;
+            }
+        }
+
+        if self.ass_script.is_empty() {
+            self.ass = None;
+            self.ass_script_applied = self.ass_script_gen;
+            self.clear_overlay(window);
+            return;
+        }
+
+        if self.ass.is_none() || self.ass_script_applied != self.ass_script_gen {
+            let loaded = AssRenderer::new().and_then(|mut renderer| {
+                renderer.load(&self.ass_script)?;
+                Ok(renderer)
+            });
+            match loaded {
+                Ok(renderer) => self.ass = Some(renderer),
+                Err(error) => {
+                    self.ass = None;
+                    self.status = format!("Subtitle render error: {error:#}").into();
+                }
+            }
+            self.ass_script_applied = self.ass_script_gen;
+            self.clear_overlay(window);
+        }
+    }
+
+    /// Re-renders the libass overlay for the current playback time and display size.
+    fn update_overlay(&mut self, window: &mut Window, layout: &video_pane::VideoPaneLayout) {
+        let position_ms = self.current_ms() as i64;
+        let Some(ass) = self.ass.as_mut() else { return };
+        let Some((vw, vh)) = self.player.as_ref().map(|player| player.video_size()) else {
+            return;
+        };
+        if vw == 0 || vh == 0 {
+            return;
+        }
+        // The video box is sized to the source aspect, but keep the Contain maths
+        // so a mismatched box (or a future zoom) still centres the overlay.
+        let (bw, bh) = layout.video;
+        if bw < 1.0 || bh < 1.0 {
+            return;
+        }
+        let fit = (bw / vw as f32).min(bh / vh as f32);
+        let (fw, fh) = (vw as f32 * fit, vh as f32 * fit);
+        let origin = ((bw - fw) / 2.0, (bh - fh) / 2.0);
+
+        let scale = window.scale_factor();
+        let frame = (
+            (fw * scale).round().max(2.0) as i32,
+            (fh * scale).round().max(2.0) as i32,
+        );
+        ass.set_size(frame, (vw as i32, vh as i32));
+
+        match ass.render(position_ms) {
+            Rendered::Unchanged => {}
+            Rendered::Blank => {
+                if let Some(old) = self.overlay.take() {
+                    window.drop_image(old.image).ok();
+                }
+            }
+            Rendered::Bitmap(bitmap) => {
+                let Some(buffer) = image::RgbaImage::from_raw(bitmap.w, bitmap.h, bitmap.bgra)
+                else {
+                    self.status = "Subtitle render error: bad bitmap".into();
+                    return;
+                };
+                // GPUI expects BGRA in the buffer; `bitmap.bgra` already is.
+                let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                let next = video_pane::AssOverlay {
+                    image,
+                    x: origin.0 + bitmap.x as f32 / scale,
+                    y: origin.1 + bitmap.y as f32 / scale,
+                    w: bitmap.w as f32 / scale,
+                    h: bitmap.h as f32 / scale,
+                };
+                if let Some(old) = self.overlay.replace(next) {
+                    window.drop_image(old.image).ok();
+                }
+            }
+        }
+    }
+
+    fn clear_overlay(&mut self, window: &mut Window) {
+        if let Some(old) = self.overlay.take() {
+            window.drop_image(old.image).ok();
+        }
     }
 
     /// Re-renders a few times a second while a video is loaded, because the
@@ -173,15 +313,21 @@ impl Render for Editor {
         }
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
 
+        // Bring libass up to date and render the frame for the current time before
+        // building the tree, so the overlay element carries this frame's bitmap.
+        self.sync_ass(window);
+        self.update_overlay(window, &layout);
+
         let controls = div()
             .w_full()
             .flex_none()
             .child(self.global_timeline(cx))
             .child(self.transport(cx));
         // Native video surfaces are composited above GPUI's base content, so
-        // the pinned controls have to be painted as a deferred overlay.
+        // the pinned controls have to be painted as a deferred overlay. They
+        // draw above the subtitle overlay, which is deferred with priority 0.
         let controls = if layout.pin_bar {
-            deferred(controls).into_any_element()
+            deferred(controls).priority(1).into_any_element()
         } else {
             controls.into_any_element()
         };
@@ -224,7 +370,11 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(video_pane::video_row(&layout, self.player.as_ref()))
+                            .child(video_pane::video_row(
+                                &layout,
+                                self.player.as_ref(),
+                                self.overlay.as_ref(),
+                            ))
                             .child(video_pane::bar_spacer(layout.pin_bar))
                             .child(controls),
                     )
@@ -247,7 +397,22 @@ impl Render for Editor {
     }
 }
 
-fn load_subtitles(path: &Path) -> anyhow::Result<Vec<Cue>> {
+/// A subtitle file plus the ASS script libass should draw for it.
+struct LoadedSubtitles {
+    script: Arc<String>,
+    cues: Vec<Cue>,
+    /// The script was generated from the cues, so its PlayRes must follow the video size.
+    generated: bool,
+}
+
+/// Builds the ASS script libass draws from a subtitle file: ASS/SSA files are
+/// handed over verbatim, while SRT cues are converted to a generated script.
+fn load_subtitles(path: &Path, video_size: (u32, u32)) -> anyhow::Result<LoadedSubtitles> {
+    let (width, height) = if video_size.0 > 0 && video_size.1 > 0 {
+        video_size
+    } else {
+        (1920, 1080)
+    };
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -257,9 +422,23 @@ fn load_subtitles(path: &Path) -> anyhow::Result<Vec<Cue>> {
         "srt" => {
             let bytes = std::fs::read(path)
                 .with_context(|| format!("reading subtitle file {}", path.display()))?;
-            Ok(parse_srt(&String::from_utf8_lossy(&bytes)))
+            let cues = parse_srt(&String::from_utf8_lossy(&bytes));
+            let script = ass::AssScript::default_for(width, height).render(&cues);
+            Ok(LoadedSubtitles {
+                script: Arc::new(script),
+                cues,
+                generated: true,
+            })
         }
-        "ass" | "ssa" => ass::from_file(path),
+        "ass" | "ssa" => {
+            let script = ass::read_text(path)?;
+            let cues = ass::parse(&script)?;
+            Ok(LoadedSubtitles {
+                script: Arc::new(script),
+                cues,
+                generated: false,
+            })
+        }
         other => anyhow::bail!("unsupported subtitle format: {other}"),
     }
 }

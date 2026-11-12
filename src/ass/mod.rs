@@ -1,4 +1,11 @@
-//! ASS/SSA subtitle loading: reads `[Events]` dialogue lines into cues.
+//! ASS/SSA subtitle loading, script generation and the libass renderer.
+//!
+//! [`parse`] reads `[Events]` dialogue lines into cues for the table; [`renderer`] draws the
+//! same script over the video through libass.
+
+mod ffi;
+mod renderer;
+mod script;
 
 use std::path::Path;
 
@@ -6,11 +13,17 @@ use anyhow::{Context as _, Result};
 
 use crate::subtitles::{Cue, DEFAULT_STYLE_NAME, parse_srt_time, split_ass_prefix, strip_ass_text};
 
-pub fn from_file(path: &Path) -> Result<Vec<Cue>> {
+pub use renderer::{AssRenderer, Rendered};
+pub use script::AssScript;
+
+/// Reads an ASS/SSA file as normalized UTF-8 text, suitable for both [`parse`] and libass.
+pub fn read_text(path: &Path) -> Result<String> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading subtitle file {}", path.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    parse(&text)
+    Ok(String::from_utf8_lossy(&bytes)
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n"))
 }
 
 pub fn parse(text: &str) -> Result<Vec<Cue>> {

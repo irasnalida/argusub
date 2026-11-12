@@ -242,7 +242,9 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "gpui_video",
+ "image",
  "parking_lot",
+ "vcpkg",
 ]
 
 [[package]]
@@ -3554,6 +3556,7 @@ dependencies = [
  "qoi",
  "ravif",
  "rayon",
+ "rgb",
  "tiff",
  "zune-core 0.5.3",
  "zune-jpeg 0.5.15",

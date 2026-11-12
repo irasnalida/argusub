@@ -10,7 +10,12 @@ anyhow.workspace = true
 # upstream GPUI, which has no composition API.
 gpui-kit.workspace = true
 gpui_video = { path = "crates/gpui_video" }
+# libass renders the subtitle overlay; the FFI module hands GPUI an `image::Frame`.
+image = "0.25"
 parking_lot = "0.12"
+
+[build-dependencies]
+vcpkg = "0.2"
 
 [workspace]
 resolver = "2"
