@@ -99,21 +99,26 @@ impl Editor {
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.take() {
-            player.close(window).ok();
-        }
-        self.video_display_size = None;
-        // Drop the old subtitle overlay; a sibling file may load a new one below.
-        self.ass_script = Arc::new(String::new());
-        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-        self.ass_generated = false;
-        self.ass_play_res = (0, 0);
-        self.clear_overlay(window);
-        match VideoSurface::open_paused(window, &path) {
+        // Reusing the composition surface avoids `remove_surface`, which fails on
+        // systems whose DirectComposition visuals do not implement
+        // `IDCompositionVisual3` and leaves the previous video on screen.
+        let opened = match &self.player {
+            Some(player) => player.reopen(&path, false),
+            None => VideoSurface::open_paused(window, &path),
+        };
+        match opened {
             Ok(player) => {
-                self.status = format!("Loaded: {}", path.display()).into();
+                // Replaces (and so stops) the previous player, if any.
                 self.player = Some(player);
+                self.status = format!("Loaded: {}", path.display()).into();
                 self.video_path = Some(path.clone());
+                self.video_display_size = None;
+                // Drop the old subtitle overlay; a sibling file may load a new one below.
+                self.ass_script = Arc::new(String::new());
+                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                self.ass_generated = false;
+                self.ass_play_res = (0, 0);
+                self.clear_overlay(window);
                 self.start_ui_ticker(cx);
 
                 // A new video starts without subtitles; a sibling file is loaded below.
@@ -130,9 +135,8 @@ impl Editor {
                 }
             }
             Err(error) => {
+                // Keep any video that is already open.
                 self.status = format!("Error opening video: {error:#}").into();
-                self.player = None;
-                self.video_path = None;
             }
         }
         cx.notify();

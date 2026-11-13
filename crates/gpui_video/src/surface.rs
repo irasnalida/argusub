@@ -40,12 +40,26 @@ pub struct VideoSurface(Rc<Inner>);
 
 struct Inner {
     surface: WindowCompositionSurface,
+    playback: Playback,
+}
+
+/// One decoder session showing a file in a surface.
+struct Playback {
     shared: Arc<Shared>,
     commands: mpsc::Sender<Command>,
     thread: RefCell<Option<JoinHandle<()>>>,
 }
 
-impl Drop for Inner {
+impl Playback {
+    fn into_surface(self, surface: WindowCompositionSurface) -> VideoSurface {
+        VideoSurface(Rc::new(Inner {
+            surface,
+            playback: self,
+        }))
+    }
+}
+
+impl Drop for Playback {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         self.commands.send(Command::Stop).ok();
@@ -68,12 +82,53 @@ impl VideoSurface {
     }
 
     fn open_with(window: &Window, path: impl Into<PathBuf>, autoplay: bool) -> Result<Self> {
+        let composition = window.enable_window_composition()?;
+        let surface = composition.create_native_surface()?;
+        match Self::attach(&surface, path, autoplay) {
+            Ok(playback) => Ok(playback.into_surface(surface)),
+            Err(error) => {
+                composition.remove_surface(surface.id()).ok();
+                Err(error)
+            }
+        }
+    }
+
+    /// Shows `path` in this surface instead, keeping its composition surface.
+    ///
+    /// Opening each file into a new surface would be the obvious thing to do,
+    /// but gpui-fast hides a removed native surface with
+    /// `IDCompositionVisual3::SetOpacity2`, and a visual from
+    /// `IDCompositionDevice::CreateVisual` does not implement
+    /// `IDCompositionVisual3` on every system. `remove_surface` then fails
+    /// before unlinking the surface and the previous video stays on screen.
+    /// Reusing the surface never asks for a removal, so nothing can linger.
+    ///
+    /// The returned surface shares this one's composition surface and is an
+    /// independent player: dropping it stops this file, as usual.
+    pub fn reopen(&self, path: impl Into<PathBuf>, autoplay: bool) -> Result<Self> {
+        let playback = Self::attach(&self.0.surface, path, autoplay)?;
+        Ok(playback.into_surface(self.0.surface.clone()))
+    }
+
+    /// Starts `path` in `surface`, replacing what its visual shows.
+    fn attach(
+        surface: &WindowCompositionSurface,
+        path: impl Into<PathBuf>,
+        autoplay: bool,
+    ) -> Result<Playback> {
         let path = path.into();
         let renderer = Renderer::new(INITIAL_SIZE.0, INITIAL_SIZE.1)?;
         let swap_chain = renderer.swap_chain().clone();
+        let shared = Arc::new(Shared::new(INITIAL_SIZE));
+        let (commands, receiver) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("gpui_video".into())
+            .spawn({
+                let shared = shared.clone();
+                move || decoder::run(path, renderer, shared, receiver, autoplay)
+            })
+            .context("starting the video thread")?;
 
-        let composition = window.enable_window_composition()?;
-        let surface = composition.create_native_surface()?;
         let attached = (|| -> Result<()> {
             let platform_surface = surface.platform_surface()?;
             let visual = visual_of(platform_surface.platform_handle()?)?;
@@ -88,34 +143,27 @@ impl VideoSurface {
             }))
         })();
         if let Err(error) = attached {
-            composition.remove_surface(surface.id()).ok();
+            // The session is already running; stop it before reporting failure.
+            shared.stop.store(true, Ordering::Relaxed);
+            commands.send(Command::Stop).ok();
+            thread.join().ok();
             return Err(error);
         }
 
-        let shared = Arc::new(Shared::new(INITIAL_SIZE));
-        let (commands, receiver) = mpsc::channel();
-        let thread = thread::Builder::new()
-            .name("gpui_video".into())
-            .spawn({
-                let shared = shared.clone();
-                move || decoder::run(path, renderer, shared, receiver, autoplay)
-            })
-            .context("starting the video thread")?;
-        Ok(Self(Rc::new(Inner {
-            surface,
+        Ok(Playback {
             shared,
             commands,
             thread: RefCell::new(Some(thread)),
-        })))
+        })
     }
 
     fn send(&self, command: Command) {
         // A disconnected session already stopped; there is nothing to report.
-        self.0.commands.send(command).ok();
+        self.0.playback.commands.send(command).ok();
     }
 
     pub fn paused(&self) -> bool {
-        !self.0.shared.playing.load(Ordering::Relaxed)
+        !self.0.playback.shared.playing.load(Ordering::Relaxed)
     }
 
     pub fn play(&self) {
@@ -160,66 +208,66 @@ impl VideoSurface {
 
     /// The position last presented, in microseconds.
     pub fn position_us(&self) -> i64 {
-        self.0.shared.position_us.load(Ordering::Relaxed)
+        self.0.playback.shared.position_us.load(Ordering::Relaxed)
     }
 
     /// The file's duration in microseconds, or a negative value if unknown.
     pub fn duration_us(&self) -> i64 {
-        self.0.shared.duration_us.load(Ordering::Relaxed)
+        self.0.playback.shared.duration_us.load(Ordering::Relaxed)
     }
 
     pub fn current_frame(&self) -> usize {
-        self.0.shared.current_frame.load(Ordering::Relaxed)
+        self.0.playback.shared.current_frame.load(Ordering::Relaxed)
     }
 
     pub fn frame_count(&self) -> usize {
-        self.0.shared.frame_count.load(Ordering::Relaxed)
+        self.0.playback.shared.frame_count.load(Ordering::Relaxed)
     }
 
     pub fn fps(&self) -> f64 {
-        f64::from_bits(self.0.shared.fps_bits.load(Ordering::Relaxed))
+        f64::from_bits(self.0.playback.shared.fps_bits.load(Ordering::Relaxed))
     }
 
     /// The encoded frame size, `(0, 0)` before the stream is parsed.
     pub fn video_size(&self) -> (u32, u32) {
         (
-            self.0.shared.width.load(Ordering::Relaxed),
-            self.0.shared.height.load(Ordering::Relaxed),
+            self.0.playback.shared.width.load(Ordering::Relaxed),
+            self.0.playback.shared.height.load(Ordering::Relaxed),
         )
     }
 
     /// The size software-cached frames are scaled to (device-fitted).
     pub fn scaled_size(&self) -> (u32, u32) {
         (
-            self.0.shared.scaled_width.load(Ordering::Relaxed),
-            self.0.shared.scaled_height.load(Ordering::Relaxed),
+            self.0.playback.shared.scaled_width.load(Ordering::Relaxed),
+            self.0.playback.shared.scaled_height.load(Ordering::Relaxed),
         )
     }
 
     pub fn cache_stats(&self) -> CacheStats {
-        self.0.shared.cache_stats()
+        self.0.playback.shared.cache_stats()
     }
 
     /// Whether frames are decoded by D3D11VA and converted on the GPU without
     /// a copy. `false` before the first frame and with software decoding.
     pub fn hardware_decoding(&self) -> bool {
-        self.0.shared.hw_active.load(Ordering::Relaxed)
+        self.0.playback.shared.hw_active.load(Ordering::Relaxed)
     }
 
     pub fn ended(&self) -> bool {
-        self.0.shared.ended.load(Ordering::Relaxed)
+        self.0.playback.shared.ended.load(Ordering::Relaxed)
     }
 
     /// Why playback stopped, if it failed.
     pub fn error(&self) -> Option<String> {
-        self.0.shared.error.lock().clone()
+        self.0.playback.shared.error.lock().clone()
     }
 
     /// Stops playback and removes the surface from `window`. Dropping the last
     /// clone stops the player too, but only this takes the surface out of the
     /// window's composition tree.
     pub fn close(&self, window: &Window) -> Result<()> {
-        self.0.shared.stop.store(true, Ordering::Relaxed);
+        self.0.playback.shared.stop.store(true, Ordering::Relaxed);
         self.send(Command::Stop);
         window
             .enable_window_composition()?
@@ -316,7 +364,7 @@ impl Element for VideoElement {
 
         // Keep presenting at the video's full (fixed) size even when clipped, so
         // shrinking the window cuts the video off instead of scaling it down.
-        self.surface.0.shared.set_size(
+        self.surface.0.playback.shared.set_size(
             device_bounds.size.width.0.max(1) as u32,
             device_bounds.size.height.0.max(1) as u32,
         );
