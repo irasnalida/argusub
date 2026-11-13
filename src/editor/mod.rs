@@ -439,6 +439,9 @@ impl Render for Editor {
                             .border_l_1()
                             .border_color(rgb(BORDER))
                             .child(self.timeline_placeholder())
+                            // The editor stays docked at the bottom of the pane,
+                            // directly above the table.
+                            .child(div().flex_1().min_h(px(0.)))
                             .child(self.cue_editor_panel()),
                     ),
             )
