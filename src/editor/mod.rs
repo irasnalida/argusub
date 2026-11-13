@@ -90,6 +90,7 @@ impl Editor {
         let cue_editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
+                .folding(false)
                 .soft_wrap(true)
                 .placeholder("Select a cue to edit")
         });
