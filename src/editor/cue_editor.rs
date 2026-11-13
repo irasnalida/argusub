@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::base::input::{Editor as TextEditor, EditorState, InputEditorStyle, InputEvent};
 use gpui_kit::{Context, Entity, IntoElement, Window, div, prelude::*, px, relative, rgb, rgba};
 
-use crate::{actions::ToggleCueField, ass::AssScript, theme::*};
+use crate::{actions::ToggleCueField, theme::*};
 
 use super::Editor;
 
@@ -140,8 +140,9 @@ impl Editor {
         cx.notify();
     }
 
-    /// Rebuilds the generated script once typing pauses, so the overlay keeps up
-    /// without re-parsing the whole script on every keystroke.
+    /// Republished once typing pauses, so the overlay keeps up without
+    /// re-parsing the whole script on every keystroke. Only the events visible
+    /// at the current frame go to libass; a seek reloads the whole file.
     fn schedule_ass_rebuild(&mut self, cx: &mut Context<Self>) {
         if !self.ass_generated {
             return;
@@ -152,22 +153,11 @@ impl Editor {
             cx.background_executor().timer(REBUILD_DELAY).await;
             let _ = this.update(cx, |this, cx| {
                 if this.ass_regen_gen == generation {
-                    this.rebuild_generated_ass(cx);
+                    this.refresh_ass_after_edit();
+                    cx.notify();
                 }
             });
         })
         .detach();
-    }
-
-    fn rebuild_generated_ass(&mut self, cx: &mut Context<Self>) {
-        let (width, height) = if self.ass_play_res.0 > 0 && self.ass_play_res.1 > 0 {
-            self.ass_play_res
-        } else {
-            (1920, 1080)
-        };
-        self.ass_script =
-            std::sync::Arc::new(AssScript::default_for(width, height).render(&self.cues));
-        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-        cx.notify();
     }
 }

@@ -65,6 +65,21 @@ impl AssScript {
         out
     }
 
+    /// Renders only the cues visible at `time_ms`, end-exclusive like `active_cue`.
+    ///
+    /// The header always comes along: libass needs the script info and styles
+    /// even when nothing is on screen at this time.
+    pub fn render_visible(&self, cues: &[Cue], time_ms: u64) -> String {
+        let mut out = String::with_capacity(self.header.len() + 64);
+        out.push_str(&self.header);
+        for cue in cues {
+            if cue.start_ms <= time_ms && time_ms < cue.end_ms {
+                out.push_str(&self.render_event(cue));
+            }
+        }
+        out
+    }
+
     fn render_event(&self, cue: &Cue) -> String {
         let text = cue
             .render_text()
@@ -141,6 +156,37 @@ mod tests {
         let text = script.render(&[cue]);
         assert!(text.contains(",,{\\i1}Hola\n"));
         assert!(!text.contains("Source"));
+    }
+
+    #[test]
+    fn renders_only_visible_cues() {
+        let script = AssScript::default_for(640, 360);
+        let cues = [cue(1, 0, 1_000, "first"), cue(2, 1_000, 2_000, "second")];
+
+        let text = script.render_visible(&cues, 500);
+        assert!(text.contains("first"));
+        assert!(!text.contains("second"));
+        assert!(text.contains("PlayResX: 640"));
+
+        // The end is exclusive, so the boundary belongs to the next event.
+        let text = script.render_visible(&cues, 1_000);
+        assert!(!text.contains("first"));
+        assert!(text.contains("second"));
+
+        // A gap still carries the header, so libass keeps the styles.
+        let text = script.render_visible(&cues, 5_000);
+        assert!(text.contains("Style: Default"));
+        assert!(!text.contains("Dialogue:"));
+    }
+
+    #[test]
+    fn renders_all_overlapping_cues() {
+        let script = AssScript::default_for(640, 360);
+        let cues = [cue(1, 0, 2_000, "one"), cue(2, 1_000, 3_000, "two")];
+
+        let text = script.render_visible(&cues, 1_500);
+        assert!(text.contains("one"));
+        assert!(text.contains("two"));
     }
 
     #[test]

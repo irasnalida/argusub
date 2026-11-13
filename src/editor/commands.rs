@@ -4,7 +4,7 @@ use gpui_kit::{Context, PathPromptOptions, Window};
 
 use crate::actions::*;
 
-use super::Editor;
+use super::{AssLoadState, Editor};
 
 impl Editor {
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -15,6 +15,14 @@ impl Editor {
     }
 
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        let Some(starting) = self.player.as_ref().map(|player| player.paused()) else {
+            return;
+        };
+        // Playback crosses events, so a visible-only track would go blank after
+        // the current frame. Load everything once, before it starts moving.
+        if starting && self.ass_generated && self.ass_load_state != AssLoadState::Full {
+            self.publish_full_ass_at(self.current_ms());
+        }
         if let Some(player) = &self.player {
             player.toggle_pause();
             cx.notify();

@@ -42,6 +42,18 @@ mod table;
 mod titlebar;
 mod video_pane;
 
+/// Which event set libass holds, mirroring Aegisub's single-frame state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AssLoadState {
+    /// The loaded track no longer matches the cue model.
+    #[default]
+    Stale,
+    /// Only the events visible at this timestamp are loaded.
+    VisibleAt(u64),
+    /// Every event is loaded.
+    Full,
+}
+
 pub struct Editor {
     pub(super) focus: FocusHandle,
     pub(super) player: Option<VideoSurface>,
@@ -67,6 +79,15 @@ pub struct Editor {
     overlay: Option<video_pane::AssOverlay>,
     /// The ASS script libass should draw; empty when there are no subtitles.
     ass_script: Arc<String>,
+    /// Cached full generated script; dropped whenever the cues or the play
+    /// resolution change.
+    ass_full_text: Option<Arc<String>>,
+    /// The visible-only script last published, for deduplicating reloads.
+    ass_last_visible_text: Option<Arc<String>>,
+    /// Timestamp of the last publish, for deduplicating reloads.
+    ass_rendered_at: Option<u64>,
+    /// Which event set `ass_script` currently holds.
+    ass_load_state: AssLoadState,
     /// Bumped whenever `ass_script` is replaced.
     ass_script_gen: u64,
     /// Generation already handed to the renderer.
@@ -119,6 +140,10 @@ impl Editor {
             ass: None,
             overlay: None,
             ass_script: Arc::new(String::new()),
+            ass_full_text: None,
+            ass_last_visible_text: None,
+            ass_rendered_at: None,
+            ass_load_state: AssLoadState::Stale,
             ass_script_gen: 0,
             ass_script_applied: 0,
             ass_generated: false,
@@ -153,6 +178,10 @@ impl Editor {
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 self.ass_generated = false;
                 self.ass_play_res = (0, 0);
+                self.ass_full_text = None;
+                self.ass_last_visible_text = None;
+                self.ass_rendered_at = None;
+                self.ass_load_state = AssLoadState::Stale;
                 self.clear_overlay(window);
                 self.start_ui_ticker(cx);
 
@@ -202,6 +231,11 @@ impl Editor {
                 self.ass_generated = loaded.generated;
                 self.ass_play_res = video_size;
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                // The file is loaded whole; visible-only tracks only start after an edit.
+                self.ass_full_text = None;
+                self.ass_last_visible_text = None;
+                self.ass_rendered_at = None;
+                self.ass_load_state = AssLoadState::Full;
                 self.status =
                     format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
             }
@@ -216,6 +250,110 @@ impl Editor {
         cx.notify();
     }
 
+    /// The resolution the generated script is built for.
+    fn ass_size(&self) -> (u32, u32) {
+        if self.ass_play_res.0 > 0 && self.ass_play_res.1 > 0 {
+            self.ass_play_res
+        } else {
+            (1920, 1080)
+        }
+    }
+
+    /// Publishes a script holding only the events visible at `time_ms`.
+    ///
+    /// This is the cheap path: libass re-parses one or two events instead of the
+    /// whole file, which is what makes typing in a long subtitle file responsive.
+    fn publish_visible_ass_at(&mut self, time_ms: u64) -> bool {
+        let (width, height) = self.ass_size();
+        let text = ass::AssScript::default_for(width, height).render_visible(&self.cues, time_ms);
+        let unchanged = self.ass_rendered_at == Some(time_ms)
+            && self
+                .ass_last_visible_text
+                .as_deref()
+                .is_some_and(|last| last == text.as_str());
+        if unchanged {
+            return false;
+        }
+
+        let text = Arc::new(text);
+        self.ass_script = text.clone();
+        self.ass_last_visible_text = Some(text);
+        self.ass_rendered_at = Some(time_ms);
+        self.ass_load_state = AssLoadState::VisibleAt(time_ms);
+        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        true
+    }
+
+    /// Publishes the whole generated script, caching it for later seeks.
+    fn publish_full_ass_at(&mut self, time_ms: u64) -> bool {
+        let (width, height) = self.ass_size();
+        let script = ass::AssScript::default_for(width, height);
+        let full = match self.ass_full_text.clone() {
+            Some(text) => text,
+            None => {
+                let text = Arc::new(script.render(&self.cues));
+                self.ass_full_text = Some(text.clone());
+                text
+            }
+        };
+
+        self.ass_last_visible_text = Some(Arc::new(script.render_visible(&self.cues, time_ms)));
+        self.ass_rendered_at = Some(time_ms);
+        self.ass_script = full;
+        self.ass_load_state = AssLoadState::Full;
+        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        true
+    }
+
+    /// Publishes the smallest script that can change what is on screen after an
+    /// edit: the visible events while paused, the whole file during playback.
+    fn refresh_ass_after_edit(&mut self) {
+        // Everything downstream rebuilds from the cue model on the next seek.
+        self.ass_full_text = None;
+        self.ass_load_state = AssLoadState::Stale;
+
+        if self.cues.is_empty() {
+            self.ass_last_visible_text = None;
+            self.ass_rendered_at = None;
+            if !self.ass_script.is_empty() {
+                self.ass_script = Arc::new(String::new());
+                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+            }
+            return;
+        }
+
+        let time = self.current_ms();
+        if self.player.as_ref().is_some_and(|player| !player.paused()) {
+            self.publish_full_ass_at(time);
+        } else {
+            self.publish_visible_ass_at(time);
+        }
+    }
+
+    /// Advances the load state as playback or seeking moves the clock.
+    fn refresh_ass_for_time(&mut self) {
+        if !self.ass_generated {
+            return;
+        }
+        let time = self.current_ms();
+        match self.ass_load_state {
+            AssLoadState::Stale => {
+                // A visible publish after an edit already compared the set at
+                // this time, so a matching stamp means there is nothing to do.
+                if self.cues.is_empty() || self.ass_rendered_at == Some(time) {
+                    return;
+                }
+                self.publish_visible_ass_at(time);
+            }
+            // Seeking needs the whole file again; the visible track only covers
+            // the frame it was published for.
+            AssLoadState::VisibleAt(loaded) if loaded != time => {
+                self.publish_full_ass_at(time);
+            }
+            _ => {}
+        }
+    }
+
     /// Hands the current script to libass, creating or reloading the renderer when it changed.
     fn sync_ass(&mut self, window: &mut Window) {
         // A generated script's PlayRes has to match the video, which is unknown
@@ -225,12 +363,15 @@ impl Editor {
         {
             let size = player.video_size();
             if size.0 > 0 && size.1 > 0 && size != self.ass_play_res && !self.cues.is_empty() {
-                self.ass_script =
-                    Arc::new(ass::AssScript::default_for(size.0, size.1).render(&self.cues));
-                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 self.ass_play_res = size;
+                self.ass_full_text = None;
+                self.ass_last_visible_text = None;
+                self.ass_rendered_at = None;
+                self.publish_full_ass_at(self.current_ms());
             }
         }
+
+        self.refresh_ass_for_time();
 
         if self.ass_script.is_empty() {
             self.ass = None;
