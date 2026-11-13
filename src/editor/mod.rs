@@ -20,21 +20,23 @@ use std::{
 
 use anyhow::Context as _;
 
+use gpui_kit::base::input::EditorState;
 use gpui_kit::{
-    Bounds, Context, FocusHandle, Focusable, IntoElement, Pixels, Render, RenderImage,
-    SharedString, Window, deferred, div, prelude::*, px, rgb,
+    Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, RenderImage,
+    SharedString, Subscription, Window, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
 use crate::{
     ass::{self, AssRenderer, Rendered},
-    subtitles::{Cue, parse_srt},
+    subtitles::{Cue, CueField, parse_srt},
     theme::*,
 };
 
 mod commands;
 mod controls;
+mod cue_editor;
 mod panels;
 mod table;
 mod titlebar;
@@ -47,6 +49,13 @@ pub struct Editor {
     pub(super) cues: Vec<Cue>,
     pub(super) selected_ids: BTreeSet<u64>,
     pub(super) anchor_id: Option<u64>,
+    /// The cue text editor under the timeline.
+    pub(super) cue_editor: Entity<EditorState>,
+    /// Which cue text the editor shows.
+    pub(super) cue_editor_field: CueField,
+    /// Cue and field currently loaded into the editor.
+    cue_editor_loaded: Option<(u64, CueField)>,
+    _cue_editor_events: Subscription,
     open_menu: Option<usize>,
     video_display_size: Option<(f32, f32)>,
     play_ticker_gen: u64,
@@ -66,6 +75,8 @@ pub struct Editor {
     ass_generated: bool,
     /// Video size the generated script was built for; `(0, 0)` until the stream is parsed.
     ass_play_res: (u32, u32),
+    /// Bumped on every scheduled rebuild so stale debounced rebuilds bail out.
+    ass_regen_gen: u64,
 }
 
 impl Focusable for Editor {
@@ -75,7 +86,19 @@ impl Focusable for Editor {
 }
 
 impl Editor {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let cue_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(false)
+                .soft_wrap(true)
+                .placeholder("Select a cue to edit")
+        });
+        cue_editor.update(cx, |state, cx| {
+            state.set_editor_style(cue_editor::cue_editor_style());
+            state.set_readonly(true, cx);
+        });
+        let _cue_editor_events = cx.subscribe(&cue_editor, Self::on_cue_editor_event);
+
         Self {
             focus: cx.focus_handle(),
             player: None,
@@ -83,6 +106,10 @@ impl Editor {
             cues: Vec::new(),
             selected_ids: BTreeSet::new(),
             anchor_id: None,
+            cue_editor,
+            cue_editor_field: CueField::Source,
+            cue_editor_loaded: None,
+            _cue_editor_events,
             open_menu: None,
             video_display_size: None,
             play_ticker_gen: 0,
@@ -95,7 +122,14 @@ impl Editor {
             ass_script_applied: 0,
             ass_generated: false,
             ass_play_res: (0, 0),
+            ass_regen_gen: 0,
         }
+    }
+
+    /// The cue the editor and the selection operations are anchored on.
+    pub(super) fn anchor_cue(&self) -> Option<&Cue> {
+        let id = self.anchor_id?;
+        self.cues.iter().find(|cue| cue.id == id)
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -129,10 +163,11 @@ impl Editor {
                 for ext in ["srt", "ass", "ssa"] {
                     let sibling = path.with_extension(ext);
                     if sibling.is_file() {
-                        self.open_subtitles(sibling, cx);
+                        self.open_subtitles(sibling, window, cx);
                         break;
                     }
                 }
+                self.load_cue_editor(window, cx);
             }
             Err(error) => {
                 // Keep any video that is already open.
@@ -144,7 +179,12 @@ impl Editor {
 
     /// Loads a subtitle file into the cue table, replacing the current cues only
     /// when the file parses.
-    pub(super) fn open_subtitles(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn open_subtitles(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The stream may not be parsed yet when a sibling file is auto-loaded, in
         // which case `sync_ass` regenerates the script once the size is known.
         let video_size = self
@@ -168,6 +208,10 @@ impl Editor {
                 self.status = format!("Error opening subtitles: {error:#}").into();
             }
         }
+        // The cue the editor pointed at may be gone, or its id may now name a
+        // different cue, so always reload.
+        self.cue_editor_loaded = None;
+        self.load_cue_editor(window, cx);
         cx.notify();
     }
 
@@ -346,6 +390,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_toggle_play))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
+            .on_action(cx.listener(Self::on_toggle_cue_field))
             .relative()
             .size_full()
             .flex()
@@ -393,7 +438,8 @@ impl Render for Editor {
                             .overflow_hidden()
                             .border_l_1()
                             .border_color(rgb(BORDER))
-                            .child(self.timeline_placeholder()),
+                            .child(self.timeline_placeholder())
+                            .child(self.cue_editor_panel()),
                     ),
             )
             .child(self.cue_table(layout.table_h, cx))

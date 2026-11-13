@@ -8,8 +8,8 @@ mod ui;
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, AppContext, Bounds, Focusable, KeyBinding, Point, Size, TitlebarOptions, WindowBounds,
-    WindowKind, WindowOptions, px,
+    App, AppContext, Bounds, Focusable, KeyBinding, NoAction, Point, Size, TitlebarOptions,
+    WindowBounds, WindowKind, WindowOptions, px,
 };
 
 use actions::*;
@@ -22,6 +22,9 @@ fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
 
     gpui_kit::application().run(move |cx: &mut App| {
+        // Binds the base editor's editing keys (backspace, enter, arrows, undo),
+        // so it has to run before the app's own bindings.
+        gpui_kit::init(cx);
         cx.bind_keys([
             KeyBinding::new("right", StepForward, Some("SubtitleEditor")),
             KeyBinding::new("left", StepBack, Some("SubtitleEditor")),
@@ -30,6 +33,12 @@ fn main() {
             KeyBinding::new("space", TogglePlay, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-shift-o", OpenSubtitles, Some("SubtitleEditor")),
+            // Registered after the base editor's own bindings so it outranks the
+            // editor's `ctrl-e` -> MoveEnd at the same depth.
+            KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor > Input")),
+            // Typing a space in the cue editor must not toggle playback.
+            KeyBinding::new("space", NoAction, Some("Input")),
         ]);
 
         let mut width = WIDTH;
@@ -75,7 +84,7 @@ fn main() {
         };
 
         cx.open_window(options, move |window, cx| {
-            let view = cx.new(Editor::new);
+            let view = cx.new(|cx| Editor::new(window, cx));
             if let Some(path) = path.clone() {
                 view.update(cx, |editor, cx| editor.open(path, window, cx));
             }

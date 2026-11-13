@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, div, prelude::*, px, rgb,
+    Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
     uniform_list,
 };
 
@@ -97,16 +97,19 @@ impl Editor {
                                 }))
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(
-                                        move |this, event: &MouseDownEvent, _window, cx| {
-                                            if event.click_count >= 2 {
-                                                this.select_row(index, Modifiers::default(), cx);
-                                                this.seek_to_cue(index);
-                                            } else {
-                                                this.select_row(index, event.modifiers, cx);
-                                            }
-                                        },
-                                    ),
+                                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                        if event.click_count >= 2 {
+                                            this.select_row(
+                                                index,
+                                                Modifiers::default(),
+                                                window,
+                                                cx,
+                                            );
+                                            this.seek_to_cue(index);
+                                        } else {
+                                            this.select_row(index, event.modifiers, window, cx);
+                                        }
+                                    }),
                                 )
                                 .child(cell(COL_INDEX_W, (index + 1).to_string()))
                                 .child(
@@ -165,6 +168,7 @@ impl Editor {
         &mut self,
         index: usize,
         modifiers: Modifiers,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(id) = self.cues.get(index).map(|cue| cue.id) else {
@@ -204,6 +208,7 @@ impl Editor {
             self.anchor_id = Some(id);
         }
 
+        self.load_cue_editor(window, cx);
         cx.notify();
     }
 

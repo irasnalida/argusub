@@ -9,6 +9,7 @@ actions!(
         StepBack10,
         TogglePlay,
         OpenFile,
-        OpenSubtitles
+        OpenSubtitles,
+        ToggleCueField
     ]
 );

@@ -89,9 +89,10 @@ impl Editor {
     pub(super) fn on_open_subtitles(
         &mut self,
         _: &OpenSubtitles,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let handle = window.window_handle();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -102,7 +103,9 @@ impl Editor {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next()
             {
-                let _ = this.update(cx, |editor, cx| editor.open_subtitles(path, cx));
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
+                });
             }
         })
         .detach();

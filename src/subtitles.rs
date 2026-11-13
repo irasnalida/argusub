@@ -2,6 +2,30 @@
 
 pub const DEFAULT_STYLE_NAME: &str = "Default";
 
+/// Which text field of a cue the editor panel edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CueField {
+    Source,
+    Translation,
+}
+
+impl CueField {
+    /// The name shown in the editor's header.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Source => "Source",
+            Self::Translation => "Translation",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Source => Self::Translation,
+            Self::Translation => Self::Source,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Cue {
     pub id: u64,
@@ -14,6 +38,20 @@ pub struct Cue {
 }
 
 impl Cue {
+    pub fn text_for(&self, field: CueField) -> &str {
+        match field {
+            CueField::Source => &self.text,
+            CueField::Translation => &self.translation,
+        }
+    }
+
+    pub fn text_for_mut(&mut self, field: CueField) -> &mut String {
+        match field {
+            CueField::Source => &mut self.text,
+            CueField::Translation => &mut self.translation,
+        }
+    }
+
     pub fn duration_ms(&self) -> u64 {
         self.end_ms.saturating_sub(self.start_ms)
     }
@@ -241,6 +279,30 @@ mod tests {
 
         cue.end_ms = cue.start_ms;
         assert_eq!(cue.cps(), None);
+    }
+
+    #[test]
+    fn cue_field_reads_and_writes_both_texts() {
+        let mut cue = Cue {
+            id: 1,
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "Hello".to_string(),
+            translation: String::new(),
+            style: DEFAULT_STYLE_NAME.to_string(),
+        };
+        assert_eq!(cue.text_for(CueField::Source), "Hello");
+        assert_eq!(cue.text_for(CueField::Translation), "");
+
+        cue.text_for_mut(CueField::Translation).push_str("Hola");
+        assert_eq!(cue.translation, "Hola");
+        assert_eq!(cue.render_text(), "Hola");
+
+        cue.text_for_mut(CueField::Source).push('!');
+        assert_eq!(cue.text, "Hello!");
+
+        assert_eq!(CueField::Source.toggled(), CueField::Translation);
+        assert_eq!(CueField::Translation.toggled(), CueField::Source);
     }
 
     #[test]
