@@ -137,7 +137,6 @@ impl Editor {
                                         .min_w(px(0.))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .text_color(rgb(TEXT_DIM))
                                         .child(translation),
                                 )
                         })
