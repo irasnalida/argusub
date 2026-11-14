@@ -32,6 +32,7 @@ use crate::{
     ass::{self, AssRenderer, Rendered},
     subtitles::{Cue, CueField, parse_srt},
     theme::*,
+    trace::trace,
 };
 
 mod commands;
@@ -98,8 +99,6 @@ pub struct Editor {
     ass_builder: Option<ass::AssScript>,
     /// Video size the generated script was built for; `(0, 0)` until the stream is parsed.
     ass_play_res: (u32, u32),
-    /// Bumped on every scheduled rebuild so stale debounced rebuilds bail out.
-    ass_regen_gen: u64,
 }
 
 impl Focusable for Editor {
@@ -151,7 +150,6 @@ impl Editor {
             ass_generated: false,
             ass_builder: None,
             ass_play_res: (0, 0),
-            ass_regen_gen: 0,
         }
     }
 
@@ -174,6 +172,7 @@ impl Editor {
                 // Replaces (and so stops) the previous player, if any.
                 self.player = Some(player);
                 self.status = format!("Loaded: {}", path.display()).into();
+                trace!("open video: {}", path.display());
                 self.video_path = Some(path.clone());
                 self.video_display_size = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
@@ -205,6 +204,7 @@ impl Editor {
             }
             Err(error) => {
                 // Keep any video that is already open.
+                trace!("open video failed: {error:#}");
                 self.status = format!("Error opening video: {error:#}").into();
             }
         }
@@ -228,6 +228,18 @@ impl Editor {
             .unwrap_or((0, 0));
         match load_subtitles(&path, video_size) {
             Ok(loaded) => {
+                trace!(
+                    "open subtitles: {} ({} cues, {}, {}x{})",
+                    path.display(),
+                    loaded.cues.len(),
+                    if loaded.generated {
+                        "generated"
+                    } else {
+                        "parsed"
+                    },
+                    video_size.0,
+                    video_size.1
+                );
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
@@ -245,6 +257,7 @@ impl Editor {
                     format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
             }
             Err(error) => {
+                trace!("open subtitles failed: {error:#}");
                 self.status = format!("Error opening subtitles: {error:#}").into();
             }
         }
@@ -270,9 +283,14 @@ impl Editor {
                 .as_deref()
                 .is_some_and(|last| last == text.as_str());
         if unchanged {
+            trace!("libass: unchanged visible @{time_ms}ms");
             return false;
         }
 
+        trace!(
+            "libass: visible @{time_ms}ms ({} events)",
+            dialogue_count(&text)
+        );
         let text = Arc::new(text);
         self.ass_script = text.clone();
         self.ass_last_visible_text = Some(text);
@@ -295,6 +313,10 @@ impl Editor {
                 text
             }
         };
+        trace!(
+            "libass: full @{time_ms}ms ({} events)",
+            dialogue_count(&full)
+        );
 
         self.ass_last_visible_text =
             Some(Arc::new(builder.render_visible(&self.cues, time_ms, false)));
@@ -305,8 +327,10 @@ impl Editor {
         true
     }
 
-    /// Publishes the smallest script that can change what is on screen after an
-    /// edit: the visible events while paused, the whole file during playback.
+    /// Publishes the events visible at the current frame after an edit.
+    ///
+    /// The track is marked stale even when nothing visible changed, so a later
+    /// seek rebuilds from the cue model instead of trusting the old track.
     fn refresh_ass_after_edit(&mut self) {
         // Everything downstream rebuilds from the cue model on the next seek.
         self.ass_full_text = None;
@@ -322,12 +346,9 @@ impl Editor {
             return;
         }
 
-        let time = self.current_ms();
-        if self.player.as_ref().is_some_and(|player| !player.paused()) {
-            self.publish_full_ass_at(time);
-        } else {
-            self.publish_visible_ass_at(time);
-        }
+        // Playback is fine with the same visible-only publish: the next frame
+        // promotes the track to the whole file through `refresh_ass_for_time`.
+        self.publish_visible_ass_at(self.current_ms());
     }
 
     /// Advances the load state as playback or seeking moves the clock.
@@ -363,6 +384,7 @@ impl Editor {
         {
             let size = player.video_size();
             if size.0 > 0 && size.1 > 0 && size != self.ass_play_res && !self.cues.is_empty() {
+                trace!("script: rebuilt for {}x{}", size.0, size.1);
                 self.ass_play_res = size;
                 self.ass_builder = Some(ass::AssScript::default_for(size.0, size.1));
                 self.ass_full_text = None;
@@ -382,6 +404,10 @@ impl Editor {
         }
 
         if self.ass.is_none() || self.ass_script_applied != self.ass_script_gen {
+            trace!(
+                "overlay: reloading renderer ({} bytes)",
+                self.ass_script.len()
+            );
             let loaded = AssRenderer::new().and_then(|mut renderer| {
                 renderer.load(&self.ass_script)?;
                 Ok(renderer)
@@ -389,6 +415,7 @@ impl Editor {
             match loaded {
                 Ok(renderer) => self.ass = Some(renderer),
                 Err(error) => {
+                    trace!("overlay: render error: {error:#}");
                     self.ass = None;
                     self.status = format!("Subtitle render error: {error:#}").into();
                 }
@@ -591,6 +618,14 @@ impl Render for Editor {
             .child(self.cue_table(layout.table_h, cx))
             .child(self.status_bar())
     }
+}
+
+/// The number of `Dialogue:` lines in a script, used by the trace output.
+fn dialogue_count(script: &str) -> usize {
+    script
+        .lines()
+        .filter(|line| line.starts_with("Dialogue:"))
+        .count()
 }
 
 /// A subtitle file plus the ASS script libass should draw for it.

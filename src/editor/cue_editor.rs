@@ -1,21 +1,20 @@
 //! The cue text editor under the timeline.
 //!
 //! One editor edits the anchor cue, switching between its source and translation
-//! with Ctrl+E. Text typed into an SRT cue rebuilds the generated ASS script
-//! (debounced) so the overlay follows along; ASS/SSA files are handed to libass
-//! verbatim, so there only the model and the table change.
-
-use std::time::Duration;
+//! with Ctrl+E. Every keystroke republishes the events visible at the current
+//! frame, so the overlay follows along without re-parsing the whole track.
 
 use gpui_kit::base::input::{Editor as TextEditor, EditorState, InputEditorStyle, InputEvent};
 use gpui_kit::{Context, Entity, IntoElement, Window, div, prelude::*, px, relative, rgb, rgba};
 
-use crate::{actions::ToggleCueField, subtitles::CueField, theme::*};
+use crate::{
+    actions::ToggleCueField,
+    subtitles::CueField,
+    theme::*,
+    trace::{excerpt, trace},
+};
 
 use super::Editor;
-
-/// How long typing pauses before the generated script is rebuilt.
-const REBUILD_DELAY: Duration = Duration::from_millis(150);
 
 /// The editor colours. Base never projects a style on its own, so its fallback
 /// would paint the text and selection in the light theme's colours.
@@ -123,6 +122,7 @@ impl Editor {
         if *slot == text {
             return;
         }
+        let summary = excerpt(&text);
         *slot = text;
         // An edited ASS source replaces the file's text body; its leading
         // override blocks and non-text fields are still preserved.
@@ -132,7 +132,8 @@ impl Editor {
             meta.source_dirty = true;
         }
 
-        self.schedule_ass_rebuild(cx);
+        trace!("edit: cue {} {} \"{}\"", anchor, field.label(), summary);
+        self.refresh_ass_after_edit();
         cx.notify();
     }
 
@@ -145,23 +146,5 @@ impl Editor {
         self.cue_editor_field = self.cue_editor_field.toggled();
         self.load_cue_editor(window, cx);
         cx.notify();
-    }
-
-    /// Republished once typing pauses, so the overlay keeps up without
-    /// re-parsing the whole script on every keystroke. Only the events visible
-    /// at the current frame go to libass; a seek reloads the whole file.
-    fn schedule_ass_rebuild(&mut self, cx: &mut Context<Self>) {
-        self.ass_regen_gen = self.ass_regen_gen.wrapping_add(1);
-        let generation = self.ass_regen_gen;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REBUILD_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.ass_regen_gen == generation {
-                    this.refresh_ass_after_edit();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 }

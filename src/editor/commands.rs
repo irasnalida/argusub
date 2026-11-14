@@ -3,6 +3,7 @@
 use gpui_kit::{Context, PathPromptOptions, Window};
 
 use crate::actions::*;
+use crate::trace::trace;
 
 use super::{AssLoadState, Editor};
 
@@ -10,6 +11,11 @@ impl Editor {
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some(player) = &self.player {
             player.step_frames(delta);
+            trace!(
+                "step {delta:+} -> frame {} ({}ms)",
+                player.current_frame(),
+                self.current_ms()
+            );
             cx.notify();
         }
     }
@@ -18,6 +24,14 @@ impl Editor {
         let Some(starting) = self.player.as_ref().map(|player| player.paused()) else {
             return;
         };
+        trace!(
+            "{} at frame {} ({}ms)",
+            if starting { "play" } else { "pause" },
+            self.player
+                .as_ref()
+                .map_or(0, |player| player.current_frame()),
+            self.current_ms()
+        );
         // Playback crosses events, so a visible-only track would go blank after
         // the current frame. Load everything once, before it starts moving.
         if starting && self.ass_generated && self.ass_load_state != AssLoadState::Full {

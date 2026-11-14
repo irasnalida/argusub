@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 use gpui_video::CacheStats;
 
-use crate::{actions::*, theme::*};
+use crate::{actions::*, theme::*, trace::trace};
 
 use super::Editor;
 
@@ -63,6 +63,7 @@ impl Editor {
                             let total = player.frame_count();
                             if total > 0 {
                                 let target = (ratio * (total - 1) as f32).round() as usize;
+                                trace!("seek: timeline frame {target}");
                                 player.seek_to_frame(target);
                             }
                         }

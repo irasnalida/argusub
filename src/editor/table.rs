@@ -10,6 +10,7 @@ use gpui_kit::{
 use crate::{
     subtitles::{active_cue, format_ts},
     theme::*,
+    trace::trace,
 };
 
 use super::Editor;
@@ -208,6 +209,11 @@ impl Editor {
         }
 
         self.load_cue_editor(window, cx);
+        trace!(
+            "select: cue {} ({} selected)",
+            index + 1,
+            self.selected_ids.len()
+        );
         cx.notify();
     }
 
@@ -217,6 +223,11 @@ impl Editor {
         };
         // Jump to the first frame on which a line starting at `start_ms` is visible.
         let frame = ((cue.start_ms as f64 * player.fps()) / 1000.0).ceil() as usize;
+        trace!(
+            "seek: cue {} @ {}ms (frame {frame})",
+            index + 1,
+            cue.start_ms
+        );
         player.seek_to_frame(frame);
     }
 }

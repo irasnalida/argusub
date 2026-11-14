@@ -3,6 +3,7 @@ mod ass;
 mod editor;
 mod subtitles;
 mod theme;
+mod trace;
 mod ui;
 
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ const HEIGHT: f32 = 820.;
 
 fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
+    trace::trace!("argusub {} (debug trace on)", env!("CARGO_PKG_VERSION"));
 
     gpui_kit::application().run(move |cx: &mut App| {
         // Binds the base editor's editing keys (backspace, enter, arrows, undo),
