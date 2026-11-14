@@ -94,6 +94,8 @@ pub struct Editor {
     ass_script_applied: u64,
     /// Whether `ass_script` was generated from `cues` (SRT) rather than loaded verbatim.
     ass_generated: bool,
+    /// The header and event format used to regenerate `ass_script` after edits.
+    ass_builder: Option<ass::AssScript>,
     /// Video size the generated script was built for; `(0, 0)` until the stream is parsed.
     ass_play_res: (u32, u32),
     /// Bumped on every scheduled rebuild so stale debounced rebuilds bail out.
@@ -147,6 +149,7 @@ impl Editor {
             ass_script_gen: 0,
             ass_script_applied: 0,
             ass_generated: false,
+            ass_builder: None,
             ass_play_res: (0, 0),
             ass_regen_gen: 0,
         }
@@ -177,6 +180,7 @@ impl Editor {
                 self.ass_script = Arc::new(String::new());
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 self.ass_generated = false;
+                self.ass_builder = None;
                 self.ass_play_res = (0, 0);
                 self.ass_full_text = None;
                 self.ass_last_visible_text = None;
@@ -229,6 +233,7 @@ impl Editor {
                 self.anchor_id = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
+                self.ass_builder = Some(loaded.builder);
                 self.ass_play_res = video_size;
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 // The file is loaded whole; visible-only tracks only start after an edit.
@@ -250,22 +255,15 @@ impl Editor {
         cx.notify();
     }
 
-    /// The resolution the generated script is built for.
-    fn ass_size(&self) -> (u32, u32) {
-        if self.ass_play_res.0 > 0 && self.ass_play_res.1 > 0 {
-            self.ass_play_res
-        } else {
-            (1920, 1080)
-        }
-    }
-
     /// Publishes a script holding only the events visible at `time_ms`.
     ///
     /// This is the cheap path: libass re-parses one or two events instead of the
     /// whole file, which is what makes typing in a long subtitle file responsive.
     fn publish_visible_ass_at(&mut self, time_ms: u64) -> bool {
-        let (width, height) = self.ass_size();
-        let text = ass::AssScript::default_for(width, height).render_visible(&self.cues, time_ms);
+        let Some(builder) = self.ass_builder.as_ref() else {
+            return false;
+        };
+        let text = builder.render_visible(&self.cues, time_ms, false);
         let unchanged = self.ass_rendered_at == Some(time_ms)
             && self
                 .ass_last_visible_text
@@ -284,20 +282,22 @@ impl Editor {
         true
     }
 
-    /// Publishes the whole generated script, caching it for later seeks.
+    /// Publishes the whole script, caching it for later seeks.
     fn publish_full_ass_at(&mut self, time_ms: u64) -> bool {
-        let (width, height) = self.ass_size();
-        let script = ass::AssScript::default_for(width, height);
+        let Some(builder) = self.ass_builder.clone() else {
+            return false;
+        };
         let full = match self.ass_full_text.clone() {
             Some(text) => text,
             None => {
-                let text = Arc::new(script.render(&self.cues));
+                let text = Arc::new(builder.render(&self.cues, false));
                 self.ass_full_text = Some(text.clone());
                 text
             }
         };
 
-        self.ass_last_visible_text = Some(Arc::new(script.render_visible(&self.cues, time_ms)));
+        self.ass_last_visible_text =
+            Some(Arc::new(builder.render_visible(&self.cues, time_ms, false)));
         self.ass_rendered_at = Some(time_ms);
         self.ass_script = full;
         self.ass_load_state = AssLoadState::Full;
@@ -332,7 +332,7 @@ impl Editor {
 
     /// Advances the load state as playback or seeking moves the clock.
     fn refresh_ass_for_time(&mut self) {
-        if !self.ass_generated {
+        if self.ass_builder.is_none() {
             return;
         }
         let time = self.current_ms();
@@ -364,6 +364,7 @@ impl Editor {
             let size = player.video_size();
             if size.0 > 0 && size.1 > 0 && size != self.ass_play_res && !self.cues.is_empty() {
                 self.ass_play_res = size;
+                self.ass_builder = Some(ass::AssScript::default_for(size.0, size.1));
                 self.ass_full_text = None;
                 self.ass_last_visible_text = None;
                 self.ass_rendered_at = None;
@@ -594,14 +595,19 @@ impl Render for Editor {
 
 /// A subtitle file plus the ASS script libass should draw for it.
 struct LoadedSubtitles {
+    /// The first script handed to libass; ASS/SSA files arrive verbatim so
+    /// embedded fonts are extracted.
     script: Arc<String>,
+    /// Header and event format used to regenerate the script after edits.
+    builder: ass::AssScript,
     cues: Vec<Cue>,
     /// The script was generated from the cues, so its PlayRes must follow the video size.
     generated: bool,
 }
 
-/// Builds the ASS script libass draws from a subtitle file: ASS/SSA files are
-/// handed over verbatim, while SRT cues are converted to a generated script.
+/// Builds the ASS script libass draws from a subtitle file: SRT cues are
+/// converted to a generated script, while ASS/SSA files keep their own header
+/// and event fields so edits can be regenerated losslessly.
 fn load_subtitles(path: &Path, video_size: (u32, u32)) -> anyhow::Result<LoadedSubtitles> {
     let (width, height) = if video_size.0 > 0 && video_size.1 > 0 {
         video_size
@@ -618,18 +624,21 @@ fn load_subtitles(path: &Path, video_size: (u32, u32)) -> anyhow::Result<LoadedS
             let bytes = std::fs::read(path)
                 .with_context(|| format!("reading subtitle file {}", path.display()))?;
             let cues = parse_srt(&String::from_utf8_lossy(&bytes));
-            let script = ass::AssScript::default_for(width, height).render(&cues);
+            let builder = ass::AssScript::default_for(width, height);
+            let script = builder.render(&cues, false);
             Ok(LoadedSubtitles {
                 script: Arc::new(script),
+                builder,
                 cues,
                 generated: true,
             })
         }
         "ass" | "ssa" => {
-            let script = ass::read_text(path)?;
-            let cues = ass::parse(&script)?;
+            let text = ass::read_text(path)?;
+            let (builder, cues) = ass::AssScript::parse(&text)?;
             Ok(LoadedSubtitles {
-                script: Arc::new(script),
+                script: Arc::new(text),
+                builder,
                 cues,
                 generated: false,
             })

@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::base::input::{Editor as TextEditor, EditorState, InputEditorStyle, InputEvent};
 use gpui_kit::{Context, Entity, IntoElement, Window, div, prelude::*, px, relative, rgb, rgba};
 
-use crate::{actions::ToggleCueField, theme::*};
+use crate::{actions::ToggleCueField, subtitles::CueField, theme::*};
 
 use super::Editor;
 
@@ -124,6 +124,13 @@ impl Editor {
             return;
         }
         *slot = text;
+        // An edited ASS source replaces the file's text body; its leading
+        // override blocks and non-text fields are still preserved.
+        if field == CueField::Source
+            && let Some(meta) = &mut cue.ass
+        {
+            meta.source_dirty = true;
+        }
 
         self.schedule_ass_rebuild(cx);
         cx.notify();
@@ -144,9 +151,6 @@ impl Editor {
     /// re-parsing the whole script on every keystroke. Only the events visible
     /// at the current frame go to libass; a seek reloads the whole file.
     fn schedule_ass_rebuild(&mut self, cx: &mut Context<Self>) {
-        if !self.ass_generated {
-            return;
-        }
         self.ass_regen_gen = self.ass_regen_gen.wrapping_add(1);
         let generation = self.ass_regen_gen;
         cx.spawn(async move |this, cx| {

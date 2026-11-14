@@ -1,10 +1,15 @@
-//! ASS script generation for plain-text subtitle formats.
+//! ASS script generation for loaded subtitle files.
 //!
-//! libass only parses ASS/SSA, so SRT cues are turned into a minimal ASS script with a single
-//! `Default` style. Files that are already ASS/SSA are handed to libass verbatim instead; there
-//! is nothing this generator could add to them.
+//! libass can only parse ASS/SSA, so SRT cues are turned into a minimal script
+//! with a single `Default` style. ASS/SSA files keep their own header, event
+//! format and per-event fields, which lets an edited cue be regenerated for
+//! libass without dropping its style, margins or override blocks.
 
-use crate::subtitles::{Cue, DEFAULT_STYLE_NAME};
+use anyhow::{Result, bail};
+
+use crate::subtitles::{
+    AssCueMeta, Cue, DEFAULT_STYLE_NAME, parse_srt_time, split_ass_prefix, strip_ass_text,
+};
 
 /// Primary text colour in ASS `&HAABBGGRR` form: yellow.
 const PRIMARY_COLOUR: &str = "&H0000FFFF";
@@ -13,12 +18,23 @@ const OUTLINE_COLOUR: &str = "&H00000000";
 /// Shadow colour: half-transparent black.
 const BACK_COLOUR: &str = "&H80000000";
 
-/// The script header and the resolution its coordinates are expressed in.
+const DEFAULT_EVENT_FORMAT: [&str; 10] = [
+    "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text",
+];
+
+/// The script header, event format and tail shared by every cue.
+#[derive(Clone, Debug)]
 pub struct AssScript {
+    /// Everything up to and including the `[Events]` `Format:` line.
     header: String,
     /// The resolution the generated coordinates are expressed in.
     #[allow(dead_code)] // Read by `play_res`, which is test-only.
     play_res: (u32, u32),
+    event_format: Vec<String>,
+    /// `Comment:` lines from the `[Events]` section, kept verbatim.
+    comments: Vec<String>,
+    /// Everything after the events section (`[Fonts]`, `[Graphics]`, ...).
+    tail: String,
 }
 
 impl AssScript {
@@ -46,6 +62,12 @@ impl AssScript {
         Self {
             header,
             play_res: (width, height),
+            event_format: DEFAULT_EVENT_FORMAT
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect(),
+            comments: Vec::new(),
+            tail: String::new(),
         }
     }
 
@@ -55,47 +77,251 @@ impl AssScript {
         self.play_res
     }
 
-    /// Renders every cue as an event, in cue order.
-    pub fn render(&self, cues: &[Cue]) -> String {
-        let mut out = String::with_capacity(self.header.len() + cues.len() * 64);
-        out.push_str(&self.header);
-        for cue in cues {
-            out.push_str(&self.render_event(cue));
+    /// Parses an ASS/SSA file into its reusable script skeleton and cue model.
+    ///
+    /// Every non-text `Dialogue` field is kept on the cue, along with the leading
+    /// override blocks, so regenerating the events is lossless.
+    pub fn parse(text: &str) -> Result<(Self, Vec<Cue>)> {
+        let text = text
+            .trim_start_matches('\u{feff}')
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        let lines: Vec<&str> = text.split('\n').collect();
+
+        let events_index = lines
+            .iter()
+            .position(|line| line.trim().eq_ignore_ascii_case("[Events]"))
+            .ok_or_else(|| anyhow::anyhow!("missing [Events] section"))?;
+        let format_index = lines
+            .iter()
+            .enumerate()
+            .skip(events_index + 1)
+            .find(|(_, line)| {
+                line.trim_start()
+                    .get(..7)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("format:"))
+            })
+            .map(|(index, _)| index)
+            .ok_or_else(|| anyhow::anyhow!("missing [Events] Format: line"))?;
+
+        let format_value = lines[format_index]
+            .split_once(':')
+            .map(|(_, value)| value.trim())
+            .unwrap_or_default();
+        let event_format: Vec<String> = format_value
+            .split(',')
+            .map(|field| field.trim().to_string())
+            .filter(|field| !field.is_empty())
+            .collect();
+        if event_format.is_empty() {
+            bail!("empty [Events] Format: line");
         }
-        out
+
+        let header = format!("{}\n", lines[..=format_index].join("\n"));
+        let play_res = parse_play_res(&header);
+
+        let next_section = lines
+            .iter()
+            .enumerate()
+            .skip(format_index + 1)
+            .find(|(_, line)| is_section_line(line.trim()))
+            .map(|(index, _)| index);
+        let events_end = next_section.unwrap_or(lines.len());
+        let tail = match next_section {
+            Some(index) => lines[index..].join("\n"),
+            None => String::new(),
+        };
+
+        let text_index = event_format
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case("Text"))
+            .unwrap_or(event_format.len() - 1);
+        let start_index = event_format
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case("Start"))
+            .ok_or_else(|| anyhow::anyhow!("[Events] Format: is missing Start"))?;
+        let end_index = event_format
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case("End"))
+            .ok_or_else(|| anyhow::anyhow!("[Events] Format: is missing End"))?;
+        let style_index = event_format
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case("Style"));
+
+        let mut cues = Vec::new();
+        let mut comments = Vec::new();
+        for line in &lines[format_index + 1..events_end] {
+            let trimmed = line.trim_start();
+            let Some(rest) = strip_prefix_ci(trimmed, "Dialogue:") else {
+                if let Some(comment) = strip_prefix_ci(trimmed, "Comment:")
+                    && !comment.trim().is_empty()
+                {
+                    comments.push(format!("Comment: {}", comment.trim()));
+                }
+                continue;
+            };
+            let mut fields: Vec<String> = rest
+                .splitn(event_format.len(), ',')
+                .map(str::to_string)
+                .collect();
+            if fields.len() != event_format.len() {
+                continue;
+            }
+            let (Some(start_ms), Some(end_ms)) = (
+                parse_srt_time(fields[start_index].trim()),
+                parse_srt_time(fields[end_index].trim()),
+            ) else {
+                continue;
+            };
+            for (index, field) in fields.iter_mut().enumerate() {
+                if index != text_index {
+                    *field = field.trim().to_string();
+                }
+            }
+            let (prefix, body) = split_ass_prefix(&fields[text_index]);
+            let text = strip_ass_text(&body);
+            let style = style_index
+                .and_then(|index| fields.get(index))
+                .map(|style| style.trim())
+                .filter(|style| !style.is_empty())
+                .unwrap_or(DEFAULT_STYLE_NAME)
+                .to_string();
+            let id = cues.len() as u64 + 1;
+            cues.push(Cue {
+                id,
+                start_ms,
+                end_ms: end_ms.max(start_ms),
+                text,
+                translation: String::new(),
+                style,
+                ass: Some(AssCueMeta {
+                    fields,
+                    prefix,
+                    body,
+                    source_dirty: false,
+                }),
+            });
+        }
+        cues.sort_by_key(|cue| (cue.start_ms, cue.id));
+
+        Ok((
+            Self {
+                header,
+                play_res,
+                event_format,
+                comments,
+                tail,
+            },
+            cues,
+        ))
+    }
+
+    /// Renders every cue as an event, in cue order.
+    ///
+    /// `include_tail` is for the first load of a file only: libass reads
+    /// embedded fonts from `[Fonts]`, and later reloads must not append them to
+    /// the library again.
+    pub fn render(&self, cues: &[Cue], include_tail: bool) -> String {
+        let mut out = self.render_prefix();
+        for cue in cues {
+            out.push_str(&self.render_event_line(cue));
+        }
+        self.finish(out, include_tail)
     }
 
     /// Renders only the cues visible at `time_ms`, end-exclusive like `active_cue`.
     ///
     /// The header always comes along: libass needs the script info and styles
     /// even when nothing is on screen at this time.
-    pub fn render_visible(&self, cues: &[Cue], time_ms: u64) -> String {
-        let mut out = String::with_capacity(self.header.len() + 64);
-        out.push_str(&self.header);
+    pub fn render_visible(&self, cues: &[Cue], time_ms: u64, include_tail: bool) -> String {
+        let mut out = self.render_prefix();
         for cue in cues {
             if cue.start_ms <= time_ms && time_ms < cue.end_ms {
-                out.push_str(&self.render_event(cue));
+                out.push_str(&self.render_event_line(cue));
             }
+        }
+        self.finish(out, include_tail)
+    }
+
+    fn render_prefix(&self) -> String {
+        let mut out = String::with_capacity(self.header.len() + 64);
+        out.push_str(&self.header);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        for comment in &self.comments {
+            out.push_str(comment);
+            out.push('\n');
         }
         out
     }
 
-    fn render_event(&self, cue: &Cue) -> String {
+    fn render_event_line(&self, cue: &Cue) -> String {
+        let mut fields = match &cue.ass {
+            Some(meta) if meta.fields.len() == self.event_format.len() => meta.fields.clone(),
+            _ => vec![String::new(); self.event_format.len()],
+        };
+        for (index, name) in self.event_format.iter().enumerate() {
+            match name.to_ascii_lowercase().as_str() {
+                "start" => fields[index] = format_ass_ts(cue.start_ms),
+                "end" => fields[index] = format_ass_ts(cue.end_ms),
+                "style" => {
+                    fields[index] = if cue.style.is_empty() {
+                        DEFAULT_STYLE_NAME.to_string()
+                    } else {
+                        cue.style.clone()
+                    }
+                }
+                "text" => fields[index] = self.render_event_text(cue),
+                _ if cue.ass.is_none() => {
+                    fields[index] = default_event_field(name).to_string();
+                }
+                _ => {}
+            }
+        }
+        let field_len: usize = fields.iter().map(String::len).sum();
+        let mut out = String::with_capacity(10 + field_len + fields.len());
+        out.push_str("Dialogue: ");
+        out.push_str(&fields.join(","));
+        out.push('\n');
+        out
+    }
+
+    fn render_event_text(&self, cue: &Cue) -> String {
         let text = cue
             .render_text()
             .replace("\r\n", "\n")
             .replace('\r', "\n")
             .replace('\n', "\\N");
-        let style = if cue.style.is_empty() {
-            DEFAULT_STYLE_NAME
-        } else {
-            &cue.style
-        };
-        format!(
-            "Dialogue: 0,{},{},{style},,0,0,0,,{text}\n",
-            format_ass_ts(cue.start_ms),
-            format_ass_ts(cue.end_ms)
-        )
+        // The leading override blocks are part of the event, not the editable
+        // text, so an edited cue keeps them.
+        let prefix = cue
+            .ass
+            .as_ref()
+            .map(|meta| meta.prefix.as_str())
+            .unwrap_or_default();
+        format!("{prefix}{text}")
+    }
+
+    fn finish(&self, mut out: String, include_tail: bool) -> String {
+        if include_tail && !self.tail.trim().is_empty() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(self.tail.trim_start());
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+fn default_event_field(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "layer" => "0",
+        "marginl" | "marginr" | "marginv" => "0",
+        _ => "",
     }
 }
 
@@ -108,9 +334,76 @@ pub fn format_ass_ts(ms: u64) -> String {
     format!("{h}:{m:02}:{s:02}.{cs:02}")
 }
 
+fn is_section_line(line: &str) -> bool {
+    line.starts_with('[') && line.ends_with(']')
+}
+
+fn strip_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = value.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &value[prefix.len()..])
+}
+
+fn parse_play_res(header: &str) -> (u32, u32) {
+    let mut width = 0;
+    let mut height = 0;
+    for line in header.lines() {
+        let line = line.trim();
+        if let Some(value) = strip_prefix_ci(line, "PlayResX:") {
+            width = parse_resolution_value(value);
+        } else if let Some(value) = strip_prefix_ci(line, "PlayResY:") {
+            height = parse_resolution_value(value);
+        }
+    }
+
+    match (width, height) {
+        (0, 0) => (384, 288),
+        (0, height) => (
+            if height == 1024 {
+                1280
+            } else {
+                height.saturating_mul(4) / 3
+            },
+            height,
+        ),
+        (width, 0) => (
+            width,
+            if width == 1280 {
+                1024
+            } else {
+                width.saturating_mul(3) / 4
+            },
+        ),
+        (width, height) => (width, height),
+    }
+}
+
+fn parse_resolution_value(value: &str) -> u32 {
+    let value = value.trim_start();
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    value[..digits].parse().unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ASS_SAMPLE: &str = "[Script Info]\n\
+ScriptType: v4.00+\n\
+PlayResX: 640\n\
+PlayResY: 360\n\
+\n\
+[V4+ Styles]\n\
+Format: Name, Fontname, Fontsize\n\
+Style: Default,Arial,24\n\
+\n\
+[Events]\n\
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+Dialogue: 3,0:00:01.00,0:00:03.50,Default,Speaker,0010,0020,0030,fx,{\\i1}Hello, world\n\
+Comment: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,ignored\n\
+\n\
+[Fonts]\n\
+fontname: test.ttf\n";
 
     fn cue(id: u64, start_ms: u64, end_ms: u64, text: &str) -> Cue {
         Cue {
@@ -120,6 +413,7 @@ mod tests {
             text: text.to_string(),
             translation: String::new(),
             style: DEFAULT_STYLE_NAME.to_string(),
+            ass: None,
         }
     }
 
@@ -135,10 +429,13 @@ mod tests {
         let script = AssScript::default_for(1280, 720);
         assert_eq!(script.play_res(), (1280, 720));
 
-        let text = script.render(&[
-            cue(1, 500, 2_000, "Hello, world"),
-            cue(2, 2_000, 4_500, "Two\nlines"),
-        ]);
+        let text = script.render(
+            &[
+                cue(1, 500, 2_000, "Hello, world"),
+                cue(2, 2_000, 4_500, "Two\nlines"),
+            ],
+            false,
+        );
 
         assert!(text.contains("PlayResX: 1280"));
         assert!(text.contains("Style: Default,Arial,52,"));
@@ -153,7 +450,7 @@ mod tests {
         let mut cue = cue(1, 0, 1_000, "Source");
         cue.translation = "{\\i1}Hola".to_string();
 
-        let text = script.render(&[cue]);
+        let text = script.render(&[cue], false);
         assert!(text.contains(",,{\\i1}Hola\n"));
         assert!(!text.contains("Source"));
     }
@@ -163,18 +460,18 @@ mod tests {
         let script = AssScript::default_for(640, 360);
         let cues = [cue(1, 0, 1_000, "first"), cue(2, 1_000, 2_000, "second")];
 
-        let text = script.render_visible(&cues, 500);
+        let text = script.render_visible(&cues, 500, false);
         assert!(text.contains("first"));
         assert!(!text.contains("second"));
         assert!(text.contains("PlayResX: 640"));
 
         // The end is exclusive, so the boundary belongs to the next event.
-        let text = script.render_visible(&cues, 1_000);
+        let text = script.render_visible(&cues, 1_000, false);
         assert!(!text.contains("first"));
         assert!(text.contains("second"));
 
         // A gap still carries the header, so libass keeps the styles.
-        let text = script.render_visible(&cues, 5_000);
+        let text = script.render_visible(&cues, 5_000, false);
         assert!(text.contains("Style: Default"));
         assert!(!text.contains("Dialogue:"));
     }
@@ -184,9 +481,44 @@ mod tests {
         let script = AssScript::default_for(640, 360);
         let cues = [cue(1, 0, 2_000, "one"), cue(2, 1_000, 3_000, "two")];
 
-        let text = script.render_visible(&cues, 1_500);
+        let text = script.render_visible(&cues, 1_500, false);
         assert!(text.contains("one"));
         assert!(text.contains("two"));
+    }
+
+    #[test]
+    fn parses_and_renders_ass_with_every_field() {
+        let (script, cues) = AssScript::parse(ASS_SAMPLE).unwrap();
+        assert_eq!(script.play_res, (640, 360));
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].start_ms, 1_000);
+        assert_eq!(cues[0].end_ms, 3_500);
+        assert_eq!(cues[0].text, "Hello, world");
+        assert_eq!(cues[0].style, "Default");
+
+        let full = script.render(&cues, true);
+        assert!(full.contains(
+            "Dialogue: 3,0:00:01.00,0:00:03.50,Default,Speaker,0010,0020,0030,fx,{\\i1}Hello, world"
+        ));
+        assert!(full.contains("Comment: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,ignored"));
+        assert!(full.contains("[Fonts]"));
+
+        let visible = script.render_visible(&cues, 2_000, false);
+        assert!(visible.contains("{\\i1}Hello, world"));
+        assert!(!visible.contains("[Fonts]"));
+    }
+
+    #[test]
+    fn edited_ass_cue_keeps_prefix_and_fields() {
+        let (script, mut cues) = AssScript::parse(ASS_SAMPLE).unwrap();
+        cues[0].text = "Edited".to_string();
+        if let Some(meta) = &mut cues[0].ass {
+            meta.source_dirty = true;
+        }
+
+        let text = script.render(&cues, false);
+        assert!(text.contains("Dialogue: 3,0:00:01.00,0:00:03.50,Default,Speaker,"));
+        assert!(text.contains("fx,{\\i1}Edited\n"));
     }
 
     #[test]
@@ -195,7 +527,7 @@ mod tests {
         let mut cue = cue(1, 0, 1_000, "Hi");
         cue.style.clear();
 
-        let text = script.render(&[cue]);
+        let text = script.render(&[cue], false);
         assert!(text.contains(",0:00:00.00,0:00:01.00,Default,,"));
     }
 }

@@ -26,6 +26,20 @@ impl CueField {
     }
 }
 
+/// Event data kept from an ASS file so a regenerated script can round-trip the
+/// non-text fields, the style, and the leading override blocks.
+#[derive(Clone, Debug)]
+pub struct AssCueMeta {
+    /// Every `Dialogue` field in `Format:` order, including the original text.
+    pub fields: Vec<String>,
+    /// Leading `{...}` override blocks.
+    pub prefix: String,
+    /// Text after the override blocks, as it appeared in the file.
+    pub body: String,
+    /// Whether `Cue::text` was edited and should replace `body`.
+    pub source_dirty: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Cue {
     pub id: u64,
@@ -35,6 +49,8 @@ pub struct Cue {
     pub text: String,
     pub translation: String,
     pub style: String,
+    /// ASS event data; `None` for cues parsed from SRT.
+    pub ass: Option<AssCueMeta>,
 }
 
 impl Cue {
@@ -66,11 +82,15 @@ impl Cue {
     }
 
     /// Text the table shows: the translation when there is one, else the source.
+    /// For an untouched ASS cue this is the original body, tags included, so a
+    /// regenerated script still renders the file's inline styling.
     pub fn render_text(&self) -> &str {
-        if self.translation.is_empty() {
-            &self.text
-        } else {
-            &self.translation
+        if !self.translation.is_empty() {
+            return &self.translation;
+        }
+        match &self.ass {
+            Some(meta) if !meta.source_dirty => &meta.body,
+            _ => &self.text,
         }
     }
 }
@@ -171,6 +191,7 @@ pub fn parse_srt(input: &str) -> Vec<Cue> {
             text,
             translation,
             style: DEFAULT_STYLE_NAME.to_string(),
+            ass: None,
         });
     }
     cues.sort_by_key(|cue| (cue.start_ms, cue.id));
@@ -271,6 +292,7 @@ mod tests {
             text: "{\\i1}Hello".to_string(),
             translation: String::new(),
             style: DEFAULT_STYLE_NAME.to_string(),
+            ass: None,
         };
         assert_eq!(cue.cps(), Some(3));
 
@@ -290,6 +312,7 @@ mod tests {
             text: "Hello".to_string(),
             translation: String::new(),
             style: DEFAULT_STYLE_NAME.to_string(),
+            ass: None,
         };
         assert_eq!(cue.text_for(CueField::Source), "Hello");
         assert_eq!(cue.text_for(CueField::Translation), "");
@@ -321,6 +344,34 @@ mod tests {
         assert_eq!(active_cue(&cues, 1_000), Some(0));
         assert_eq!(active_cue(&cues, 1_999), Some(0));
         assert_eq!(active_cue(&cues, 2_000), None);
+    }
+
+    #[test]
+    fn ass_cue_renders_original_body_until_edited() {
+        let mut cue = Cue {
+            id: 1,
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "Hello".to_string(),
+            translation: String::new(),
+            style: DEFAULT_STYLE_NAME.to_string(),
+            ass: Some(AssCueMeta {
+                fields: Vec::new(),
+                prefix: "{\\i1}".to_string(),
+                body: "Hello {\\b1}world".to_string(),
+                source_dirty: false,
+            }),
+        };
+        assert_eq!(cue.render_text(), "Hello {\\b1}world");
+
+        cue.text = "Edited".to_string();
+        if let Some(meta) = &mut cue.ass {
+            meta.source_dirty = true;
+        }
+        assert_eq!(cue.render_text(), "Edited");
+
+        cue.translation = "Hola".to_string();
+        assert_eq!(cue.render_text(), "Hola");
     }
 
     #[test]

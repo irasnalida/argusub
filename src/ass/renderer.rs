@@ -258,8 +258,9 @@ mod tests {
             text: "hello".to_string(),
             translation: String::new(),
             style: DEFAULT_STYLE_NAME.to_string(),
+            ass: None,
         };
-        let text = script.render(&[cue]);
+        let text = script.render(&[cue], false);
         let mut renderer = AssRenderer::new().unwrap();
         renderer.load(&text).unwrap();
         renderer.set_size((640, 360), (640, 360));
@@ -274,7 +275,7 @@ mod tests {
         let srt =
             "1\n00:00:00,500 --> 00:00:02,000\none\n\n2\n00:00:02,000 --> 00:00:04,500\ntwo\n";
         let cues = crate::subtitles::parse_srt(srt);
-        let script = AssScript::default_for(1280, 720).render(&cues);
+        let script = AssScript::default_for(1280, 720).render(&cues, false);
         let mut renderer = AssRenderer::new().unwrap();
         renderer.load(&script).unwrap();
         renderer.set_size((800, 450), (1280, 720));
