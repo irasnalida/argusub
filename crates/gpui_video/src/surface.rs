@@ -236,6 +236,19 @@ impl VideoSurface {
         )
     }
 
+    /// How the source's frames are to be read, once the first frame has
+    /// described them.
+    pub fn color_info(&self) -> Option<decoder::ColorInfo> {
+        let shared = &self.0.playback.shared;
+        shared
+            .color_known
+            .load(Ordering::Relaxed)
+            .then(|| decoder::ColorInfo {
+                bt709: shared.color_bt709.load(Ordering::Relaxed),
+                full_range: shared.color_full_range.load(Ordering::Relaxed),
+            })
+    }
+
     /// The size software-cached frames are scaled to (device-fitted).
     pub fn scaled_size(&self) -> (u32, u32) {
         (

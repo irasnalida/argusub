@@ -42,6 +42,18 @@ pub use sw_cache::CacheStats;
 use sw_cache::{CachedFrame, SwCacheEngine};
 use timing::{frame_to_pts_us, pts_us_to_frame};
 
+/// How the source's YCbCr samples are to be read.
+///
+/// Subtitle resampling converts ASS colours between matrices, so it needs the
+/// same colour description the video processor is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorInfo {
+    /// The source uses the BT.709 luma coefficients (BT.601 otherwise).
+    pub bt709: bool,
+    /// Luma and chroma use the full (JPEG) range instead of the studio range.
+    pub full_range: bool,
+}
+
 /// State GPUI's thread and the playback session share.
 pub(crate) struct Shared {
     pub(crate) stop: AtomicBool,
@@ -60,6 +72,10 @@ pub(crate) struct Shared {
     pub(crate) cache_bytes: AtomicUsize,
     pub(crate) cache_threads: AtomicUsize,
     pub(crate) hw_active: AtomicBool,
+    /// Set once the first decoded frame has described its colour layout.
+    pub(crate) color_known: AtomicBool,
+    pub(crate) color_bt709: AtomicBool,
+    pub(crate) color_full_range: AtomicBool,
     /// The display box in device pixels, `width << 32 | height`.
     size: AtomicU64,
     pub(crate) error: Mutex<Option<String>>,
@@ -84,6 +100,9 @@ impl Shared {
             cache_bytes: AtomicUsize::new(0),
             cache_threads: AtomicUsize::new(1),
             hw_active: AtomicBool::new(false),
+            color_known: AtomicBool::new(false),
+            color_bt709: AtomicBool::new(true),
+            color_full_range: AtomicBool::new(false),
             size: AtomicU64::new(pack(size)),
             error: Mutex::new(None),
         }
@@ -406,6 +425,14 @@ fn session(
                 shared
                     .hw_active
                     .store(hw_decoder.is_hw_active, Ordering::Relaxed);
+                let colors = colors_of(&hw_decoder.frame);
+                shared
+                    .color_bt709
+                    .store(colors.matrix == Matrix::Bt709, Ordering::Relaxed);
+                shared
+                    .color_full_range
+                    .store(colors.full_range, Ordering::Relaxed);
+                shared.color_known.store(true, Ordering::Relaxed);
 
                 let wait = if audio.is_some() && !audio_started {
                     timing::wait_audio_preroll(

@@ -32,4 +32,6 @@ mod surface;
 #[cfg(target_os = "windows")]
 pub use decoder::CacheStats;
 #[cfg(target_os = "windows")]
+pub use decoder::ColorInfo;
+#[cfg(target_os = "windows")]
 pub use surface::{VideoElement, VideoSurface, video};
