@@ -45,6 +45,21 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             ],
         ),
         (
+            "Subtitle",
+            vec![
+                Item {
+                    label: "Resample Resolution...",
+                    shortcut: "",
+                    run: |editor, window, cx| editor.open_properties(window, cx),
+                },
+                Item {
+                    label: "Style Manager...",
+                    shortcut: "",
+                    run: |editor, window, cx| editor.open_style_manager(window, cx),
+                },
+            ],
+        ),
+        (
             "Playback",
             vec![
                 Item {

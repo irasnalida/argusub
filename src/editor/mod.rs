@@ -23,22 +23,30 @@ use anyhow::Context as _;
 use gpui_kit::base::input::EditorState;
 use gpui_kit::{
     Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, RenderImage,
-    SharedString, Subscription, Window, deferred, div, prelude::*, px, rgb,
+    SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
 use crate::{
-    ass::{self, AssRenderer, Rendered},
+    ass::{
+        self, AssRenderer, AssStyleSet, Rendered, ResampleSettings, rename_style_in_text, resample,
+    },
     subtitles::{Cue, CueField, parse_srt},
     theme::*,
     trace::trace,
 };
+use style_manager::StyleManagerWindow;
+
+use properties::PropertiesWindow;
 
 mod commands;
 mod controls;
 mod cue_editor;
 mod panels;
+mod properties;
+mod style_editor;
+mod style_manager;
 mod table;
 mod titlebar;
 mod video_pane;
@@ -70,6 +78,14 @@ pub struct Editor {
     cue_editor_loaded: Option<(u64, CueField)>,
     _cue_editor_events: Subscription,
     open_menu: Option<usize>,
+    /// The Resample Resolution dialog, while it is open.
+    properties_window: Option<WindowHandle<PropertiesWindow>>,
+    /// The modeless Style Manager, while it is open.
+    style_manager_window: Option<WindowHandle<StyleManagerWindow>>,
+    /// The style catalog the manager last selected.
+    style_catalog: String,
+    /// A style change rewrote cue text; reload the cue editor on the next render.
+    cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
     play_ticker_gen: u64,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
@@ -122,6 +138,29 @@ impl Editor {
         });
         let _cue_editor_events = cx.subscribe(&cue_editor, Self::on_cue_editor_event);
 
+        // Dialog windows clear their handle here when closed, so a later open
+        // creates a fresh one instead of trying to activate a dead window.
+        let weak = cx.weak_entity();
+        cx.on_window_closed(move |cx, window_id| {
+            let _ = weak.update(cx, |editor, cx| {
+                if editor
+                    .properties_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.properties_window = None;
+                    cx.notify();
+                }
+                if editor
+                    .style_manager_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.style_manager_window = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
         Self {
             focus: cx.focus_handle(),
             player: None,
@@ -134,6 +173,10 @@ impl Editor {
             cue_editor_loaded: None,
             _cue_editor_events,
             open_menu: None,
+            properties_window: None,
+            style_manager_window: None,
+            style_catalog: "Default".to_string(),
+            cue_editor_stale: false,
             video_display_size: None,
             play_ticker_gen: 0,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
@@ -201,6 +244,7 @@ impl Editor {
                     }
                 }
                 self.load_cue_editor(window, cx);
+                self.notify_style_manager(cx);
             }
             Err(error) => {
                 // Keep any video that is already open.
@@ -265,6 +309,7 @@ impl Editor {
         // different cue, so always reload.
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
+        self.notify_style_manager(cx);
         cx.notify();
     }
 
@@ -349,6 +394,97 @@ impl Editor {
         // Playback is fine with the same visible-only publish: the next frame
         // promotes the track to the whole file through `refresh_ass_for_time`.
         self.publish_visible_ass_at(self.current_ms());
+    }
+
+    /// Applies a rewritten `[V4+ Styles]` block, optionally renaming a style in the cues.
+    pub(super) fn apply_style_change(
+        &mut self,
+        styles: &AssStyleSet,
+        rename: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let Some(builder) = self.ass_builder.as_mut() else {
+                return;
+            };
+            if rename.is_none() && builder.styles() == *styles {
+                return;
+            }
+            builder.set_styles(styles);
+        }
+
+        if let Some((old, new)) = rename {
+            for cue in &mut self.cues {
+                if cue.style.eq_ignore_ascii_case(&old) {
+                    cue.style = new.clone();
+                }
+                cue.text = rename_style_in_text(&cue.text, &old, &new);
+                cue.translation = rename_style_in_text(&cue.translation, &old, &new);
+                if let Some(meta) = &mut cue.ass {
+                    meta.prefix = rename_style_in_text(&meta.prefix, &old, &new);
+                    meta.body = rename_style_in_text(&meta.body, &old, &new);
+                }
+            }
+        }
+
+        self.cue_editor_stale = true;
+        self.refresh_ass_after_edit();
+        trace!("style: applied {} style(s)", styles.styles.len());
+        cx.notify();
+    }
+
+    /// Rescales the script, its styles and the cue overrides in one step.
+    pub(super) fn resample_subtitles(
+        &mut self,
+        settings: ResampleSettings,
+        cx: &mut Context<Self>,
+    ) -> Result<(u32, u32), String> {
+        let Some(mut builder) = self.ass_builder.clone() else {
+            return Err("Load subtitles before resampling".into());
+        };
+        let mut cues = self.cues.clone();
+        let report = resample(&mut builder, &mut cues, &settings)?;
+
+        self.ass_builder = Some(builder);
+        self.cues = cues;
+        self.ass_play_res = report.destination;
+        // The resampled header describes itself; `sync_ass` must not rebuild it
+        // at the video size, which would throw the new styles away.
+        self.ass_generated = false;
+        self.cue_editor_stale = true;
+        self.refresh_ass_after_edit();
+        self.status = format!(
+            "Resampled subtitles to {}x{}",
+            report.destination.0, report.destination.1
+        )
+        .into();
+        trace!(
+            "resample: {}x{} -> {}x{} (matrix converted: {})",
+            settings.source_x,
+            settings.source_y,
+            report.destination.0,
+            report.destination.1,
+            report.matrix_converted
+        );
+        self.notify_style_manager(cx);
+        cx.notify();
+        Ok(report.destination)
+    }
+
+    /// Refreshes the Style Manager after a change it did not initiate itself.
+    ///
+    /// Never call this from inside a manager update: entities cannot be re-entered.
+    pub(super) fn notify_style_manager(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.style_manager_window else {
+            return;
+        };
+        let Some(builder) = &self.ass_builder else {
+            return;
+        };
+        let styles = builder.styles();
+        handle
+            .update(cx, |manager, _, cx| manager.set_current_styles(styles, cx))
+            .ok();
     }
 
     /// Advances the load state as playback or seeking moves the clock.
@@ -517,6 +653,14 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A style rename may have rewritten the cue under the editor, which has
+        // no window of its own to reload from in the change handler.
+        if self.cue_editor_stale {
+            self.cue_editor_stale = false;
+            self.cue_editor_loaded = None;
+            self.load_cue_editor(window, cx);
+        }
+
         let viewport = window.viewport_size();
 
         // Size the video once, the first time it is shown; later window
