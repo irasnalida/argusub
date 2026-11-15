@@ -7,6 +7,7 @@
 
 use anyhow::{Result, bail};
 
+use super::style::AssStyleSet;
 use crate::subtitles::{
     AssCueMeta, Cue, DEFAULT_STYLE_NAME, parse_srt_time, split_ass_prefix, strip_ass_text,
 };
@@ -26,13 +27,12 @@ const DEFAULT_EVENT_FORMAT: [&str; 10] = [
 #[derive(Clone, Debug)]
 pub struct AssScript {
     /// Everything up to and including the `[Events]` `Format:` line.
-    header: String,
+    pub(crate) header: String,
     /// The resolution the generated coordinates are expressed in.
-    #[allow(dead_code)] // Read by `play_res`, which is test-only.
-    play_res: (u32, u32),
-    event_format: Vec<String>,
+    pub(crate) play_res: (u32, u32),
+    pub(crate) event_format: Vec<String>,
     /// `Comment:` lines from the `[Events]` section, kept verbatim.
-    comments: Vec<String>,
+    pub(crate) comments: Vec<String>,
     /// Everything after the events section (`[Fonts]`, `[Graphics]`, ...).
     tail: String,
 }
@@ -72,9 +72,121 @@ impl AssScript {
     }
 
     /// The resolution the script was generated for.
-    #[cfg(test)]
     pub fn play_res(&self) -> (u32, u32) {
         self.play_res
+    }
+
+    /// Returns a value from the `[Script Info]` section.
+    pub fn script_info(&self, key: &str) -> Option<String> {
+        let mut in_info = false;
+        for line in self.header.lines() {
+            let trimmed = line.trim();
+            if is_section_line(trimmed) {
+                in_info = trimmed.eq_ignore_ascii_case("[Script Info]");
+                continue;
+            }
+            if !in_info {
+                continue;
+            }
+            let Some((name, value)) = trimmed.split_once(':') else {
+                continue;
+            };
+            if name.trim().eq_ignore_ascii_case(key) {
+                return Some(value.trim().to_string());
+            }
+        }
+        None
+    }
+
+    /// Sets a value in the `[Script Info]` section, adding the section or key if needed.
+    pub fn set_script_info(&mut self, key: &str, value: &str) {
+        let mut lines: Vec<String> = self.header.split('\n').map(str::to_string).collect();
+        let resolution =
+            key.eq_ignore_ascii_case("PlayResX") || key.eq_ignore_ascii_case("PlayResY");
+        let Some(section) = lines
+            .iter()
+            .position(|line| line.trim().eq_ignore_ascii_case("[Script Info]"))
+        else {
+            let block = format!("[Script Info]\n{key}: {value}\n\n");
+            self.header = format!("{block}{}", self.header);
+            if resolution {
+                self.play_res = parse_play_res(&self.header);
+            }
+            return;
+        };
+
+        let next_section = lines
+            .iter()
+            .enumerate()
+            .skip(section + 1)
+            .find(|(_, line)| is_section_line(line.trim()))
+            .map(|(index, _)| index)
+            .unwrap_or(lines.len());
+        let existing = (section + 1..next_section).find(|&index| {
+            lines[index]
+                .trim()
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(key))
+        });
+
+        if let Some(index) = existing {
+            let indent = lines[index]
+                .char_indices()
+                .find(|(_, ch)| !ch.is_whitespace())
+                .map(|(offset, _)| &lines[index][..offset])
+                .unwrap_or("");
+            lines[index] = format!("{indent}{key}: {value}");
+        } else {
+            let insert_at = (section + 1..next_section)
+                .rev()
+                .find(|&index| !lines[index].trim().is_empty())
+                .map(|index| index + 1)
+                .unwrap_or(section + 1);
+            lines.insert(insert_at, format!("{key}: {value}"));
+        }
+
+        self.header = lines.join("\n");
+        if resolution {
+            self.play_res = parse_play_res(&self.header);
+        }
+    }
+
+    /// Sets `PlayResX`/`PlayResY` and keeps the cached resolution in step.
+    pub fn set_play_res(&mut self, width: u32, height: u32) {
+        self.set_script_info("PlayResX", &width.to_string());
+        self.set_script_info("PlayResY", &height.to_string());
+        self.play_res = (width, height);
+    }
+
+    /// Returns `LayoutResX`/`LayoutResY` only when both are present and non-zero.
+    pub fn layout_res(&self) -> Option<(u32, u32)> {
+        let width = self.script_info("LayoutResX")?.parse::<u32>().ok()?;
+        let height = self.script_info("LayoutResY")?.parse::<u32>().ok()?;
+        (width > 0 && height > 0).then_some((width, height))
+    }
+
+    pub fn set_layout_res(&mut self, width: u32, height: u32) {
+        self.set_script_info("LayoutResX", &width.to_string());
+        self.set_script_info("LayoutResY", &height.to_string());
+    }
+
+    /// The script's `YCbCr Matrix` header, verbatim.
+    pub fn matrix_header(&self) -> Option<String> {
+        self.script_info("YCbCr Matrix")
+    }
+
+    pub fn set_matrix_header(&mut self, value: &str) {
+        self.set_script_info("YCbCr Matrix", value);
+    }
+
+    /// The script's styles, parsed from the `[V4+ Styles]` block.
+    pub fn styles(&self) -> AssStyleSet {
+        AssStyleSet::from_header(&self.header)
+    }
+
+    /// Replaces the script's `[V4+ Styles]` block, leaving other sections untouched.
+    pub fn set_styles(&mut self, styles: &AssStyleSet) {
+        styles.write_into_header(&mut self.header);
     }
 
     /// Parses an ASS/SSA file into its reusable script skeleton and cue model.

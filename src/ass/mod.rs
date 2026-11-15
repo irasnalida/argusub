@@ -5,7 +5,9 @@
 
 mod ffi;
 mod renderer;
+mod resample;
 mod script;
+mod style;
 
 use std::path::Path;
 
@@ -13,6 +15,17 @@ use anyhow::{Context as _, Result};
 
 pub use renderer::{AssRenderer, Rendered};
 pub use script::AssScript;
+
+#[allow(unused_imports)]
+pub use resample::{
+    AspectRatioMode, Margins, ResampleReport, ResampleSettings, YcbcrMatrix, resample,
+};
+#[allow(unused_imports)]
+pub use style::{
+    AssColor, AssStyle, AssStyleSet, ENCODINGS, STANDARD_FORMAT, StyleCatalog, StyleMove,
+    catalog_dir, list_catalogs, rename_style_in_text, sanitize_catalog_name, standard_format,
+    text_uses_style,
+};
 
 /// Reads an ASS/SSA file as normalized UTF-8 text, suitable for both [`parse`] and libass.
 pub fn read_text(path: &Path) -> Result<String> {
