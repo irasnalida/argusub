@@ -5,6 +5,18 @@ use gpui_kit::{
 
 use crate::theme::{BORDER, PANEL_HI, TEXT, TEXT_DIM, TITLEBAR, TITLEBAR_H};
 
+mod controls;
+mod dropdown;
+mod float_input;
+mod number_input;
+mod text_input;
+
+pub use controls::*;
+pub use dropdown::*;
+pub use float_input::*;
+pub use number_input::*;
+pub use text_input::*;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptionButtons {
     pub minimize: bool,
@@ -20,12 +32,21 @@ impl CaptionButtons {
             close: true,
         }
     }
+
+    pub const fn close_only() -> Self {
+        Self {
+            minimize: false,
+            maximize: false,
+            close: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TitleAlignment {
     #[default]
     Center,
+    Start,
 }
 
 pub struct WindowTitleBar {
