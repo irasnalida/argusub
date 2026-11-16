@@ -21,7 +21,7 @@ use ringbuf::{
     traits::{Consumer as _, Observer as _, Producer as _, Split as _},
 };
 
-use crate::decoder::timing::seek_input;
+use crate::decoder::{Shared, timing::seek_input};
 
 /// State shared between the audio callback, the audio worker thread and the video thread.
 struct Inner {
@@ -46,6 +46,9 @@ struct Inner {
     anchor_ns: AtomicU64,
     /// Interleaved samples waiting in the ring buffer, as last seen by the worker.
     queued_samples: AtomicUsize,
+    /// Playback state shared with the UI. The volume and mute flags live there,
+    /// so the output callback can read them without any command plumbing.
+    shared: Arc<Shared>,
 }
 
 /// Plays the audio track of a file.
@@ -61,7 +64,11 @@ pub struct AudioPlayer {
 }
 
 impl AudioPlayer {
-    pub fn new(path: &Path, input: &ffmpeg::format::context::Input) -> Result<Option<Self>> {
+    pub fn new(
+        path: &Path,
+        input: &ffmpeg::format::context::Input,
+        shared: &Arc<Shared>,
+    ) -> Result<Option<Self>> {
         if input.streams().best(Type::Audio).is_none() {
             return Ok(None);
         }
@@ -103,8 +110,12 @@ impl AudioPlayer {
             anchor_clock_us: AtomicI64::new(0),
             anchor_ns: AtomicU64::new(0),
             queued_samples: AtomicUsize::new(0),
+            shared: Arc::clone(shared),
         });
 
+        // Ramped towards the requested gain so muting and volume changes do not
+        // click; roughly 50 ms at the callback cadence.
+        let mut gain = 1.0f32;
         let cb = inner.clone();
         let stream = match device.build_output_stream(
             config,
@@ -122,6 +133,20 @@ impl AudioPlayer {
                 // began; keep it fresh even while silent so playback starts from a clean anchor.
                 cb.anchor_clock_us.store(clock_before, Ordering::Relaxed);
                 cb.anchor_ns.store(now_ns, Ordering::Release);
+
+                // Track the requested gain even while paused, so resuming never
+                // starts at a stale level.
+                let target = if cb.shared.muted.load(Ordering::Relaxed) {
+                    0.0
+                } else {
+                    f32::from_bits(cb.shared.volume_bits.load(Ordering::Relaxed))
+                };
+                if (gain - target).abs() > 0.001 {
+                    gain += (target - gain) * 0.2;
+                } else {
+                    gain = target;
+                }
+
                 if !ready || !cb.playing.load(Ordering::Relaxed) {
                     output.fill(0.0);
                     return;
@@ -130,6 +155,11 @@ impl AudioPlayer {
                 let read = consumer.pop_slice(output);
                 if read < output.len() {
                     output[read..].fill(0.0);
+                }
+                if gain != 1.0 {
+                    for sample in &mut output[..read] {
+                        *sample *= gain;
+                    }
                 }
 
                 // The clock only advances by samples actually played, so an underrun stalls it

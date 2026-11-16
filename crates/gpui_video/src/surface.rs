@@ -186,6 +186,38 @@ impl VideoSurface {
         self.send(Command::TogglePlay);
     }
 
+    /// The output gain, between 0 and 1.
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.0.playback.shared.volume_bits.load(Ordering::Relaxed))
+    }
+
+    /// Sets the output gain. This only scales the samples the sound card plays,
+    /// so the audio clock — and with it A/V sync — does not move.
+    pub fn set_volume(&self, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.0
+            .playback
+            .shared
+            .volume_bits
+            .store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.0.playback.shared.muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.0.playback.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn toggle_mute(&self) {
+        self.0
+            .playback
+            .shared
+            .muted
+            .fetch_xor(true, Ordering::Relaxed);
+    }
+
     /// Whether playback starts over at the end.
     pub fn set_looping(&self, looping: bool) {
         self.send(Command::SetLooping(looping));

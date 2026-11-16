@@ -72,6 +72,10 @@ pub(crate) struct Shared {
     pub(crate) cache_bytes: AtomicUsize,
     pub(crate) cache_threads: AtomicUsize,
     pub(crate) hw_active: AtomicBool,
+    /// Output gain, as the bits of an `f32` between 0 and 1. Only the audio
+    /// callback reads it, so muting never disturbs the playback clock.
+    pub(crate) volume_bits: AtomicU32,
+    pub(crate) muted: AtomicBool,
     /// Set once the first decoded frame has described its colour layout.
     pub(crate) color_known: AtomicBool,
     pub(crate) color_bt709: AtomicBool,
@@ -100,6 +104,8 @@ impl Shared {
             cache_bytes: AtomicUsize::new(0),
             cache_threads: AtomicUsize::new(1),
             hw_active: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(1.0_f32.to_bits()),
+            muted: AtomicBool::new(false),
             color_known: AtomicBool::new(false),
             color_bt709: AtomicBool::new(true),
             color_full_range: AtomicBool::new(false),
@@ -256,7 +262,7 @@ fn session(
     autoplay: bool,
 ) -> Result<()> {
     let mut hw_decoder = HwDecoder::new(&path, renderer.device())?;
-    let mut audio = AudioPlayer::new(&path, hw_decoder.input())?;
+    let mut audio = AudioPlayer::new(&path, hw_decoder.input(), shared)?;
 
     let (fps, frame_count, duration_us, width, height) = {
         let input = hw_decoder.input();
