@@ -8,6 +8,7 @@ actions!(
         StepForward10,
         StepBack10,
         TogglePlay,
+        PlayCurrentLine,
         OpenFile,
         OpenSubtitles,
         ToggleCueField

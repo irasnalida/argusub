@@ -221,8 +221,8 @@ mod tests {
     #[test]
     fn table_takes_the_space_below_the_video_and_controls() {
         let layout = VideoPaneLayout::new(view(1280., 820.), Some((960., 410.)));
-        // 820 - (32 + 30 + 25) - 410 - (10 + 41) = 272
-        assert_eq!(layout.table_h, 272.);
+        // 820 - (32 + 30 + 25) - 410 - (10 + 32) = 281
+        assert_eq!(layout.table_h, 281.);
         assert!(!layout.pin_bar);
     }
 }

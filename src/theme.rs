@@ -1,4 +1,4 @@
-use gpui_kit::{App, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use gpui_kit::{SharedString, div, prelude::*, px};
 
 pub const TITLEBAR: u32 = 0x121316;
 pub const BG: u32 = 0x17181c;
@@ -20,7 +20,7 @@ pub const TAG_FONT: &str = "Consolas";
 pub const TITLEBAR_H: f32 = 32.;
 pub const SIDE_W: f32 = 342.;
 pub const TABLE_H: f32 = 260.;
-pub const TRANSPORT_H: f32 = 41.;
+pub const TRANSPORT_H: f32 = 32.;
 pub const STATUS_H: f32 = 25.;
 pub const GLOBAL_H: f32 = 10.;
 pub const TOOLBAR_H: f32 = 30.;
@@ -31,27 +31,4 @@ pub const CUE_EDITOR_HEADER_H: f32 = 24.;
 
 pub fn cell(width: f32, text: impl Into<SharedString>) -> gpui_kit::Div {
     div().w(px(width)).flex_none().child(text.into())
-}
-
-pub fn button(
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(24.))
-        .px_2()
-        .flex()
-        .items_center()
-        .rounded_sm()
-        .bg(rgb(PANEL_HI))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .text_xs()
-        .text_color(rgb(TEXT))
-        .cursor_pointer()
-        .hover(|s| s.border_color(rgb(ACCENT)).bg(rgb(0x2f333c)))
-        .on_click(on_click)
-        .child(label)
 }

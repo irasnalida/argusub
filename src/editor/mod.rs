@@ -32,7 +32,7 @@ use crate::{
     ass::{
         self, AssRenderer, AssStyleSet, Rendered, ResampleSettings, rename_style_in_text, resample,
     },
-    subtitles::{Cue, CueField, parse_srt},
+    subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
 };
@@ -88,6 +88,16 @@ pub struct Editor {
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
     play_ticker_gen: u64,
+    /// End of the line "play current line" is playing, in milliseconds. The UI
+    /// ticker pauses once the clock passes it; any manual transport clears it.
+    play_until_ms: Option<u64>,
+    /// Whether the playhead has reached the requested line since arming the
+    /// stop above, so a seek from beyond the line cannot trip it immediately.
+    play_line_armed: bool,
+    /// Output gain (0–1) and mute. Kept here rather than read from the surface
+    /// so they survive opening another video.
+    pub(super) volume: f32,
+    pub(super) muted: bool,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     video_path: Option<PathBuf>,
     /// libass renderer for the loaded script. `!Send`, so it must stay on the UI thread.
@@ -179,6 +189,10 @@ impl Editor {
             cue_editor_stale: false,
             video_display_size: None,
             play_ticker_gen: 0,
+            play_until_ms: None,
+            play_line_armed: false,
+            volume: 0.5,
+            muted: false,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
             ass: None,
@@ -202,6 +216,14 @@ impl Editor {
         self.cues.iter().find(|cue| cue.id == id)
     }
 
+    /// The cue "play current line" acts on: the line under the playhead, else
+    /// the selected (anchor) cue.
+    pub(super) fn play_line_cue(&self) -> Option<&Cue> {
+        active_cue(&self.cues, self.current_ms())
+            .and_then(|index| self.cues.get(index))
+            .or_else(|| self.anchor_cue())
+    }
+
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Reusing the composition surface avoids `remove_surface`, which fails on
         // systems whose DirectComposition visuals do not implement
@@ -212,12 +234,16 @@ impl Editor {
         };
         match opened {
             Ok(player) => {
+                // Fresh playback state: restore the level carried across videos.
+                player.set_volume(self.volume);
+                player.set_muted(self.muted);
                 // Replaces (and so stops) the previous player, if any.
                 self.player = Some(player);
                 self.status = format!("Loaded: {}", path.display()).into();
                 trace!("open video: {}", path.display());
                 self.video_path = Some(path.clone());
                 self.video_display_size = None;
+                self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
                 self.ass_script = Arc::new(String::new());
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
@@ -637,6 +663,25 @@ impl Editor {
                     if this.play_ticker_gen != generation {
                         return false;
                     }
+                    // "Play current line" stops itself at the end of the line.
+                    if let Some(until) = this.play_until_ms {
+                        let now = this.current_ms();
+                        if now <= until {
+                            // The seek has (or had) the clock at or before the
+                            // line end; from here on passing it means the line
+                            // has played out.
+                            this.play_line_armed = true;
+                        } else if this.play_line_armed {
+                            if let Some(player) = &this.player
+                                && !player.paused()
+                            {
+                                player.pause();
+                                trace!("play line: paused at {now}ms");
+                            }
+                            this.play_until_ms = None;
+                            this.play_line_armed = false;
+                        }
+                    }
                     if this.player.is_some() {
                         cx.notify();
                     }
@@ -702,6 +747,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_step_forward10))
             .on_action(cx.listener(Self::on_step_back10))
             .on_action(cx.listener(Self::on_toggle_play))
+            .on_action(cx.listener(Self::on_play_current_line))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
             .on_action(cx.listener(Self::on_toggle_cue_field))

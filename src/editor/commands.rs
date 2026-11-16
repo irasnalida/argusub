@@ -1,6 +1,6 @@
 //! Playback commands and the action handlers that invoke them.
 
-use gpui_kit::{Context, PathPromptOptions, Window};
+use gpui_kit::{Context, PathPromptOptions, ScrollDelta, ScrollEvent, Window};
 
 use crate::actions::*;
 use crate::trace::trace;
@@ -8,7 +8,42 @@ use crate::trace::trace;
 use super::{AssLoadState, Editor};
 
 impl Editor {
+    /// Clicking the speaker: mute or restore, keeping the last level.
+    pub(super) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        if let Some(player) = &self.player {
+            player.set_muted(self.muted);
+        }
+        trace!("volume: muted = {}", self.muted);
+        cx.notify();
+    }
+
+    /// Scrolling over the speaker: 2% per wheel notch. Changing the level
+    /// unmutes, so the adjustment is audible straight away.
+    pub(super) fn adjust_volume(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        // Windows reports the system "lines to scroll" setting as the delta (4
+        // here), but one wheel notch is still one event, so lines only carry a
+        // sign. Precise trackpad deltas are pixels and scale with distance.
+        let steps = match event.delta {
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / 50.0,
+            ScrollDelta::Lines(delta) => delta.y.signum(),
+        };
+        if steps == 0.0 {
+            return;
+        }
+        self.volume = (self.volume + steps * 0.02).clamp(0.0, 1.0);
+        self.muted = false;
+        if let Some(player) = &self.player {
+            player.set_volume(self.volume);
+            player.set_muted(false);
+        }
+        trace!("volume: {:.0}%", self.volume * 100.0);
+        cx.notify();
+    }
+
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        // Stepping is a manual transport: a pending "play line" stop is stale.
+        self.play_until_ms = None;
         if let Some(player) = &self.player {
             player.step_frames(delta);
             trace!(
@@ -21,6 +56,7 @@ impl Editor {
     }
 
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        self.play_until_ms = None;
         let Some(starting) = self.player.as_ref().map(|player| player.paused()) else {
             return;
         };
@@ -81,6 +117,40 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.toggle_play(cx);
+    }
+
+    /// Plays the line under the playhead from its first frame, pausing at its
+    /// end. With no line under the playhead, the selected cue is used.
+    fn play_current_line(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        let Some(cue) = self.play_line_cue() else {
+            return;
+        };
+        let fps = player.fps();
+        if fps <= 0.0 {
+            return;
+        }
+        // The first frame on which a line starting at `start_ms` is visible,
+        // matching the table's double-click seek.
+        let frame = ((cue.start_ms as f64 * fps) / 1000.0).ceil() as usize;
+        let end_ms = cue.end_ms;
+        trace!("play line: {}ms..{end_ms}ms (frame {frame})", cue.start_ms);
+        player.seek_to_frame(frame);
+        player.play();
+        self.play_until_ms = Some(end_ms);
+        self.play_line_armed = false;
+        cx.notify();
+    }
+
+    pub(super) fn on_play_current_line(
+        &mut self,
+        _: &PlayCurrentLine,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_current_line(cx);
     }
 
     pub(super) fn on_open_file(

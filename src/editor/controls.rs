@@ -1,14 +1,33 @@
 //! The transport controls and the status bar under the video.
 
 use gpui_kit::{
-    Bounds, Context, MouseButton, MouseDownEvent, Point, Size, canvas, div, fill, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent,
+    PathBuilder, Pixels, Point, Rgba, ScrollEvent, Size, Window, canvas, div, fill, prelude::*, px,
     rgb,
 };
 use gpui_video::CacheStats;
 
-use crate::{actions::*, theme::*, trace::trace};
+use crate::{actions::*, subtitles::active_cue, theme::*, trace::trace};
 
 use super::Editor;
+
+/// The icon painted inside a transport button.
+#[derive(Clone, Copy, Debug)]
+enum Glyph {
+    Play,
+    Pause,
+    PlayLine,
+    StepBack,
+    StepForward,
+    StepBack10,
+    StepForward10,
+    Speaker,
+    SpeakerMuted,
+}
+
+/// Edge length of a transport button, in logical pixels. The bar's 41 px height
+/// leaves room for these plus a little breathing space above and below.
+const TRANSPORT_BUTTON: f32 = 22.;
 
 impl Editor {
     pub(super) fn current_ms(&self) -> u64 {
@@ -17,25 +36,16 @@ impl Editor {
             .map_or(0, |player| (player.position_us().max(0) / 1000) as u64)
     }
 
-    fn timecode(&self) -> impl IntoElement {
-        let (ms, current_frame, total_frames) = match &self.player {
-            Some(player) => (
-                self.current_ms(),
-                player.current_frame(),
-                player.frame_count(),
-            ),
-            None => (0, 0, 0),
-        };
-        div()
-            .ml_3()
-            .font_family("Consolas")
-            .text_color(rgb(TEXT))
-            .child(format!(
-                "{}   frame {} / {}",
-                format_ts(ms),
-                if total_frames > 0 { current_frame } else { 0 },
-                total_frames
-            ))
+    /// The line the offsets describe: the selected (anchor) cue, else the cue
+    /// under the playhead.
+    fn readout_offsets(&self) -> Option<(i64, i64)> {
+        let cue = self.anchor_cue().or_else(|| {
+            active_cue(&self.cues, self.current_ms()).and_then(|index| self.cues.get(index))
+        })?;
+        let now = self.current_ms() as i64;
+        // Elapsed since the line started, and time remaining until it ends.
+        // Both are positive while the playhead is inside the line.
+        Some((now - cue.start_ms as i64, cue.end_ms as i64 - now))
     }
 
     /// Global overview bar (0 to 100% video progress).
@@ -64,6 +74,7 @@ impl Editor {
                             if total > 0 {
                                 let target = (ratio * (total - 1) as f32).round() as usize;
                                 trace!("seek: timeline frame {target}");
+                                this.play_until_ms = None;
                                 player.seek_to_frame(target);
                             }
                         }
@@ -117,50 +128,134 @@ impl Editor {
     }
 
     pub(super) fn transport(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_video = self.player.is_some();
         let is_playing = self.player.as_ref().is_some_and(|player| !player.paused());
+        let can_play_line = has_video && self.play_line_cue().is_some();
+
+        let (time, frame) = match &self.player {
+            Some(player) => (
+                format_clock((player.position_us().max(0) / 1000) as u64),
+                player.current_frame(),
+            ),
+            None => (format_clock(0), 0),
+        };
+        let offsets = self.readout_offsets();
 
         div()
+            .h(px(TRANSPORT_H))
+            .flex_none()
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
+            .gap_1()
+            .px_2()
             .bg(rgb(PANEL))
             .border_t_1()
             .border_color(rgb(BORDER))
-            .child(button(
-                "open",
-                "Open",
-                cx.listener(|this, _, window, cx| this.on_open_file(&OpenFile, window, cx)),
-            ))
-            .child(button(
-                "-10",
-                "-10",
-                cx.listener(|this, _, window, cx| this.on_step_back10(&StepBack10, window, cx)),
-            ))
-            .child(button(
-                "<",
-                "<",
-                cx.listener(|this, _, window, cx| this.on_step_back(&StepBack, window, cx)),
-            ))
-            .child(button(
-                "play",
-                if is_playing { "Pause" } else { "Play" },
+            .overflow_hidden()
+            .child(icon_button(
+                "transport-play",
+                if is_playing {
+                    Glyph::Pause
+                } else {
+                    Glyph::Play
+                },
+                has_video,
+                true,
+                is_playing,
                 cx.listener(|this, _, window, cx| this.on_toggle_play(&TogglePlay, window, cx)),
             ))
-            .child(button(
-                ">",
-                ">",
+            .child(icon_button(
+                "transport-play-line",
+                Glyph::PlayLine,
+                can_play_line,
+                false,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.on_play_current_line(&PlayCurrentLine, window, cx)
+                }),
+            ))
+            .child(divider())
+            .child(icon_button(
+                "transport-back-10",
+                Glyph::StepBack10,
+                has_video,
+                false,
+                false,
+                cx.listener(|this, _, window, cx| this.on_step_back10(&StepBack10, window, cx)),
+            ))
+            .child(icon_button(
+                "transport-back",
+                Glyph::StepBack,
+                has_video,
+                false,
+                false,
+                cx.listener(|this, _, window, cx| this.on_step_back(&StepBack, window, cx)),
+            ))
+            .child(icon_button(
+                "transport-forward",
+                Glyph::StepForward,
+                has_video,
+                false,
+                false,
                 cx.listener(|this, _, window, cx| this.on_step_forward(&StepForward, window, cx)),
             ))
-            .child(button(
-                "+10",
-                "+10",
+            .child(icon_button(
+                "transport-forward-10",
+                Glyph::StepForward10,
+                has_video,
+                false,
+                false,
                 cx.listener(|this, _, window, cx| {
                     this.on_step_forward10(&StepForward10, window, cx)
                 }),
             ))
-            .child(self.timecode())
+            .child(divider())
+            .child(
+                div()
+                    .ml_3()
+                    .flex_none()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(TAG_FONT)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if has_video { TEXT } else { TEXT_DIM }))
+                            .child(time),
+                    )
+                    .child(divider())
+                    .child(frame_value(frame, has_video))
+                    .child(divider())
+                    .child(
+                        div()
+                            .ml_1()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .child(offset_value(offsets.map(|(start, _)| start)))
+                            .child(offset_value(offsets.map(|(_, end)| end))),
+                    ),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(divider())
+                    .child(volume_control(
+                        has_video,
+                        self.volume,
+                        self.muted,
+                        cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
+                        cx.listener(|this, event: &ScrollEvent, _, cx| {
+                            this.adjust_volume(event, cx)
+                        }),
+                    )),
+            )
     }
 
     pub(super) fn status_bar(&self) -> impl IntoElement {
@@ -246,11 +341,280 @@ impl Editor {
     }
 }
 
-fn format_ts(ms: u64) -> String {
+fn frame_value(frame: usize, enabled: bool) -> impl IntoElement {
+    div()
+        .font_family(TAG_FONT)
+        .text_size(px(12.))
+        .text_color(rgb(if enabled { TEXT } else { TEXT_DIM }))
+        .child(frame.to_string())
+}
+
+/// A signed millisecond offset from the selected line's start or end.
+fn offset_value(value: Option<i64>) -> impl IntoElement {
+    let (text, color) = match value {
+        Some(ms) => (format!("{ms:+}"), rgb(TEXT)),
+        None => ("0".to_string(), rgb(TEXT_DIM)),
+    };
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(2.))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .font_family(TAG_FONT)
+                .text_size(px(12.))
+                .text_color(color)
+                .child(text),
+        )
+        .child(
+            div()
+                .font_family(TAG_FONT)
+                .text_size(px(9.))
+                .text_color(rgb(TEXT_DIM))
+                .child("ms"),
+        )
+}
+
+/// A speaker cone with either sound waves or, when muted, a cross beside it.
+fn speaker(window: &mut Window, cx: f32, cy: f32, muted: bool, color: Rgba) {
+    let point = |x: f32, y: f32| Point { x: px(x), y: px(y) };
+    let left = cx - 6.5;
+
+    let mut body = PathBuilder::fill();
+    body.move_to(point(left, cy - 2.5));
+    body.line_to(point(left + 3.0, cy - 2.5));
+    body.line_to(point(left + 7.0, cy - 6.0));
+    body.line_to(point(left + 7.0, cy + 6.0));
+    body.line_to(point(left + 3.0, cy + 2.5));
+    body.line_to(point(left, cy + 2.5));
+    body.close();
+    if let Ok(path) = body.build() {
+        window.paint_path(path, color);
+    }
+
+    if muted {
+        let mut cross = PathBuilder::stroke(px(1.4));
+        cross.move_to(point(cx + 1.5, cy - 3.0));
+        cross.line_to(point(cx + 6.0, cy + 3.0));
+        cross.move_to(point(cx + 6.0, cy - 3.0));
+        cross.line_to(point(cx + 1.5, cy + 3.0));
+        if let Ok(path) = cross.build() {
+            window.paint_path(path, color);
+        }
+    } else {
+        // Two arcs, drawn as short straight segments.
+        for radius in [3.0_f32, 5.0] {
+            let mut arc = PathBuilder::stroke(px(1.25));
+            for step in 0..=8 {
+                let angle = -0.9 + 1.8 * step as f32 / 8.0;
+                let x = cx + 0.5 + radius * angle.cos();
+                let y = cy + radius * angle.sin();
+                if step == 0 {
+                    arc.move_to(point(x, y));
+                } else {
+                    arc.line_to(point(x, y));
+                }
+            }
+            if let Ok(path) = arc.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}
+
+/// The speaker glyph and its percentage. Click mutes; the wheel changes the
+/// level in 2% steps. With no video it dims but keeps showing the level.
+fn volume_control(
+    enabled: bool,
+    volume: f32,
+    muted: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_scroll: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let glyph = if muted {
+        Glyph::SpeakerMuted
+    } else {
+        Glyph::Speaker
+    };
+    let icon_color = rgb(if enabled && !muted { TEXT } else { TEXT_DIM });
+    let text_color = if enabled && !muted { TEXT } else { TEXT_DIM };
+    let percent = format!("{}%", (volume * 100.0).round() as u32);
+
+    let mut control = div()
+        .id("transport-volume")
+        .h(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .px(px(4.))
+        .rounded_sm()
+        .when(enabled, |this| {
+            this.cursor_pointer().hover(|style| style.bg(rgb(PANEL_HI)))
+        })
+        .when(!enabled, |this| this.opacity(0.35))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_glyph(glyph, bounds, window, icon_color),
+            )
+            .size(px(16.)),
+        )
+        .child(
+            div()
+                .font_family(TAG_FONT)
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(text_color))
+                .child(percent),
+        );
+
+    if enabled {
+        control = control.on_click(on_click).on_scroll(on_scroll);
+    }
+    control.into_any_element()
+}
+
+/// A 22 px icon button. The play/pause button is filled: accent while playing,
+/// elevated while paused. `enabled == false` dims it and drops the handler.
+fn icon_button(
+    id: &'static str,
+    glyph: Glyph,
+    enabled: bool,
+    primary: bool,
+    playing: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let accent = primary && playing;
+    let mut button = div()
+        .id(id)
+        .size(px(TRANSPORT_BUTTON))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .when(enabled && accent, |this| {
+            this.bg(rgb(ACCENT)).hover(|style| style.bg(rgb(0x2563eb)))
+        })
+        .when(enabled && primary && !accent, |this| {
+            this.bg(rgb(PANEL_HI))
+                .hover(|style| style.bg(rgb(0x2f333c)))
+        })
+        .when(enabled && !primary, |this| {
+            this.hover(|style| style.bg(rgb(PANEL_HI)))
+        })
+        .when(!enabled, |this| this.opacity(0.35))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let color = if accent {
+                        rgb(0xffffff)
+                    } else if primary {
+                        rgb(TEXT)
+                    } else {
+                        rgb(TEXT_DIM)
+                    };
+                    paint_glyph(glyph, bounds, window, color);
+                },
+            )
+            .size_full(),
+        );
+
+    if enabled {
+        button = button.cursor_pointer().on_click(on_click);
+    }
+    button.into_any_element()
+}
+
+fn divider() -> impl IntoElement {
+    div()
+        .w(px(1.))
+        .h(px(16.))
+        .flex_none()
+        .mx_1()
+        .bg(rgb(BORDER))
+}
+
+/// Paints transport glyphs with plain geometry, since the app has no icon set.
+fn paint_glyph(glyph: Glyph, bounds: Bounds<Pixels>, window: &mut Window, color: Rgba) {
+    let x = f32::from(bounds.origin.x);
+    let y = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let cx = x + w / 2.0;
+    let cy = y + h / 2.0;
+
+    match glyph {
+        Glyph::Play => triangle(window, cx - 3.0, cy - 5.0, 9.0, 10.0, true, color),
+        Glyph::Pause => {
+            bar(window, cx - 4.5, cy - 5.0, 3.0, 10.0, color);
+            bar(window, cx + 1.5, cy - 5.0, 3.0, 10.0, color);
+        }
+        Glyph::PlayLine => {
+            triangle(window, cx - 5.5, cy - 5.0, 7.0, 10.0, true, color);
+            bar(window, cx + 3.5, cy - 5.0, 2.0, 10.0, color);
+        }
+        Glyph::StepBack => {
+            bar(window, cx - 6.5, cy - 5.0, 2.0, 10.0, color);
+            triangle(window, cx - 3.5, cy - 5.0, 7.0, 10.0, false, color);
+        }
+        Glyph::StepForward => {
+            bar(window, cx + 4.5, cy - 5.0, 2.0, 10.0, color);
+            triangle(window, cx - 3.5, cy - 5.0, 7.0, 10.0, true, color);
+        }
+        Glyph::StepBack10 => {
+            triangle(window, cx - 6.0, cy - 4.5, 6.0, 9.0, false, color);
+            triangle(window, cx, cy - 4.5, 6.0, 9.0, false, color);
+        }
+        Glyph::StepForward10 => {
+            triangle(window, cx - 6.0, cy - 4.5, 6.0, 9.0, true, color);
+            triangle(window, cx, cy - 4.5, 6.0, 9.0, true, color);
+        }
+        Glyph::Speaker => speaker(window, cx, cy, false, color),
+        Glyph::SpeakerMuted => speaker(window, cx, cy, true, color),
+    }
+}
+
+fn bar(window: &mut Window, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+    window.paint_quad(fill(
+        Bounds {
+            origin: Point { x: px(x), y: px(y) },
+            size: Size {
+                width: px(w),
+                height: px(h),
+            },
+        },
+        color,
+    ));
+}
+
+fn triangle(window: &mut Window, x: f32, y: f32, w: f32, h: f32, right: bool, color: Rgba) {
+    let point = |x: f32, y: f32| Point { x: px(x), y: px(y) };
+    let mut path = PathBuilder::fill();
+    if right {
+        path.move_to(point(x, y));
+        path.line_to(point(x + w, y + h / 2.0));
+        path.line_to(point(x, y + h));
+    } else {
+        path.move_to(point(x + w, y));
+        path.line_to(point(x, y + h / 2.0));
+        path.line_to(point(x + w, y + h));
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// `H:MM:SS.mmm`, the video-player form (the table keeps the SRT comma style).
+fn format_clock(ms: u64) -> String {
     let total_seconds = ms / 1000;
     let millis = ms % 1000;
     let seconds = total_seconds % 60;
     let minutes = (total_seconds / 60) % 60;
     let hours = total_seconds / 3600;
-    format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+    format!("{hours}:{minutes:02}:{seconds:02}.{millis:03}")
 }

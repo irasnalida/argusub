@@ -209,6 +209,8 @@ impl Editor {
         }
 
         self.load_cue_editor(window, cx);
+        // Selecting a row is a manual transport: drop a pending line-play stop.
+        self.play_until_ms = None;
         trace!(
             "select: cue {} ({} selected)",
             index + 1,

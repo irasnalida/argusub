@@ -67,6 +67,13 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     shortcut: "Space",
                     run: |editor, window, cx| editor.on_toggle_play(&TogglePlay, window, cx),
                 },
+                Item {
+                    label: "Play Current Line",
+                    shortcut: "",
+                    run: |editor, window, cx| {
+                        editor.on_play_current_line(&PlayCurrentLine, window, cx)
+                    },
+                },
                 Sep,
                 Item {
                     label: "Step Back",
