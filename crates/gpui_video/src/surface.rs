@@ -186,6 +186,21 @@ impl VideoSurface {
         self.send(Command::TogglePlay);
     }
 
+    /// Replaces the ASS script the overlay should draw.
+    ///
+    /// The video thread loads it and, while paused, presents the current frame
+    /// again so edits show up immediately. `None` clears the subtitles.
+    #[cfg(feature = "subtitles")]
+    pub fn set_subtitles(&self, script: Option<Arc<String>>) {
+        *self.0.playback.shared.subtitles.lock() = script;
+        self.0
+            .playback
+            .shared
+            .subtitles_gen
+            .fetch_add(1, Ordering::Relaxed);
+        self.send(Command::SubtitlesChanged);
+    }
+
     /// The output gain, between 0 and 1.
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.0.playback.shared.volume_bits.load(Ordering::Relaxed))

@@ -132,12 +132,7 @@ impl AssRenderer {
     }
 
     /// Sets both sizes and renders one frame, for callers that own the whole frame.
-    pub fn render_at(
-        &mut self,
-        now_ms: i64,
-        frame: (i32, i32),
-        storage: (i32, i32),
-    ) -> Rendered {
+    pub fn render_at(&mut self, now_ms: i64, frame: (i32, i32), storage: (i32, i32)) -> Rendered {
         self.set_size(frame, storage);
         self.render(now_ms)
     }

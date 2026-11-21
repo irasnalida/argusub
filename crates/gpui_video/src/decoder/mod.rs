@@ -32,8 +32,11 @@ use ffmpeg_next::{
 };
 use parking_lot::Mutex;
 
+#[cfg(feature = "subtitles")]
+use crate::subtitle_overlay::SubtitleOverlay;
 use crate::{
     audio::AudioPlayer,
+    overlay_gpu::OverlayFrame,
     render::{Colors, Matrix, Renderer},
 };
 
@@ -82,6 +85,12 @@ pub(crate) struct Shared {
     pub(crate) color_full_range: AtomicBool,
     /// The display box in device pixels, `width << 32 | height`.
     size: AtomicU64,
+    /// The ASS script to draw, shared with the video thread.
+    #[cfg(feature = "subtitles")]
+    pub(crate) subtitles: Mutex<Option<Arc<String>>>,
+    /// Bumped whenever `subtitles` is replaced.
+    #[cfg(feature = "subtitles")]
+    pub(crate) subtitles_gen: AtomicU64,
     pub(crate) error: Mutex<Option<String>>,
 }
 
@@ -110,6 +119,10 @@ impl Shared {
             color_bt709: AtomicBool::new(true),
             color_full_range: AtomicBool::new(false),
             size: AtomicU64::new(pack(size)),
+            #[cfg(feature = "subtitles")]
+            subtitles: Mutex::new(None),
+            #[cfg(feature = "subtitles")]
+            subtitles_gen: AtomicU64::new(0),
             error: Mutex::new(None),
         }
     }
@@ -149,6 +162,8 @@ pub(crate) enum Command {
     SeekFrame(usize),
     StepFrames(isize),
     SetLooping(bool),
+    #[cfg(feature = "subtitles")]
+    SubtitlesChanged,
     Stop,
 }
 
@@ -210,6 +225,13 @@ impl Control {
             }
             Command::SetLooping(looping) => {
                 self.looping = looping;
+            }
+            #[cfg(feature = "subtitles")]
+            Command::SubtitlesChanged => {
+                // A paused frame has to be presented again with the new script.
+                if !self.playing {
+                    self.presented_frame = None;
+                }
             }
             Command::Stop => {
                 self.stop = true;
@@ -343,6 +365,8 @@ fn session(
 
     let mut presenter = FramePresenter::default();
     let mut anchor: Option<(Instant, i64)> = None;
+    #[cfg(feature = "subtitles")]
+    let mut subtitles = SubtitleOverlay::new();
     // Audio stays muted until the first video frame after a play/seek is ready,
     // so picture and sound start together.
     let mut audio_started = false;
@@ -350,6 +374,12 @@ fn session(
     loop {
         if control.stop || shared.stop.load(Ordering::Relaxed) {
             return Ok(());
+        }
+
+        #[cfg(feature = "subtitles")]
+        if subtitles.sync(shared) && !control.playing {
+            // A new script (or the warmed renderer) must redraw the paused frame.
+            control.presented_frame = None;
         }
 
         // Resize: cached frames are scaled to the new box, so redraw when paused.
@@ -389,7 +419,21 @@ fn session(
                             .frame_count
                             .store(cached.frame_index + 1, Ordering::Relaxed);
                     }
-                    present_cached(&mut renderer, &cached, control.display_box)?;
+                    let overlay = {
+                        #[cfg(feature = "subtitles")]
+                        {
+                            subtitles.frame(
+                                cached.pts_us,
+                                (cached.width, cached.height),
+                                control.display_box,
+                            )
+                        }
+                        #[cfg(not(feature = "subtitles"))]
+                        {
+                            None
+                        }
+                    };
+                    present_cached(&mut renderer, &cached, control.display_box, overlay)?;
                     shared.position_us.store(cached.pts_us, Ordering::Relaxed);
                     shared
                         .current_frame
@@ -464,11 +508,26 @@ fn session(
 
                 match wait {
                     timing::Wait::Ready => {
+                        let overlay = {
+                            #[cfg(feature = "subtitles")]
+                            {
+                                subtitles.frame(
+                                    pts_us,
+                                    (hw_decoder.frame.width(), hw_decoder.frame.height()),
+                                    control.display_box,
+                                )
+                            }
+                            #[cfg(not(feature = "subtitles"))]
+                            {
+                                None
+                            }
+                        };
                         present_decoded(
                             &mut presenter,
                             &mut renderer,
                             &hw_decoder.frame,
                             control.display_box,
+                            overlay,
                         )?;
                         if !audio_started {
                             if let Some(audio) = &audio {
@@ -518,9 +577,10 @@ fn present_cached(
     renderer: &mut Renderer,
     cached: &CachedFrame,
     display_box: (u32, u32),
+    overlay: Option<&OverlayFrame>,
 ) -> Result<()> {
     renderer.resize(display_box.0, display_box.1)?;
-    renderer.present_bgra(&cached.bgra, cached.width, cached.height)
+    renderer.present_bgra(&cached.bgra, cached.width, cached.height, overlay)
 }
 
 fn present_decoded(
@@ -528,9 +588,10 @@ fn present_decoded(
     renderer: &mut Renderer,
     frame: &Video,
     display_box: (u32, u32),
+    overlay: Option<&OverlayFrame>,
 ) -> Result<()> {
     renderer.resize(display_box.0, display_box.1)?;
-    presenter.present(renderer, frame)
+    presenter.present(renderer, frame, overlay)
 }
 
 /// Presents a frame from the hardware decoder, converting in software first if
@@ -541,17 +602,28 @@ struct FramePresenter {
 }
 
 impl FramePresenter {
-    fn present(&mut self, renderer: &mut Renderer, frame: &Video) -> Result<()> {
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        frame: &Video,
+        overlay: Option<&OverlayFrame>,
+    ) -> Result<()> {
         let colors = colors_of(frame);
         match frame.format() {
             Pixel::D3D11 => {
                 let (texture, slice) = crate::hw::frame_texture(frame)?;
-                renderer.present_texture(&texture, slice, (frame.width(), frame.height()), colors)
+                renderer.present_texture(
+                    &texture,
+                    slice,
+                    (frame.width(), frame.height()),
+                    colors,
+                    overlay,
+                )
             }
-            Pixel::NV12 => renderer.present_nv12(frame, colors),
+            Pixel::NV12 => renderer.present_nv12(frame, colors, overlay),
             _ => {
                 let converted = self.convert_to_nv12(frame)?;
-                renderer.present_nv12(&converted, colors)
+                renderer.present_nv12(&converted, colors, overlay)
             }
         }
     }
@@ -594,5 +666,37 @@ fn colors_of(frame: &Video) -> Colors {
     Colors {
         matrix,
         full_range: frame.color_range() == Range::JPEG,
+    }
+}
+
+#[cfg(all(test, feature = "subtitles"))]
+mod tests {
+    use super::*;
+
+    fn control(playing: bool) -> Control {
+        Control {
+            playing,
+            looping: false,
+            stop: false,
+            ended: false,
+            current_frame: 5,
+            presented_frame: Some(5),
+            hw_needs_sync: false,
+            display_box: (640, 360),
+            last_step_time: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn subtitle_change_invalidates_a_paused_frame() {
+        let shared = Shared::new((640, 360));
+
+        let mut paused = control(false);
+        paused.apply(Command::SubtitlesChanged, &shared, 25.0, 100);
+        assert_eq!(paused.presented_frame, None);
+
+        let mut playing = control(true);
+        playing.apply(Command::SubtitlesChanged, &shared, 25.0, 100);
+        assert_eq!(playing.presented_frame, Some(5));
     }
 }

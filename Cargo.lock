@@ -3081,6 +3081,7 @@ dependencies = [
  "ffmpeg-next",
  "gpui-fast",
  "gpui-fast-platform",
+ "libass_render",
  "log",
  "parking_lot",
  "ringbuf",

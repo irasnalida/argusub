@@ -15,23 +15,21 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Context as _;
 
 use gpui_kit::base::input::EditorState;
 use gpui_kit::{
-    Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, RenderImage,
-    SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
+    Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString,
+    Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
 use crate::{
-    ass::{
-        self, AssRenderer, AssStyleSet, Rendered, ResampleSettings, rename_style_in_text, resample,
-    },
+    ass::{self, AssStyleSet, ResampleSettings, rename_style_in_text, resample},
     subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
@@ -136,11 +134,7 @@ pub struct Editor {
     pub(super) muted: bool,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     video_path: Option<PathBuf>,
-    /// libass renderer for the loaded script. `!Send`, so it must stay on the UI thread.
-    ass: Option<AssRenderer>,
-    /// The bitmap currently drawn over the video, if any.
-    overlay: Option<video_pane::AssOverlay>,
-    /// The ASS script libass should draw; empty when there are no subtitles.
+    /// The ASS script the video surface should draw; empty when there are no subtitles.
     ass_script: Arc<String>,
     /// Cached full generated script; dropped whenever the cues or the play
     /// resolution change.
@@ -249,8 +243,6 @@ impl Editor {
             muted: false,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
-            ass: None,
-            overlay: None,
             ass_script: Arc::new(String::new()),
             ass_full_text: None,
             ass_last_visible_text: None,
@@ -299,7 +291,6 @@ impl Editor {
                 self.video_display_size = None;
                 self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
-                self.ass = None;
                 self.ass_script = Arc::new(String::new());
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 self.ass_generated = false;
@@ -309,7 +300,6 @@ impl Editor {
                 self.ass_last_visible_text = None;
                 self.ass_rendered_at = None;
                 self.ass_load_state = AssLoadState::Stale;
-                self.clear_overlay(window);
                 self.start_ui_ticker(cx);
 
                 // A new video starts without subtitles; a sibling file is loaded below.
@@ -368,8 +358,6 @@ impl Editor {
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
-                // A new file may embed different fonts: start the renderer fresh.
-                self.ass = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);
@@ -594,8 +582,8 @@ impl Editor {
         }
     }
 
-    /// Hands the current script to libass, creating or reloading the renderer when it changed.
-    fn sync_ass(&mut self, window: &mut Window) {
+    /// Hands the current script to the video surface, which owns the renderer.
+    fn sync_ass(&mut self) {
         // A generated script's PlayRes has to match the video, which is unknown
         // until the decoder has parsed the stream.
         if self.ass_generated
@@ -615,118 +603,18 @@ impl Editor {
 
         self.refresh_ass_for_time();
 
-        if self.ass_script.is_empty() {
-            self.ass = None;
-            self.ass_script_applied = self.ass_script_gen;
-            self.clear_overlay(window);
+        if self.ass_script_applied == self.ass_script_gen {
             return;
         }
-
-        // The renderer is kept for the whole file: recreating it re-runs
-        // `ass_set_fonts`, whose font enumeration costs far more than parsing
-        // one visible-only script. It is dropped when a new file opens.
-        if self.ass_script_applied != self.ass_script_gen {
-            let started = Instant::now();
-            let creating = self.ass.is_none();
-            if creating {
-                match AssRenderer::new() {
-                    Ok(renderer) => self.ass = Some(renderer),
-                    Err(error) => {
-                        trace!("overlay: render error: {error:#}");
-                        self.status = format!("Subtitle render error: {error:#}").into();
-                        self.ass_script_applied = self.ass_script_gen;
-                        self.clear_overlay(window);
-                        return;
-                    }
-                }
-            }
-            let created = started.elapsed();
-
-            let load_started = Instant::now();
-            let loaded = self
-                .ass
-                .as_mut()
-                .map(|renderer| renderer.load(&self.ass_script))
-                .unwrap_or(Ok(()));
-            match loaded {
-                Ok(()) => trace!(
-                    "overlay: {} libass renderer (create {created:?}, load {:?}, {} bytes)",
-                    if creating { "created" } else { "reloaded" },
-                    load_started.elapsed(),
-                    self.ass_script.len()
-                ),
-                Err(error) => {
-                    // Keep the last good track and wait for the next script
-                    // change instead of retrying the same broken script.
-                    trace!("overlay: render error: {error:#}");
-                    self.status = format!("Subtitle render error: {error:#}").into();
-                }
-            }
-            self.ass_script_applied = self.ass_script_gen;
-            self.clear_overlay(window);
+        if let Some(player) = &self.player {
+            let script = (!self.ass_script.is_empty()).then(|| self.ass_script.clone());
+            player.set_subtitles(script);
+            trace!(
+                "overlay: published script ({} bytes)",
+                self.ass_script.len()
+            );
         }
-    }
-
-    /// Re-renders the libass overlay for the current playback time and display size.
-    fn update_overlay(&mut self, window: &mut Window, layout: &video_pane::VideoPaneLayout) {
-        let position_ms = self.current_ms() as i64;
-        let Some(ass) = self.ass.as_mut() else { return };
-        let Some((vw, vh)) = self.player.as_ref().map(|player| player.video_size()) else {
-            return;
-        };
-        if vw == 0 || vh == 0 {
-            return;
-        }
-        // The video box is sized to the source aspect, but keep the Contain maths
-        // so a mismatched box (or a future zoom) still centres the overlay.
-        let (bw, bh) = layout.video;
-        if bw < 1.0 || bh < 1.0 {
-            return;
-        }
-        let fit = (bw / vw as f32).min(bh / vh as f32);
-        let (fw, fh) = (vw as f32 * fit, vh as f32 * fit);
-        let origin = ((bw - fw) / 2.0, (bh - fh) / 2.0);
-
-        let scale = window.scale_factor();
-        let frame = (
-            (fw * scale).round().max(2.0) as i32,
-            (fh * scale).round().max(2.0) as i32,
-        );
-        ass.set_size(frame, (vw as i32, vh as i32));
-
-        match ass.render(position_ms) {
-            Rendered::Unchanged => {}
-            Rendered::Blank => {
-                if let Some(old) = self.overlay.take() {
-                    window.drop_image(old.image).ok();
-                }
-            }
-            Rendered::Bitmap(bitmap) => {
-                let Some(buffer) = image::RgbaImage::from_raw(bitmap.w, bitmap.h, bitmap.bgra)
-                else {
-                    self.status = "Subtitle render error: bad bitmap".into();
-                    return;
-                };
-                // GPUI expects BGRA in the buffer; `bitmap.bgra` already is.
-                let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-                let next = video_pane::AssOverlay {
-                    image,
-                    x: origin.0 + bitmap.x as f32 / scale,
-                    y: origin.1 + bitmap.y as f32 / scale,
-                    w: bitmap.w as f32 / scale,
-                    h: bitmap.h as f32 / scale,
-                };
-                if let Some(old) = self.overlay.replace(next) {
-                    window.drop_image(old.image).ok();
-                }
-            }
-        }
-    }
-
-    fn clear_overlay(&mut self, window: &mut Window) {
-        if let Some(old) = self.overlay.take() {
-            window.drop_image(old.image).ok();
-        }
+        self.ass_script_applied = self.ass_script_gen;
     }
 
     /// Watches the decoder thread, which updates its state without notifying
@@ -814,10 +702,9 @@ impl Render for Editor {
         }
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
 
-        // Bring libass up to date and render the frame for the current time before
-        // building the tree, so the overlay element carries this frame's bitmap.
-        self.sync_ass(window);
-        self.update_overlay(window, &layout);
+        // Bring the video surface's subtitle script up to date before building
+        // the tree; the video thread composites it into the frame itself.
+        self.sync_ass();
         self.sync_cue_style_dropdown(cx);
 
         let controls = div()
@@ -874,11 +761,7 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(video_pane::video_row(
-                                &layout,
-                                self.player.as_ref(),
-                                self.overlay.as_ref(),
-                            ))
+                            .child(video_pane::video_row(&layout, self.player.as_ref()))
                             .child(video_pane::bar_spacer(layout.pin_bar))
                             .child(controls),
                     )

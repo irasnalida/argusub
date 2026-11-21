@@ -1,25 +1,12 @@
 //! The video pane: the fixed display size, the clipping row it lives in, and
 //! the layout numbers that keep the transport bar visible.
 
-use std::sync::Arc;
-
-use gpui_kit::{Div, Pixels, RenderImage, Size, div, img, prelude::*, px, rgb};
+use gpui_kit::{Div, Pixels, Size, div, prelude::*, px, rgb};
 use gpui_video::VideoSurface;
 
 use crate::theme::*;
-use crate::ui::deferred_clipped;
 
 use super::panels;
-
-/// A rendered libass frame, ready to be drawn over the video. Sizes are logical pixels,
-/// relative to the top-left of the fitted video rectangle.
-pub(super) struct AssOverlay {
-    pub(super) image: Arc<RenderImage>,
-    pub(super) x: f32,
-    pub(super) y: f32,
-    pub(super) w: f32,
-    pub(super) h: f32,
-}
 
 /// Aegisub's default video zoom (100%).
 const DEFAULT_VIDEO_ZOOM: f32 = 1.0;
@@ -111,11 +98,7 @@ fn available(view: Size<Pixels>) -> (f32, f32) {
 /// The left toolbar and the video itself. When the controls have to be pinned
 /// the row leaves the flex flow, so the pane clips it instead of pushing the
 /// controls off the bottom.
-pub(super) fn video_row(
-    layout: &VideoPaneLayout,
-    player: Option<&VideoSurface>,
-    overlay: Option<&AssOverlay>,
-) -> Div {
+pub(super) fn video_row(layout: &VideoPaneLayout, player: Option<&VideoSurface>) -> Div {
     let mut video_box = div()
         .relative()
         .w(px(layout.video.0))
@@ -135,20 +118,6 @@ pub(super) fn video_row(
                 .text_color(rgb(TEXT_DIM))
                 .child("Open a video with Ctrl+O"),
         );
-    }
-    // The video is a native composition layer above GPUI's base content, so the subtitle
-    // bitmap has to be a deferred draw to appear on top of it. `deferred_clipped` keeps the
-    // ambient content mask, so the window edge cuts the subtitles off with the video.
-    if let Some(overlay) = overlay {
-        video_box = video_box.child(deferred_clipped(
-            div()
-                .absolute()
-                .left(px(overlay.x))
-                .top(px(overlay.y))
-                .w(px(overlay.w))
-                .h(px(overlay.h))
-                .child(img(overlay.image.clone()).w(px(overlay.w)).h(px(overlay.h))),
-        ));
     }
 
     let mut row = div()

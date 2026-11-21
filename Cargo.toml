@@ -9,7 +9,7 @@ anyhow.workspace = true
 # `gpui-fast` feature selects GPUI Fast as the engine; without it the kit uses
 # upstream GPUI, which has no composition API.
 gpui-kit.workspace = true
-gpui_video = { path = "crates/gpui_video" }
+gpui_video = { path = "crates/gpui_video", features = ["subtitles"] }
 libass_render = { path = "crates/libass_render" }
 # libass renders the subtitle overlay; the FFI module hands GPUI an `image::Frame`.
 image = "0.25"

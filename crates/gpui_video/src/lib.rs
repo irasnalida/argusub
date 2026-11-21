@@ -25,7 +25,11 @@ mod decoder;
 #[cfg(target_os = "windows")]
 mod hw;
 #[cfg(target_os = "windows")]
+mod overlay_gpu;
+#[cfg(target_os = "windows")]
 mod render;
+#[cfg(all(target_os = "windows", feature = "subtitles"))]
+mod subtitle_overlay;
 #[cfg(target_os = "windows")]
 mod surface;
 

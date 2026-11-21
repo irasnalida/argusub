@@ -44,6 +44,8 @@ use windows::{
     core::{BOOL, Interface},
 };
 
+use crate::overlay_gpu::{OverlayFrame, OverlayPipeline};
+
 /// The YCbCr matrix of a source frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Matrix {
@@ -105,6 +107,7 @@ pub(crate) struct Renderer {
     processor: Option<Processor>,
     upload: Option<Upload>,
     bgra_upload: Option<BgraUpload>,
+    overlay: Option<OverlayPipeline>,
 }
 
 // SAFETY: D3D11 devices are free-threaded (and multithread protection is on).
@@ -165,6 +168,15 @@ impl Renderer {
                 .CreateSwapChainForComposition(&device, &description, None)
                 .context("creating the composition swap chain")?;
 
+            // Missing shader support only disables subtitles, not the video.
+            let overlay = match OverlayPipeline::new(&device) {
+                Ok(pipeline) => Some(pipeline),
+                Err(error) => {
+                    log::error!("subtitle overlay disabled: {error:#}");
+                    None
+                }
+            };
+
             Ok(Self {
                 device,
                 context,
@@ -175,6 +187,7 @@ impl Renderer {
                 processor: None,
                 upload: None,
                 bgra_upload: None,
+                overlay,
             })
         }
     }
@@ -221,9 +234,10 @@ impl Renderer {
         slice: u32,
         source: (u32, u32),
         colors: Colors,
+        overlay: Option<&OverlayFrame>,
     ) -> Result<()> {
         self.blit(texture, slice, source, Some(colors))?;
-        self.present()
+        self.present(overlay)
     }
 
     /// Uploads a software-decoded NV12 frame and presents it.
@@ -231,6 +245,7 @@ impl Renderer {
         &mut self,
         frame: &ffmpeg::frame::Video,
         colors: Colors,
+        overlay: Option<&OverlayFrame>,
     ) -> Result<()> {
         let source = (frame.width(), frame.height());
         self.upload_nv12(frame, source)?;
@@ -241,11 +256,17 @@ impl Renderer {
             .texture
             .clone();
         self.blit(&texture, 0, source, Some(colors))?;
-        self.present()
+        self.present(overlay)
     }
 
     /// Uploads a BGRA frame (from the software cache) and presents it.
-    pub(crate) fn present_bgra(&mut self, bgra: &[u8], width: u32, height: u32) -> Result<()> {
+    pub(crate) fn present_bgra(
+        &mut self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        overlay: Option<&OverlayFrame>,
+    ) -> Result<()> {
         self.upload_bgra(bgra, width, height)?;
         let texture = self
             .bgra_upload
@@ -254,10 +275,19 @@ impl Renderer {
             .texture
             .clone();
         self.blit(&texture, 0, (width, height), None)?;
-        self.present()
+        self.present(overlay)
     }
 
-    fn present(&self) -> Result<()> {
+    fn present(&mut self, overlay: Option<&OverlayFrame>) -> Result<()> {
+        if let (Some(pipeline), Some(frame)) = (self.overlay.as_mut(), overlay) {
+            // Subtitles are an enhancement: never fail the video because the
+            // overlay pass did.
+            if let Err(error) =
+                pipeline.draw(&self.device, &self.context, &self.swap_chain, Some(frame))
+            {
+                log::error!("subtitle overlay draw failed: {error:#}");
+            }
+        }
         // Waits for the next vertical blank, which paces the player thread.
         // GPUI's thread never presents.
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)) }
@@ -601,7 +631,7 @@ unsafe fn copy_plane(
 
 /// The largest rectangle of `source`'s aspect ratio that fits in `target`,
 /// centered.
-fn fit(source: (u32, u32), target: (u32, u32)) -> RECT {
+pub(crate) fn fit(source: (u32, u32), target: (u32, u32)) -> RECT {
     let (source_width, source_height) = (u64::from(source.0.max(1)), u64::from(source.1.max(1)));
     let (target_width, target_height) = (u64::from(target.0), u64::from(target.1));
     let (width, height) = if target_width * source_height <= target_height * source_width {
