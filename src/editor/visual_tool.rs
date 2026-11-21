@@ -271,6 +271,20 @@ pub(super) fn pointer_angle(origin: Point, pointer: Point) -> f32 {
         .to_degrees()
 }
 
+/// The Z rotation for a hold that began at `start_angle` and `start_pointer`.
+///
+/// Aegisub offsets the start angle by the pointer's angle around the origin,
+/// so grabbing anywhere and dragging rotates from the current rotation without
+/// jumping to the absolute pointer angle.
+pub(super) fn rotation_z(
+    start_angle: f32,
+    origin: Point,
+    start_pointer: Point,
+    pointer: Point,
+) -> f32 {
+    start_angle + pointer_angle(origin, start_pointer) - pointer_angle(origin, pointer)
+}
+
 /// Normalizes an angle to `[0, 360)`.
 pub(super) fn normalize_angle(angle: f32) -> f32 {
     angle.rem_euclid(360.0)
@@ -1007,6 +1021,22 @@ mod tests {
         assert_eq!(format_angle(45.0), "45");
         assert_eq!(format_angle(45.6789), "45.68");
         assert_eq!(format_angle(359.999), "360");
+    }
+
+    #[test]
+    fn rotation_z_starts_at_the_current_angle() {
+        let origin = Point::new(100.0, 100.0);
+        let start = Point::new(200.0, 100.0);
+        assert_eq!(rotation_z(42.0, origin, start, start), 42.0);
+
+        // A quarter turn of the pointer around the origin changes the angle by
+        // the same amount instead of jumping to the pointer's absolute angle.
+        // `atan2` wraps through 360 degrees here, which normalize_angle folds
+        // back to the same value.
+        let below = Point::new(100.0, 200.0);
+        assert_eq!(rotation_z(42.0, origin, start, below), 312.0);
+        assert_eq!(normalize_angle(312.0), 312.0);
+        assert_eq!(normalize_angle(-48.0), 312.0);
     }
 
     #[test]

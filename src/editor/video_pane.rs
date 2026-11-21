@@ -700,7 +700,8 @@ impl Editor {
 
         match hold.tool {
             VisualTool::RotateZ => {
-                let mut angle = hold.angle - visual_tool::pointer_angle(hold.origin, pointer);
+                let mut angle =
+                    visual_tool::rotation_z(hold.angle, hold.origin, hold.start_pointer, pointer);
                 if modifiers.control {
                     angle = visual_tool::snap_angle(angle);
                 }
