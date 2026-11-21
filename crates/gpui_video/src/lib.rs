@@ -12,6 +12,11 @@
 //! same pipeline runs from software-decoded frames: the planes are uploaded as
 //! NV12 and converted by the same video processor.
 //!
+//! With the `subtitles` feature, the player thread can also render an ASS
+//! script with libass for each frame's exact timestamp and composite the bitmap
+//! into the same swap-chain buffer, so subtitles and video are presented
+//! together. libass warms up on its own thread at session start.
+//!
 //! The crate is empty on other platforms.
 //!
 //! ```text

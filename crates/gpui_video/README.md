@@ -33,6 +33,11 @@ video(&surface)  element
   in software. Frames are converted to NV12 on the CPU (a plane interleave for
   4:2:0), uploaded through a staging texture, and go through the same video
   processor (`present_nv12`).
+- **Subtitles** (feature `subtitles`): the application publishes an ASS script;
+  the player thread renders it with libass for the exact timestamp of the frame
+  being presented and draws the bitmap over the video processor output before
+  the same `Present(1)`. Font enumeration happens on a warm-up thread, so the
+  video is not stalled while libass initializes.
 - **Threading**: one thread owns the decoder and the D3D11 immediate context.
   GPUI's thread only creates the surface, sets its bounds and sends the target
   size, so it never waits on a vertical blank.
@@ -53,6 +58,9 @@ set LIBCLANG_PATH=C:\Program Files\LLVM\bin
 or point `FFMPEG_DIR` at a shared FFmpeg build. The FFmpeg DLLs must be on `PATH`
 (or next to the executable) when running. If your FFmpeg is not 9.x, change the
 `ffmpeg-next` version in `Cargo.toml` to match.
+
+The `subtitles` feature also links libass; `libass_render` finds it through
+`LIBASS_DIR` (a folder containing `lib/ass.lib`) or vcpkg.
 
 This crate must use the same `windows` crate version as `gpui_windows` (it uses
 the workspace's), because the visual GPUI hands out is that version's `IUnknown`.
