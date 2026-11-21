@@ -893,8 +893,8 @@ impl Editor {
 
     fn override_state_at(&self, offset: usize, cx: &App) -> OverrideState {
         let mut state = OverrideState::new(self.anchor_style().as_ref());
-        if let Some(meta) = self.anchor_cue().and_then(|cue| cue.ass.as_ref()) {
-            state.apply(&meta.prefix);
+        if let Some(cue) = self.anchor_cue() {
+            state.apply(&cue.prefix);
         }
         let text = self.cue_editor.read(cx).value();
         state.apply_before(&text, offset);

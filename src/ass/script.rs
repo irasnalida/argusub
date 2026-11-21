@@ -184,6 +184,22 @@ impl AssScript {
         AssStyleSet::from_header(&self.header)
     }
 
+    /// A non-text `Dialogue` field of `cue`, in `[Events]` `Format:` order.
+    ///
+    /// Returns `None` for SRT cues and for files whose event format does not
+    /// have the column.
+    pub fn event_field<'a>(&self, cue: &'a Cue, name: &str) -> Option<&'a str> {
+        let meta = cue.ass.as_ref()?;
+        if meta.fields.len() != self.event_format.len() {
+            return None;
+        }
+        let index = self
+            .event_format
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case(name))?;
+        meta.fields.get(index).map(String::as_str)
+    }
+
     /// Replaces the script's `[V4+ Styles]` block, leaving other sections untouched.
     pub fn set_styles(&mut self, styles: &AssStyleSet) {
         styles.write_into_header(&mut self.header);
@@ -306,9 +322,9 @@ impl AssScript {
                 text,
                 translation: String::new(),
                 style,
+                prefix,
                 ass: Some(AssCueMeta {
                     fields,
-                    prefix,
                     body,
                     source_dirty: false,
                 }),
@@ -407,12 +423,7 @@ impl AssScript {
             .replace('\n', "\\N");
         // The leading override blocks are part of the event, not the editable
         // text, so an edited cue keeps them.
-        let prefix = cue
-            .ass
-            .as_ref()
-            .map(|meta| meta.prefix.as_str())
-            .unwrap_or_default();
-        format!("{prefix}{text}")
+        format!("{}{text}", cue.prefix)
     }
 
     fn finish(&self, mut out: String, include_tail: bool) -> String {
@@ -525,6 +536,7 @@ fontname: test.ttf\n";
             text: text.to_string(),
             translation: String::new(),
             style: DEFAULT_STYLE_NAME.to_string(),
+            prefix: String::new(),
             ass: None,
         }
     }
@@ -631,6 +643,16 @@ fontname: test.ttf\n";
         let text = script.render(&cues, false);
         assert!(text.contains("Dialogue: 3,0:00:01.00,0:00:03.50,Default,Speaker,"));
         assert!(text.contains("fx,{\\i1}Edited\n"));
+    }
+
+    #[test]
+    fn rendered_srt_cue_keeps_visual_position_override() {
+        let script = AssScript::default_for(640, 360);
+        let mut cue = cue(1, 0, 1_000, "Hi");
+        cue.prefix = "{\\pos(10,20)}".to_string();
+
+        let text = script.render(&[cue], false);
+        assert!(text.contains(",,{\\pos(10,20)}Hi\n"));
     }
 
     #[test]

@@ -481,17 +481,16 @@ fn resample_events(
     ];
 
     for cue in cues.iter_mut() {
-        let mut prefix_level = 0;
+        let (prefix, level) = resample_text(&cue.prefix, 0, state, converter, false);
+        cue.prefix = prefix;
+        let prefix_level = level;
         if let Some(meta) = cue.ass.as_mut() {
-            let (prefix, level) = resample_text(&meta.prefix, 0, state, converter, false);
             let (body, _) = resample_text(&meta.body, level, state, converter, true);
-            meta.prefix = prefix;
             meta.body = body;
-            prefix_level = level;
             if meta.fields.len() == event_format.len() {
                 resample_margins(&mut meta.fields, &margin_indices, state);
                 if text_index < meta.fields.len() {
-                    meta.fields[text_index] = format!("{}{}", meta.prefix, meta.body);
+                    meta.fields[text_index] = format!("{}{}", cue.prefix, meta.body);
                 }
             }
         }
@@ -1280,7 +1279,7 @@ Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\pos(100,200)}normal\n";
         ));
 
         let meta = cues[0].ass.as_ref().unwrap();
-        assert_eq!(meta.prefix, "{\\p1}");
+        assert_eq!(cues[0].prefix, "{\\p1}");
         assert_eq!(meta.fields[5], "20");
         assert_eq!(meta.fields[6], "40");
         assert_eq!(meta.fields[7], "45");
@@ -1497,7 +1496,7 @@ Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\an8}中文字幕\n";
         .unwrap();
 
         let meta = cues[0].ass.as_ref().unwrap();
-        assert_eq!(meta.prefix, "{\\an8}");
+        assert_eq!(cues[0].prefix, "{\\an8}");
         assert_eq!(meta.body, "中文字幕");
         assert_eq!(cues[0].translation, "{\\an8}翻译字幕");
     }

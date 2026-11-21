@@ -33,33 +33,6 @@ pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl Into
         }))
 }
 
-/// An empty vertical toolbar strip along the left side of the video.
-pub(super) fn placeholder_toolbar_vertical(id: &'static str, heights: &[f32]) -> impl IntoElement {
-    div()
-        .id(id)
-        .w(px(TOOLBAR_W))
-        .h_full()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(6.))
-        .py_2()
-        .bg(rgb(PANEL))
-        .border_r_1()
-        .border_color(rgb(BORDER))
-        .children(heights.iter().map(|&height| {
-            div()
-                .w(px(24.))
-                .h(px(height))
-                .flex_none()
-                .rounded_sm()
-                .bg(rgb(PANEL_HI))
-                .border_1()
-                .border_color(rgb(BORDER))
-        }))
-}
-
 impl Editor {
     pub(super) fn timeline_placeholder(&self) -> impl IntoElement {
         div()

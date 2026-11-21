@@ -1,0 +1,726 @@
+//! Visual typesetting tools ported from Aegisub.
+//!
+//! Two tools are implemented:
+//!
+//! - **Standard** (`VisualTool::Cross`): a crosshair that shows the script
+//!   coordinates under the pointer; double-clicking shifts the selected lines
+//!   so the clicked point lands where the active line's anchor was.
+//! - **Drag** (`VisualTool::Drag`): position handles for every visible line;
+//!   dragging a handle rewrites `\pos`, `\move` or `\org`.
+//!
+//! The geometry here is independent of the UI: it parses the leading override
+//! blocks plus the source text and rewrites the tags in place.
+
+use crate::ass::{AssScript, AssStyleSet};
+use crate::subtitles::Cue;
+
+/// Which Aegisub visual tool is active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VisualTool {
+    /// Crosshair double-click-to-position tool (Aegisub's "Standard").
+    #[default]
+    Cross,
+    /// Draggable position handles (Aegisub's "Drag").
+    Drag,
+}
+
+impl VisualTool {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Cross => "Standard",
+            Self::Drag => "Drag",
+        }
+    }
+}
+
+/// A point in script coordinates (ASS `PlayRes` space).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Point {
+    pub(super) fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub(super) fn offset(self, delta: Point) -> Self {
+        Self::new(self.x + delta.x, self.y + delta.y)
+    }
+}
+
+/// One draggable point of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FeatureKind {
+    /// `\move` start, or the `\pos` anchor.
+    Start,
+    /// `\move` destination.
+    End,
+    /// `\org`.
+    Origin,
+}
+
+impl FeatureKind {
+    /// Higher layers win hit-testing ties, matching Aegisub.
+    pub(super) fn layer(self) -> i32 {
+        match self {
+            Self::Start => 0,
+            Self::End => 1,
+            Self::Origin => -1,
+        }
+    }
+}
+
+/// The position tags currently on a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct LineGeometry {
+    /// `\pos` or the `\move` start, or the style-derived default.
+    pub start: Point,
+    /// The `\move` destination, when the line animates.
+    pub end: Option<Point>,
+    /// `\move` times in milliseconds, as written (zero when omitted).
+    pub times: (i32, i32),
+    /// `\org`, when set.
+    pub origin: Option<Point>,
+}
+
+impl LineGeometry {
+    /// Reads `pos`/`move`/`org` from a line and falls back to its style
+    /// alignment and margins, mirroring Aegisub's `GetLinePosition`.
+    pub(super) fn read(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> Self {
+        let text = override_text(cue);
+        let mut geometry = Self::from_text(&text);
+        if !has_position(&text) {
+            geometry.start = default_position(cue, script, styles, &text);
+        }
+        geometry
+    }
+
+    fn from_text(text: &str) -> Self {
+        let mv = read_move(text);
+        let start = read_point(text, "pos").or_else(|| mv.map(|mv| mv.start));
+        Self {
+            start: start.unwrap_or_default(),
+            end: mv.map(|mv| mv.end),
+            times: mv.map_or((0, 0), |mv| (mv.t1, mv.t2)),
+            origin: read_point(text, "org"),
+        }
+    }
+}
+
+/// A validated `\move` tag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MoveTag {
+    start: Point,
+    end: Point,
+    t1: i32,
+    t2: i32,
+}
+
+/// One line's handles in display (video-local) pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct VisualLine {
+    pub cue_id: u64,
+    pub start: Point,
+    pub end: Option<Point>,
+    pub origin: Option<Point>,
+}
+
+impl VisualLine {
+    /// Every draggable handle, in Aegisub's hit-test order.
+    pub(super) fn features(self) -> impl Iterator<Item = (FeatureKind, Point)> {
+        let end = self.end.map(|point| (FeatureKind::End, point));
+        let origin = self.origin.map(|point| (FeatureKind::Origin, point));
+        std::iter::once((FeatureKind::Start, self.start))
+            .chain(end)
+            .chain(origin)
+    }
+}
+
+/// The handle currently being dragged, captured when the mouse went down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DragState {
+    pub cue_id: u64,
+    pub kind: FeatureKind,
+    /// Pointer position at drag start, in display pixels.
+    pub pointer_start: Point,
+    /// The line's geometry at drag start, in script coordinates.
+    pub line: LineGeometry,
+    /// The dragged handle's position at drag start, in script coordinates.
+    pub start_position: Point,
+    pub moved: bool,
+}
+
+fn has_position(text: &str) -> bool {
+    read_point(text, "pos").is_some() || read_move(text).is_some()
+}
+
+fn override_text(cue: &Cue) -> String {
+    let mut text = String::with_capacity(cue.prefix.len() + cue.source_text().len());
+    text.push_str(&cue.prefix);
+    text.push_str(cue.source_text());
+    text
+}
+
+/// The line's default anchor from its alignment and margins.
+fn default_position(cue: &Cue, script: &AssScript, styles: &AssStyleSet, text: &str) -> Point {
+    let (width, height) = script.play_res();
+    let width = width as f32;
+    let height = height as f32;
+
+    let style = styles
+        .find(&cue.style)
+        .and_then(|index| styles.styles.get(index));
+    let mut margins = [
+        parse_i32(script.event_field(cue, "MarginL").unwrap_or("")),
+        parse_i32(script.event_field(cue, "MarginR").unwrap_or("")),
+        parse_i32(script.event_field(cue, "MarginV").unwrap_or("")),
+    ];
+    let mut align = style.map_or(2, |style| style.alignment());
+    if let Some(style) = style {
+        for (margin, default) in
+            margins
+                .iter_mut()
+                .zip([style.margin_l(), style.margin_r(), style.margin_v()])
+        {
+            if *margin == 0 {
+                *margin = default;
+            }
+        }
+    }
+
+    if let Some(override_align) = read_alignment(text)
+        && (1..=9).contains(&override_align)
+    {
+        align = override_align;
+    }
+    if !(1..=9).contains(&align) {
+        align = 2;
+    }
+
+    let [margin_l, margin_r, margin_v] = margins;
+    let hor = (align - 1) % 3;
+    let vert = (align - 1) / 3;
+    let x = match hor {
+        0 => margin_l as f32,
+        1 => (width + margin_l as f32 - margin_r as f32) / 2.0,
+        _ => width - margin_r as f32,
+    };
+    let y = match vert {
+        0 => height - margin_v as f32,
+        1 => height / 2.0,
+        _ => margin_v as f32,
+    };
+    Point::new(x, y)
+}
+
+fn read_alignment(text: &str) -> Option<i32> {
+    if let Some(value) = read_tag_value(text, "an") {
+        return Some(parse_i32(value));
+    }
+    read_tag_value(text, "a").map(|value| ssa_to_ass(parse_i32(value)))
+}
+
+/// SSA alignment values to the ASS (numpad) scheme.
+fn ssa_to_ass(value: i32) -> i32 {
+    match value {
+        1..=3 => value,
+        5 => 7,
+        6 => 8,
+        7 => 9,
+        9 => 4,
+        10 => 5,
+        11 => 6,
+        _ => 2,
+    }
+}
+
+/// Maps a script point to video-local display pixels.
+pub(super) fn to_display(point: Point, play_res: (u32, u32), display: (f32, f32)) -> Point {
+    if play_res.0 == 0 || play_res.1 == 0 {
+        return point;
+    }
+    Point::new(
+        point.x * display.0 / play_res.0 as f32,
+        point.y * display.1 / play_res.1 as f32,
+    )
+}
+
+/// Maps video-local display pixels to script coordinates.
+pub(super) fn to_script(point: Point, play_res: (u32, u32), display: (f32, f32)) -> Point {
+    if display.0 == 0.0 || display.1 == 0.0 {
+        return point;
+    }
+    Point::new(
+        point.x * play_res.0 as f32 / display.0,
+        point.y * play_res.1 as f32 / display.1,
+    )
+}
+
+/// The feature under `pointer`, preferring the higher layer then the closer
+/// handle, as Aegisub's drag tool does.
+pub(super) fn hit_test(lines: &[VisualLine], pointer: Point) -> Option<(u64, FeatureKind)> {
+    let mut best: Option<(i32, f32, u64, FeatureKind)> = None;
+    for line in lines {
+        for (kind, pos) in line.features() {
+            let distance = (pos.x - pointer.x).powi(2) + (pos.y - pointer.y).powi(2);
+            if distance > 36.0 {
+                continue;
+            }
+            let layer = kind.layer();
+            if best.is_none_or(|(best_layer, best_distance, ..)| {
+                layer > best_layer || (layer == best_layer && distance < best_distance)
+            }) {
+                best = Some((layer, distance, line.cue_id, kind));
+            }
+        }
+    }
+    best.map(|(_, _, cue_id, kind)| (cue_id, kind))
+}
+
+/// The coordinate readout under the crosshair.
+pub(super) fn format_readout(point: Point, precise: bool) -> String {
+    format_point(point, precise)
+}
+
+/// Reads the first `\name` tag's value from every override block in `text`.
+fn read_tag_value<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let close = after.find('}')?;
+        let block = &after[..close];
+        if let Some(value) = find_in_block(block, name) {
+            return Some(value);
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
+fn find_in_block<'a>(block: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = block;
+    while let Some(slash) = rest.find('\\') {
+        let token = &rest[slash..];
+        let end = token[1..]
+            .find('\\')
+            .map(|offset| offset + 1)
+            .unwrap_or(token.len());
+        let (tag, value) = split_tag(&token[..end]);
+        if tag.eq_ignore_ascii_case(name) {
+            return Some(trim_parens(value.trim()));
+        }
+        rest = &token[end..];
+    }
+    None
+}
+
+/// Splits a tag token (`\pos(1,2)`) into its name and value (`(1,2)`).
+fn split_tag(token: &str) -> (&str, &str) {
+    let rest = token.strip_prefix('\\').unwrap_or(token);
+    let name_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+    (&rest[..name_len], &rest[name_len..])
+}
+
+fn trim_parens(value: &str) -> &str {
+    let value = value.trim();
+    value
+        .strip_prefix('(')
+        .and_then(|value| value.strip_suffix(')'))
+        .unwrap_or(value)
+}
+
+fn read_point(text: &str, name: &str) -> Option<Point> {
+    parse_point(read_tag_value(text, name)?)
+}
+
+fn parse_point(value: &str) -> Option<Point> {
+    let values: Vec<f32> = value
+        .split(',')
+        .map(|part| part.trim().parse::<f32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if values.len() < 2 {
+        return None;
+    }
+    Some(Point::new(values[0], values[1]))
+}
+
+fn read_move(text: &str) -> Option<MoveTag> {
+    let values: Vec<&str> = read_tag_value(text, "move")?.split(',').collect();
+    if values.len() < 4 {
+        return None;
+    }
+    let parse = |index: usize| {
+        values
+            .get(index)
+            .and_then(|part| part.trim().parse::<f32>().ok())
+    };
+    let (Some(x1), Some(y1), Some(x2), Some(y2)) = (parse(0), parse(1), parse(2), parse(3)) else {
+        return None;
+    };
+    Some(MoveTag {
+        start: Point::new(x1, y1),
+        end: Point::new(x2, y2),
+        t1: parse(4).unwrap_or(0.0) as i32,
+        t2: parse(5).unwrap_or(0.0) as i32,
+    })
+}
+
+fn parse_i32(value: &str) -> i32 {
+    value.trim().parse().unwrap_or(0)
+}
+
+/// Rewrites a tag in the cue's first override block, adding it when absent.
+///
+/// `\pos` and `\move` replace each other, as in Aegisub's `SetOverride`.
+pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
+    let name = tag.trim_start_matches('\\');
+    let opposite = match name {
+        "pos" => Some("move"),
+        "move" => Some("pos"),
+        _ => None,
+    };
+
+    let prefix = cue.prefix.trim_start();
+    let Some(close) = prefix.strip_prefix('{').and_then(|rest| rest.find('}')) else {
+        cue.prefix = format!("{{{tag}{value}}}{}", cue.prefix);
+        return;
+    };
+
+    let inner = &prefix[1..1 + close];
+    let mut rebuilt = String::with_capacity(inner.len() + tag.len() + value.len());
+    let mut rest = inner;
+    while let Some(slash) = rest.find('\\') {
+        rebuilt.push_str(&rest[..slash]);
+        let token = &rest[slash..];
+        let end = token[1..]
+            .find('\\')
+            .map(|offset| offset + 1)
+            .unwrap_or(token.len());
+        let (tag_name, _) = split_tag(&token[..end]);
+        let replace = tag_name.eq_ignore_ascii_case(name)
+            || opposite.is_some_and(|opposite| tag_name.eq_ignore_ascii_case(opposite));
+        if !replace {
+            rebuilt.push_str(&token[..end]);
+        }
+        rest = &token[end..];
+    }
+    rebuilt.push_str(rest);
+    rebuilt.push_str(tag);
+    rebuilt.push_str(value);
+
+    cue.prefix = format!("{{{rebuilt}}}{}", &prefix[1 + close + 1..]);
+}
+
+/// Applies Aegisub's standard-mode double click to one line.
+///
+/// `delta` is the clicked script point minus the active line's anchor. Lines
+/// with `\move` shift both ends; a line origin shifts with them.
+pub(super) fn shift_line(
+    cue: &mut Cue,
+    script: &AssScript,
+    styles: &AssStyleSet,
+    delta: Point,
+    precise: bool,
+) {
+    let text = override_text(cue);
+    let geometry = LineGeometry::read(cue, script, styles);
+    let has_move = read_move(&text);
+
+    if let Some(mv) = has_move {
+        set_override(
+            cue,
+            "\\move",
+            &format_move(
+                mv.start.offset(delta),
+                mv.end.offset(delta),
+                mv.t1,
+                mv.t2,
+                precise,
+            ),
+        );
+    } else {
+        set_override(
+            cue,
+            "\\pos",
+            &format!("({})", format_point(geometry.start.offset(delta), precise)),
+        );
+    }
+
+    if let Some(origin) = geometry.origin {
+        set_override(
+            cue,
+            "\\org",
+            &format!("({})", format_point(origin.offset(delta), precise)),
+        );
+    }
+}
+
+/// Writes the dragged handle's new script position back to the line.
+pub(super) fn set_feature_position(
+    cue: &mut Cue,
+    kind: FeatureKind,
+    start: LineGeometry,
+    position: Point,
+    precise: bool,
+) {
+    match kind {
+        FeatureKind::Origin => set_override(
+            cue,
+            "\\org",
+            &format!("({})", format_point(position, precise)),
+        ),
+        FeatureKind::Start => match start.end {
+            Some(end) => set_override(
+                cue,
+                "\\move",
+                &format_move(position, end, start.times.0, start.times.1, precise),
+            ),
+            None => set_override(
+                cue,
+                "\\pos",
+                &format!("({})", format_point(position, precise)),
+            ),
+        },
+        FeatureKind::End => {
+            if start.end.is_none() {
+                return;
+            }
+            set_override(
+                cue,
+                "\\move",
+                &format_move(start.start, position, start.times.0, start.times.1, precise),
+            );
+        }
+    }
+}
+
+fn format_move(start: Point, end: Point, t1: i32, t2: i32, precise: bool) -> String {
+    if t1 > 0 || t2 > 0 {
+        format!(
+            "({},{},{},{})",
+            format_point(start, precise),
+            format_point(end, precise),
+            t1,
+            t2
+        )
+    } else {
+        format!(
+            "({},{})",
+            format_point(start, precise),
+            format_point(end, precise)
+        )
+    }
+}
+
+/// Formats a point the way Aegisub writes it: rounded to whole script pixels
+/// while the video is shown at or below 100%, otherwise with up to three
+/// decimals.
+pub(super) fn format_point(point: Point, precise: bool) -> String {
+    if precise {
+        format!("{},{}", format_coord(point.x), format_coord(point.y))
+    } else {
+        format!("{},{}", point.x as i32, point.y as i32)
+    }
+}
+
+fn format_coord(value: f32) -> String {
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() || text == "-" {
+        "0".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cue(text: &str) -> Cue {
+        Cue {
+            id: 1,
+            start_ms: 0,
+            end_ms: 1_000,
+            text: text.to_string(),
+            translation: String::new(),
+            style: "Default".to_string(),
+            prefix: String::new(),
+            ass: None,
+        }
+    }
+
+    fn script() -> AssScript {
+        AssScript::default_for(640, 360)
+    }
+
+    fn styles() -> AssStyleSet {
+        script().styles()
+    }
+
+    #[test]
+    fn reads_position_move_and_origin() {
+        let geometry =
+            LineGeometry::from_text("{\\pos(10,20)\\org(30,40)\\move(1,2,3,4,100,200)}text");
+        assert_eq!(geometry.start, Point::new(10.0, 20.0));
+        assert_eq!(geometry.origin, Some(Point::new(30.0, 40.0)));
+        assert_eq!(geometry.end, Some(Point::new(3.0, 4.0)));
+        assert_eq!(geometry.times, (100, 200));
+
+        let move_only = LineGeometry::from_text("{\\move(5,6,7,8)}x");
+        assert_eq!(move_only.start, Point::new(5.0, 6.0));
+        assert_eq!(move_only.end, Some(Point::new(7.0, 8.0)));
+        assert_eq!(move_only.times, (0, 0));
+    }
+
+    #[test]
+    fn reads_tags_from_any_override_block() {
+        assert_eq!(
+            read_point("{\\i1}text{\\pos(2,3)}", "pos"),
+            Some(Point::new(2.0, 3.0))
+        );
+    }
+
+    #[test]
+    fn default_position_follows_alignment_and_margins() {
+        let mut cue = cue("plain");
+        cue.style = "Default".to_string();
+        let geometry = LineGeometry::read(&cue, &script(), &styles());
+        // The generated Default style is bottom-centre with a 15 px margin.
+        assert_eq!(geometry.start, Point::new(320.0, 345.0));
+
+        cue.prefix = "{\\an9}".to_string();
+        let geometry = LineGeometry::read(&cue, &script(), &styles());
+        assert_eq!(geometry.start, Point::new(630.0, 15.0));
+    }
+
+    #[test]
+    fn ssa_alignment_is_converted() {
+        assert_eq!(read_alignment("{\\a6}"), Some(8));
+        assert_eq!(read_alignment("{\\a10}"), Some(5));
+        assert_eq!(read_alignment("{\\an7}"), Some(7));
+    }
+
+    #[test]
+    fn set_override_replaces_pos_and_move() {
+        let mut cue = cue("plain");
+        set_override(&mut cue, "\\pos", "(10,20)");
+        assert_eq!(cue.prefix, "{\\pos(10,20)}");
+
+        set_override(&mut cue, "\\pos", "(30,40)");
+        assert_eq!(cue.prefix, "{\\pos(30,40)}");
+
+        set_override(&mut cue, "\\move", "(1,2,3,4)");
+        assert_eq!(cue.prefix, "{\\move(1,2,3,4)}");
+    }
+
+    #[test]
+    fn set_override_keeps_other_tags() {
+        let mut cue = cue("plain");
+        cue.prefix = "{\\an8\\i1}".to_string();
+        set_override(&mut cue, "\\pos", "(10,20)");
+        assert_eq!(cue.prefix, "{\\an8\\i1\\pos(10,20)}");
+    }
+
+    #[test]
+    fn double_click_shifts_move_and_origin() {
+        let mut cue = cue("plain");
+        cue.prefix = "{\\move(10,20,30,40,100,200)\\org(5,6)}".to_string();
+        shift_line(&mut cue, &script(), &styles(), Point::new(2.0, -3.0), false);
+        assert_eq!(cue.prefix, "{\\move(12,17,32,37,100,200)\\org(7,3)}");
+    }
+
+    #[test]
+    fn double_click_sets_pos_when_missing() {
+        let mut cue = cue("plain");
+        let default = LineGeometry::read(&cue, &script(), &styles()).start;
+        shift_line(&mut cue, &script(), &styles(), Point::new(10.0, 20.0), true);
+        assert_eq!(
+            cue.prefix,
+            format!(
+                "{{\\pos({},{})}}",
+                format_coord(default.x + 10.0),
+                format_coord(default.y + 20.0)
+            )
+        );
+    }
+
+    #[test]
+    fn drag_end_keeps_move_start_and_times() {
+        let mut cue = cue("plain");
+        cue.prefix = "{\\move(10,20,30,40,100,200)}".to_string();
+        let geometry = LineGeometry::from_text(&cue.prefix);
+        set_feature_position(
+            &mut cue,
+            FeatureKind::End,
+            geometry,
+            Point::new(90.5, 80.5),
+            true,
+        );
+        assert_eq!(cue.prefix, "{\\move(10,20,90.5,80.5,100,200)}");
+    }
+
+    #[test]
+    fn drag_start_writes_pos_for_static_lines() {
+        let mut cue = cue("plain");
+        set_feature_position(
+            &mut cue,
+            FeatureKind::Start,
+            LineGeometry::default(),
+            Point::new(12.0, 34.0),
+            false,
+        );
+        assert_eq!(cue.prefix, "{\\pos(12,34)}");
+    }
+
+    #[test]
+    fn formats_coordinates_like_aegisub() {
+        assert_eq!(format_point(Point::new(10.0, 20.0), false), "10,20");
+        assert_eq!(format_point(Point::new(10.5, 20.25), true), "10.5,20.25");
+        assert_eq!(format_coord(10.0), "10");
+        assert_eq!(format_coord(-0.0), "-0");
+    }
+
+    #[test]
+    fn display_and_script_coordinates_round_trip() {
+        let play_res = (1920, 1080);
+        let display = (480.0, 270.0);
+        let script_point = Point::new(960.0, 540.0);
+        assert_eq!(
+            to_display(script_point, play_res, display),
+            Point::new(240.0, 135.0)
+        );
+        assert_eq!(
+            to_script(Point::new(240.0, 135.0), play_res, display),
+            script_point
+        );
+    }
+
+    #[test]
+    fn hit_test_prefers_move_end_over_start() {
+        let line = VisualLine {
+            cue_id: 7,
+            start: Point::new(50.0, 50.0),
+            end: Some(Point::new(52.0, 50.0)),
+            origin: Some(Point::new(50.0, 50.0)),
+        };
+        assert_eq!(
+            hit_test(&[line], Point::new(51.0, 50.0)),
+            Some((7, FeatureKind::End))
+        );
+        assert_eq!(hit_test(&[line], Point::new(100.0, 100.0)), None);
+    }
+
+    #[test]
+    fn readout_mirrors_for_shift() {
+        // Aegisub shows video_res - mouse before converting to script space.
+        let display = (640.0, 360.0);
+        let mirrored = Point::new(display.0 - 100.0, display.1 - 50.0);
+        assert_eq!(
+            format_readout(to_script(mirrored, (640, 360), display), false),
+            "540,310"
+        );
+    }
+}

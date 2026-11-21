@@ -9,7 +9,9 @@
 //! - `panels`: placeholder toolbars and the timeline panel.
 //! - `table`: the subtitle table.
 //! - `titlebar`: custom title bar and menus.
-//! - `video_pane`: fixed video size and the layout around it.
+//! - `video_pane`: fixed video size, the layout around it, and the visual
+//!   typesetting tools layered over the video.
+//! - `visual_tool`: the Aegisub standard/drag tool geometry and tag editing.
 
 use std::{
     collections::BTreeSet,
@@ -52,6 +54,7 @@ mod style_manager;
 mod table;
 mod titlebar;
 mod video_pane;
+mod visual_tool;
 
 /// Which event set libass holds, mirroring Aegisub's single-frame state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +124,16 @@ pub struct Editor {
     /// A style change rewrote cue text; reload the cue editor on the next render.
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
+    /// The active visual typesetting tool.
+    pub(in crate::editor) visual_tool: visual_tool::VisualTool,
+    /// Pointer position over the video, in video-local display pixels.
+    pub(in crate::editor) visual_hover: Option<visual_tool::Point>,
+    /// Shift was held on the last pointer event, for the mirrored readout.
+    pub(in crate::editor) visual_shift: bool,
+    /// The handle a drag is currently moving.
+    pub(in crate::editor) visual_drag: Option<visual_tool::DragState>,
+    /// Where the video sits in window coordinates, recorded by its overlay.
+    pub(super) visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
     play_ticker_gen: u64,
     /// End of the line "play current line" is playing, in milliseconds. The UI
     /// ticker pauses once the clock passes it; any manual transport clears it.
@@ -236,6 +249,11 @@ impl Editor {
             cue_color_popup: None,
             cue_editor_stale: false,
             video_display_size: None,
+            visual_tool: visual_tool::VisualTool::default(),
+            visual_hover: None,
+            visual_shift: false,
+            visual_drag: None,
+            visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
             play_until_ms: None,
             play_line_armed: false,
@@ -289,6 +307,8 @@ impl Editor {
                 trace!("open video: {}", path.display());
                 self.video_path = Some(path.clone());
                 self.video_display_size = None;
+                self.visual_hover = None;
+                self.visual_drag = None;
                 self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
                 self.ass_script = Arc::new(String::new());
@@ -358,6 +378,7 @@ impl Editor {
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                self.visual_drag = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);
@@ -491,8 +512,8 @@ impl Editor {
                 }
                 cue.text = rename_style_in_text(&cue.text, &old, &new);
                 cue.translation = rename_style_in_text(&cue.translation, &old, &new);
+                cue.prefix = rename_style_in_text(&cue.prefix, &old, &new);
                 if let Some(meta) = &mut cue.ass {
-                    meta.prefix = rename_style_in_text(&meta.prefix, &old, &new);
                     meta.body = rename_style_in_text(&meta.body, &old, &new);
                 }
             }
@@ -761,7 +782,7 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(video_pane::video_row(&layout, self.player.as_ref()))
+                            .child(self.video_row(&layout, cx))
                             .child(video_pane::bar_spacer(layout.pin_bar))
                             .child(controls),
                     )

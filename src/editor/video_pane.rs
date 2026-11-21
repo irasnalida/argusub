@@ -1,17 +1,33 @@
-//! The video pane: the fixed display size, the clipping row it lives in, and
-//! the layout numbers that keep the transport bar visible.
+//! The video pane: the fixed display size, the clipping row it lives in, the
+//! layout numbers that keep the transport bar visible, and the visual
+//! typesetting tools layered over the video.
 
-use gpui_kit::{Div, Pixels, Size, div, prelude::*, px, rgb};
-use gpui_video::VideoSurface;
+use gpui_kit::{
+    Bounds, CursorStyle, DispatchPhase, Div, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Rgba, Size, Window, canvas, deferred,
+    div, fill, prelude::*, px, rgb, rgba,
+};
 
-use crate::theme::*;
+use crate::{
+    subtitles::{Cue, active_cue},
+    theme::*,
+    trace::trace,
+};
 
-use super::panels;
+use super::{
+    Editor,
+    visual_tool::{self, DragState, FeatureKind, LineGeometry, VisualLine, VisualTool},
+};
 
 /// Aegisub's default video zoom (100%).
 const DEFAULT_VIDEO_ZOOM: f32 = 1.0;
 /// Aegisub's minimum video zoom (12.5%).
 const MIN_VIDEO_ZOOM: f32 = 0.125;
+
+/// Aegisub's default `Colour/Visual Tools/*` colours.
+const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
+
+const TOOL_BUTTON: f32 = 24.;
 
 /// Display size matching Aegisub's docked video canvas: the source resolution
 /// at the default zoom, lowered once when the video is large relative to the
@@ -95,48 +111,6 @@ fn available(view: Size<Pixels>) -> (f32, f32) {
     (avail_w, avail_h)
 }
 
-/// The left toolbar and the video itself. When the controls have to be pinned
-/// the row leaves the flex flow, so the pane clips it instead of pushing the
-/// controls off the bottom.
-pub(super) fn video_row(layout: &VideoPaneLayout, player: Option<&VideoSurface>) -> Div {
-    let mut video_box = div()
-        .relative()
-        .w(px(layout.video.0))
-        .h(px(layout.video.1))
-        .flex_none()
-        .overflow_hidden()
-        .bg(rgb(0x000000));
-    if let Some(surface) = player {
-        video_box = video_box.child(gpui_video::video(surface));
-    } else {
-        video_box = video_box.child(
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(rgb(TEXT_DIM))
-                .child("Open a video with Ctrl+O"),
-        );
-    }
-
-    let mut row = div()
-        .w_full()
-        .h(px(layout.video.1))
-        .flex_none()
-        .flex()
-        .overflow_hidden()
-        .child(panels::placeholder_toolbar_vertical(
-            "left-toolbar",
-            &[24., 24., 24., 24., 24., 24., 24., 24.],
-        ))
-        .child(video_box);
-    if layout.pin_bar {
-        row = row.absolute().top_0().left_0();
-    }
-    row
-}
-
 /// Fills the space under the video when the controls are pinned, so they stay
 /// at the bottom of the pane.
 pub(super) fn bar_spacer(pin_bar: bool) -> Div {
@@ -144,6 +118,890 @@ pub(super) fn bar_spacer(pin_bar: bool) -> Div {
         div().flex_1().min_h(px(0.))
     } else {
         div().flex_none().h(px(0.))
+    }
+}
+
+impl Editor {
+    /// The tool strip and the video itself. When the controls have to be
+    /// pinned the row leaves the flex flow, so the pane clips it instead of
+    /// pushing the controls off the bottom.
+    pub(super) fn video_row(&mut self, layout: &VideoPaneLayout, cx: &mut Context<Self>) -> Div {
+        let player = self.player.clone();
+        let mut video_box = div()
+            .relative()
+            .w(px(layout.video.0))
+            .h(px(layout.video.1))
+            .flex_none()
+            .overflow_hidden()
+            .bg(rgb(0x000000));
+        if let Some(surface) = &player {
+            video_box = video_box
+                .child(gpui_video::video(surface))
+                .child(deferred(self.visual_overlay(layout.video, cx)).priority(1));
+        } else {
+            video_box = video_box.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(TEXT_DIM))
+                    .child("Open a video with Ctrl+O"),
+            );
+        }
+
+        let mut row = div()
+            .w_full()
+            .h(px(layout.video.1))
+            .flex_none()
+            .flex()
+            .overflow_hidden()
+            .child(self.video_toolbar(cx))
+            .child(video_box);
+        if layout.pin_bar {
+            row = row.absolute().top_0().left_0();
+        }
+        row
+    }
+
+    /// The left strip of visual typesetting tools: Standard and Drag are
+    /// implemented; the remaining slots stand in for Aegisub's other tools.
+    fn video_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tools = [VisualTool::Cross, VisualTool::Drag];
+        let enabled = self.player.is_some();
+        let mut strip = div()
+            .w(px(TOOLBAR_W))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .py_2()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(div().h(px(6.)));
+
+        for tool in tools {
+            let active = self.visual_tool == tool;
+            strip = strip.child(
+                div()
+                    .id(("visual-tool", tool as usize))
+                    .size(px(TOOL_BUTTON))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(if active { ACCENT } else { BORDER }))
+                    .bg(rgb(if active { 0x1e3a5f } else { PANEL_HI }))
+                    .when(enabled, |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.border_color(rgb(ACCENT)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.select_visual_tool(tool, cx)
+                                }),
+                            )
+                    })
+                    .when(!enabled, |this| this.opacity(0.35))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                paint_tool_icon(
+                                    tool,
+                                    bounds,
+                                    window,
+                                    rgb(if active { TEXT } else { TEXT_DIM }),
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+            );
+        }
+
+        // Aegisub's remaining tools are not ported yet.
+        for _ in 0..6 {
+            strip = strip.child(
+                div()
+                    .w(px(TOOL_BUTTON))
+                    .h(px(TOOL_BUTTON))
+                    .flex_none()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(PANEL_HI))
+                    .opacity(0.35),
+            );
+        }
+        strip
+    }
+
+    pub(super) fn select_visual_tool(&mut self, tool: VisualTool, cx: &mut Context<Self>) {
+        if self.visual_tool == tool {
+            return;
+        }
+        self.visual_tool = tool;
+        self.visual_drag = None;
+        self.visual_hover = None;
+        trace!("visual tool: {}", tool.label());
+        cx.notify();
+    }
+
+    /// The visible lines' handles, in video-local display pixels.
+    fn visual_lines(&self, display: (f32, f32)) -> Vec<VisualLine> {
+        let Some(script) = &self.ass_builder else {
+            return Vec::new();
+        };
+        let styles = script.styles();
+        let play_res = script.play_res();
+        let now = self.current_ms();
+        self.cues
+            .iter()
+            .filter(|cue| is_displayed(cue, now))
+            .map(|cue| {
+                let geometry = LineGeometry::read(cue, script, &styles);
+                VisualLine {
+                    cue_id: cue.id,
+                    start: visual_tool::to_display(geometry.start, play_res, display),
+                    end: geometry
+                        .end
+                        .map(|point| visual_tool::to_display(point, play_res, display)),
+                    origin: geometry
+                        .origin
+                        .map(|point| visual_tool::to_display(point, play_res, display)),
+                }
+            })
+            .collect()
+    }
+
+    /// The crosshair/readout and drag handles drawn above the native video
+    /// surface. It is wrapped in a deferred element by `video_row`.
+    fn visual_overlay(&mut self, display: (f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
+        let tool = self.visual_tool;
+        let hover = self.visual_hover.filter(|point| {
+            point.x >= 0.0 && point.y >= 0.0 && point.x <= display.0 && point.y <= display.1
+        });
+        let shift = self.visual_shift;
+        let play_res = self
+            .ass_builder
+            .as_ref()
+            .map(|script| script.play_res())
+            .or_else(|| {
+                self.player
+                    .as_ref()
+                    .map(|player| player.video_size())
+                    .filter(|size| size.0 > 0 && size.1 > 0)
+            })
+            .unwrap_or((display.0.max(1.0) as u32, display.1.max(1.0) as u32));
+        let precise = display.0 > play_res.0 as f32;
+        let lines = self.visual_lines(display);
+        let active = hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer));
+
+        let readout = hover.map(|pointer| {
+            let shown = if shift {
+                visual_tool::Point::new(display.0 - pointer.x, display.1 - pointer.y)
+            } else {
+                pointer
+            };
+            let script_point = visual_tool::to_script(shown, play_res, display);
+            let text = visual_tool::format_readout(script_point, precise);
+            let width = text.chars().count() as f32 * 7.0 + 8.0;
+            let x = if pointer.x > display.0 / 2.0 {
+                pointer.x - width - 4.0
+            } else {
+                pointer.x + 4.0
+            }
+            .max(0.0);
+            let y = if pointer.y < display.1 / 2.0 {
+                pointer.y + 3.0
+            } else {
+                pointer.y - 21.0
+            }
+            .max(0.0);
+            (text, x, y)
+        });
+
+        let bounds_ref = self.visual_bounds.clone();
+        let canvas_bounds = bounds_ref.clone();
+        let weak = cx.weak_entity();
+        let paint_lines = lines.clone();
+        let drag_active = self.visual_drag.is_some();
+        let cursor = if tool == VisualTool::Cross {
+            CursorStyle::Crosshair
+        } else {
+            CursorStyle::Arrow
+        };
+
+        let mut overlay = div()
+            .id("video-visual-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .cursor(cursor)
+            .on_mouse_move(
+                cx.listener(|this, event: &MouseMoveEvent, _, cx| this.on_visual_move(event, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_visual_down(event, window, cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.on_visual_up(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.on_visual_up(cx)),
+            )
+            .on_mouse_exit(cx.listener(|this, _, _, cx| this.on_visual_exit(cx)))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *canvas_bounds.lock() = bounds;
+                    },
+                    move |bounds, _, window, _| {
+                        paint_visual(bounds, tool, &paint_lines, hover, active, window);
+                        if drag_active {
+                            register_drag_listeners(window, &weak, bounds);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+
+        if let Some((text, x, y)) = readout {
+            overlay = overlay.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .px(px(3.))
+                    .py(px(1.))
+                    .rounded_sm()
+                    .bg(rgba(0x000000b0))
+                    .font_family(TAG_FONT)
+                    .text_size(px(12.))
+                    .text_color(rgb(0xffffff))
+                    .whitespace_nowrap()
+                    .child(text),
+            );
+        }
+        overlay
+    }
+
+    /// Converts a window position to video-local display pixels.
+    fn visual_local(&self, position: Point<Pixels>) -> Option<visual_tool::Point> {
+        let bounds = *self.visual_bounds.lock();
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            return None;
+        }
+        Some(visual_tool::Point::new(
+            f32::from(position.x - bounds.origin.x),
+            f32::from(position.y - bounds.origin.y),
+        ))
+    }
+
+    fn on_visual_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(local) = self.visual_local(event.position) else {
+            return;
+        };
+        self.visual_shift = event.modifiers.shift;
+        let changed = self.visual_hover != Some(local);
+        self.visual_hover = Some(local);
+        if self.visual_drag.is_some() {
+            self.update_visual_drag(local, event.modifiers, cx);
+        } else if changed {
+            cx.notify();
+        }
+    }
+
+    fn on_visual_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(local) = self.visual_local(event.position) else {
+            return;
+        };
+        self.visual_shift = event.modifiers.shift;
+        self.visual_hover = Some(local);
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+
+        if event.click_count >= 2 {
+            self.visual_double_click(local, display, cx);
+            return;
+        }
+        if self.visual_tool != VisualTool::Drag {
+            cx.notify();
+            return;
+        }
+
+        let lines = self.visual_lines(display);
+        let Some((cue_id, kind)) = visual_tool::hit_test(&lines, local) else {
+            cx.notify();
+            return;
+        };
+        if let Some(index) = self.cues.iter().position(|cue| cue.id == cue_id) {
+            self.select_row(index, event.modifiers, window, cx);
+        }
+
+        let Some(script) = self.ass_builder.as_ref() else {
+            return;
+        };
+        let styles = script.styles();
+        let Some(cue) = self.cues.iter().find(|cue| cue.id == cue_id) else {
+            return;
+        };
+        let line = LineGeometry::read(cue, script, &styles);
+        let start_position = match kind {
+            FeatureKind::Start => line.start,
+            FeatureKind::End => line.end.unwrap_or(line.start),
+            FeatureKind::Origin => line.origin.unwrap_or(line.start),
+        };
+        self.visual_drag = Some(DragState {
+            cue_id,
+            kind,
+            pointer_start: local,
+            line,
+            start_position,
+            moved: false,
+        });
+        trace!(
+            "visual tool: dragging {:?} of cue {}",
+            kind,
+            self.cues
+                .iter()
+                .position(|cue| cue.id == cue_id)
+                .map_or(0, |index| index + 1)
+        );
+        cx.notify();
+    }
+
+    fn on_visual_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.visual_drag.take() {
+            trace!("visual tool: drag ended (moved: {})", drag.moved);
+            cx.notify();
+        }
+    }
+
+    fn on_visual_exit(&mut self, cx: &mut Context<Self>) {
+        if self.visual_drag.is_none() && self.visual_hover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Applies the drag from a pointer position, in video-local display pixels.
+    fn update_visual_drag(
+        &mut self,
+        pointer: visual_tool::Point,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.visual_drag else {
+            return;
+        };
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let Some(script) = self.ass_builder.as_ref() else {
+            return;
+        };
+        let play_res = script.play_res();
+        let mut delta = visual_tool::Point::new(
+            pointer.x - drag.pointer_start.x,
+            pointer.y - drag.pointer_start.y,
+        );
+        delta = visual_tool::to_script(delta, play_res, display);
+        if modifiers.shift {
+            // Aegisub's shift-drag locks to the dominant axis.
+            delta = if delta.x.abs() < delta.y.abs() {
+                visual_tool::Point::new(0.0, delta.y)
+            } else {
+                visual_tool::Point::new(delta.x, 0.0)
+            };
+        }
+        let position = drag.start_position.offset(delta);
+        let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == drag.cue_id) else {
+            return;
+        };
+        visual_tool::set_feature_position(cue, drag.kind, drag.line, position, true);
+        drag.moved = true;
+        self.visual_drag = Some(drag);
+        self.refresh_ass_after_edit();
+        cx.notify();
+    }
+
+    /// Aegisub's standard-mode double click: shift every selected line by the
+    /// vector from the active line's anchor to the clicked point.
+    fn visual_double_click(
+        &mut self,
+        pointer: visual_tool::Point,
+        display: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(script) = self.ass_builder.as_ref() else {
+            return;
+        };
+        let styles = script.styles();
+        let play_res = script.play_res();
+        let Some(active) = self.visual_active_cue() else {
+            return;
+        };
+        let active_id = active.id;
+        let anchor = LineGeometry::read(active, script, &styles).start;
+        let click = visual_tool::to_script(pointer, play_res, display);
+        let delta = visual_tool::Point::new(click.x - anchor.x, click.y - anchor.y);
+        let precise = display.0 > play_res.0 as f32;
+        let ids = if self.selected_ids.is_empty() {
+            [active_id].into_iter().collect()
+        } else {
+            self.selected_ids.clone()
+        };
+
+        let mut changed = false;
+        for cue in &mut self.cues {
+            if ids.contains(&cue.id) {
+                visual_tool::shift_line(cue, script, &styles, delta, precise);
+                changed = true;
+            }
+        }
+        if changed {
+            trace!(
+                "visual tool: positioned {} cue(s) by ({:.1}, {:.1})",
+                ids.len(),
+                delta.x,
+                delta.y
+            );
+            self.refresh_ass_after_edit();
+            cx.notify();
+        }
+    }
+
+    /// The line visual tools act on: the selected anchor while it is on screen,
+    /// else the line under the playhead.
+    fn visual_active_cue(&self) -> Option<&Cue> {
+        let now = self.current_ms();
+        self.anchor_cue()
+            .filter(|cue| is_displayed(cue, now))
+            .or_else(|| active_cue(&self.cues, now).and_then(|index| self.cues.get(index)))
+    }
+}
+
+/// A line is visible while the playhead is anywhere inside it, end inclusive
+/// like Aegisub's frame-based `IsDisplayed`.
+fn is_displayed(cue: &Cue, now: u64) -> bool {
+    cue.start_ms <= now && now <= cue.end_ms
+}
+
+/// Continues a drag when the pointer leaves the video box by listening on the
+/// window itself; both listeners are cleared by the next frame.
+fn register_drag_listeners(
+    window: &mut Window,
+    weak: &gpui_kit::WeakEntity<Editor>,
+    bounds: Bounds<Pixels>,
+) {
+    let weak_move = weak.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Capture {
+            return;
+        }
+        let local = visual_tool::Point::new(
+            f32::from(event.position.x - bounds.origin.x),
+            f32::from(event.position.y - bounds.origin.y),
+        );
+        let _ = weak_move.update(cx, |editor, cx| {
+            editor.visual_hover = Some(local);
+            editor.visual_shift = event.modifiers.shift;
+            editor.update_visual_drag(local, event.modifiers, cx);
+        });
+        let _ = window;
+    });
+
+    let weak_up = weak.clone();
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+            return;
+        }
+        let _ = weak_up.update(cx, |editor, cx| editor.on_visual_up(cx));
+    });
+}
+
+/// Paints the crosshair or the drag handles over the video.
+fn paint_visual(
+    bounds: Bounds<Pixels>,
+    tool: VisualTool,
+    lines: &[VisualLine],
+    hover: Option<visual_tool::Point>,
+    active: Option<(u64, FeatureKind)>,
+    window: &mut Window,
+) {
+    match tool {
+        VisualTool::Cross => {
+            let Some(pointer) = hover else {
+                return;
+            };
+            let x = bounds.origin.x + px(pointer.x);
+            let y = bounds.origin.y + px(pointer.y);
+            window.paint_quad(fill(
+                Bounds {
+                    origin: Point {
+                        x: bounds.origin.x,
+                        y,
+                    },
+                    size: Size {
+                        width: bounds.size.width,
+                        height: px(1.),
+                    },
+                },
+                rgba(0xffffffb0),
+            ));
+            window.paint_quad(fill(
+                Bounds {
+                    origin: Point {
+                        x,
+                        y: bounds.origin.y,
+                    },
+                    size: Size {
+                        width: px(1.),
+                        height: bounds.size.height,
+                    },
+                },
+                rgba(0xffffffb0),
+            ));
+        }
+        VisualTool::Drag => {
+            for line in lines {
+                if let Some(end) = line.end {
+                    paint_move_connector(bounds, line.start, end, window);
+                }
+                if let Some(origin) = line.origin {
+                    paint_origin_connector(bounds, line.start, origin, window);
+                }
+            }
+            for line in lines {
+                for (kind, position) in line.features() {
+                    let is_active = active == Some((line.cue_id, kind));
+                    paint_feature(bounds, position, kind, is_active, window);
+                }
+            }
+        }
+    }
+}
+
+fn window_point(bounds: Bounds<Pixels>, point: visual_tool::Point) -> Point<Pixels> {
+    Point {
+        x: bounds.origin.x + px(point.x),
+        y: bounds.origin.y + px(point.y),
+    }
+}
+
+/// The dashed line and arrow between a `\move` line's two anchors.
+fn paint_move_connector(
+    bounds: Bounds<Pixels>,
+    start: visual_tool::Point,
+    end: visual_tool::Point,
+    window: &mut Window,
+) {
+    let (dx, dy) = (end.x - start.x, end.y - start.y);
+    let length = (dx * dx + dy * dy).sqrt();
+    let arrow = 10.0;
+    if length < 20.0 + arrow {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let line_start = visual_tool::Point::new(start.x + ux * 10.0, start.y + uy * 10.0);
+    let line_end =
+        visual_tool::Point::new(end.x - ux * (10.0 + arrow), end.y - uy * (10.0 + arrow));
+
+    let mut path = PathBuilder::stroke(px(1.5));
+    path.move_to(window_point(bounds, line_start));
+    path.line_to(window_point(bounds, line_end));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgba(0xbb0000cc));
+    }
+
+    let tip = visual_tool::Point::new(end.x - ux * 10.0, end.y - uy * 10.0);
+    let base = visual_tool::Point::new(end.x - ux * (10.0 + arrow), end.y - uy * (10.0 + arrow));
+    let normal = visual_tool::Point::new(-uy * 4.0, ux * 4.0);
+    let mut head = PathBuilder::fill();
+    head.move_to(window_point(bounds, tip));
+    head.line_to(window_point(
+        bounds,
+        visual_tool::Point::new(base.x + normal.x, base.y + normal.y),
+    ));
+    head.line_to(window_point(
+        bounds,
+        visual_tool::Point::new(base.x - normal.x, base.y - normal.y),
+    ));
+    head.close();
+    if let Ok(path) = head.build() {
+        window.paint_path(path, rgba(0xbb0000cc));
+    }
+}
+
+/// The dashed line from a line's anchor to its `\org`.
+fn paint_origin_connector(
+    bounds: Bounds<Pixels>,
+    start: visual_tool::Point,
+    origin: visual_tool::Point,
+    window: &mut Window,
+) {
+    let (dx, dy) = (origin.x - start.x, origin.y - start.y);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 20.0 {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let from = visual_tool::Point::new(start.x + ux * 10.0, start.y + uy * 10.0);
+    let to = visual_tool::Point::new(origin.x - ux * 10.0, origin.y - uy * 10.0);
+    let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+    path.move_to(window_point(bounds, from));
+    path.line_to(window_point(bounds, to));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgba(0xbb000080));
+    }
+}
+
+fn paint_feature(
+    bounds: Bounds<Pixels>,
+    position: visual_tool::Point,
+    kind: FeatureKind,
+    active: bool,
+    window: &mut Window,
+) {
+    let fill_color = if active {
+        rgba(0xfffdb980)
+    } else {
+        rgba(0xbb000080)
+    };
+    let stroke = rgb(VISUAL_LINE_SECONDARY);
+    let center = window_point(bounds, position);
+
+    match kind {
+        FeatureKind::Start => {
+            let top_left = Point {
+                x: center.x - px(6.),
+                y: center.y - px(6.),
+            };
+            window.paint_quad(fill(
+                Bounds {
+                    origin: top_left,
+                    size: Size {
+                        width: px(12.),
+                        height: px(12.),
+                    },
+                },
+                fill_color,
+            ));
+            let mut outline = PathBuilder::stroke(px(1.2));
+            outline.move_to(top_left);
+            outline.line_to(Point {
+                x: top_left.x + px(12.),
+                y: top_left.y,
+            });
+            outline.line_to(Point {
+                x: top_left.x + px(12.),
+                y: top_left.y + px(12.),
+            });
+            outline.line_to(Point {
+                x: top_left.x,
+                y: top_left.y + px(12.),
+            });
+            outline.close();
+            if let Ok(path) = outline.build() {
+                window.paint_path(path, stroke);
+            }
+            paint_cross(bounds, position, 12.0, stroke, window);
+        }
+        FeatureKind::End => {
+            let mut circle = PathBuilder::fill();
+            circle.move_to(Point {
+                x: center.x - px(6.),
+                y: center.y,
+            });
+            circle.arc_to(
+                Point {
+                    x: px(6.),
+                    y: px(6.),
+                },
+                px(0.),
+                false,
+                true,
+                Point {
+                    x: center.x + px(6.),
+                    y: center.y,
+                },
+            );
+            circle.arc_to(
+                Point {
+                    x: px(6.),
+                    y: px(6.),
+                },
+                px(0.),
+                false,
+                true,
+                Point {
+                    x: center.x - px(6.),
+                    y: center.y,
+                },
+            );
+            circle.close();
+            if let Ok(path) = circle.build() {
+                window.paint_path(path, fill_color);
+            }
+            let mut outline = PathBuilder::stroke(px(1.2));
+            outline.move_to(Point {
+                x: center.x - px(6.),
+                y: center.y,
+            });
+            outline.arc_to(
+                Point {
+                    x: px(6.),
+                    y: px(6.),
+                },
+                px(0.),
+                false,
+                true,
+                Point {
+                    x: center.x + px(6.),
+                    y: center.y,
+                },
+            );
+            outline.arc_to(
+                Point {
+                    x: px(6.),
+                    y: px(6.),
+                },
+                px(0.),
+                false,
+                true,
+                Point {
+                    x: center.x - px(6.),
+                    y: center.y,
+                },
+            );
+            outline.close();
+            if let Ok(path) = outline.build() {
+                window.paint_path(path, stroke);
+            }
+            paint_cross(bounds, position, 12.0, stroke, window);
+        }
+        FeatureKind::Origin => {
+            let point = |x: f32, y: f32| Point {
+                x: center.x + px(x),
+                y: center.y + px(y),
+            };
+            let mut triangle = PathBuilder::fill();
+            triangle.move_to(point(-9., -6.));
+            triangle.line_to(point(9., -6.));
+            triangle.line_to(point(0., 10.));
+            triangle.close();
+            if let Ok(path) = triangle.build() {
+                window.paint_path(path, fill_color);
+            }
+            let mut lines = PathBuilder::stroke(px(1.4));
+            lines.move_to(center);
+            lines.line_to(point(0., -16.));
+            lines.move_to(center);
+            lines.line_to(point(-14., 8.));
+            lines.move_to(center);
+            lines.line_to(point(14., 8.));
+            if let Ok(path) = lines.build() {
+                window.paint_path(path, stroke);
+            }
+        }
+    }
+}
+
+/// The short crosshair arms that extend past a square/circle handle.
+fn paint_cross(
+    bounds: Bounds<Pixels>,
+    position: visual_tool::Point,
+    radius: f32,
+    color: Rgba,
+    window: &mut Window,
+) {
+    let center = window_point(bounds, position);
+    let mut path = PathBuilder::stroke(px(1.2));
+    path.move_to(Point {
+        x: center.x - px(radius),
+        y: center.y,
+    });
+    path.line_to(Point {
+        x: center.x + px(radius),
+        y: center.y,
+    });
+    path.move_to(Point {
+        x: center.x,
+        y: center.y - px(radius),
+    });
+    path.line_to(Point {
+        x: center.x,
+        y: center.y + px(radius),
+    });
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Aegisub's tool icons, drawn with the app's own geometry (there is no icon
+/// set).
+fn paint_tool_icon(tool: VisualTool, bounds: Bounds<Pixels>, window: &mut Window, color: Rgba) {
+    let x = f32::from(bounds.origin.x);
+    let y = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let cx = x + w / 2.0;
+    let cy = y + h / 2.0;
+    let point = |x: f32, y: f32| Point { x: px(x), y: px(y) };
+
+    let mut path = PathBuilder::stroke(px(1.3));
+    match tool {
+        VisualTool::Cross => {
+            // A coordinate crosshair with ruler ticks.
+            path.move_to(point(cx - 8.0, cy));
+            path.line_to(point(cx + 8.0, cy));
+            path.move_to(point(cx, cy - 8.0));
+            path.line_to(point(cx, cy + 8.0));
+            for tick in [-4.0_f32, 0.0, 4.0] {
+                path.move_to(point(cx + tick, cy - 8.0));
+                path.line_to(point(cx + tick, cy - 6.0));
+                path.move_to(point(cx - 8.0, cy + tick));
+                path.line_to(point(cx - 6.0, cy + tick));
+            }
+        }
+        VisualTool::Drag => {
+            // Four-way move arrows.
+            path.move_to(point(cx - 8.0, cy));
+            path.line_to(point(cx + 8.0, cy));
+            path.move_to(point(cx, cy - 8.0));
+            path.line_to(point(cx, cy + 8.0));
+            for (dx, dy) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let (nx, ny) = (-dy, dx);
+                path.move_to(point(cx + dx * 8.0, cy + dy * 8.0));
+                path.line_to(point(cx + dx * 4.0 + nx * 3.0, cy + dy * 4.0 + ny * 3.0));
+                path.move_to(point(cx + dx * 8.0, cy + dy * 8.0));
+                path.line_to(point(cx + dx * 4.0 - nx * 3.0, cy + dy * 4.0 - ny * 3.0));
+            }
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -193,5 +1051,23 @@ mod tests {
         // 820 - (32 + 30 + 25) - 410 - (10 + 32) = 281
         assert_eq!(layout.table_h, 281.);
         assert!(!layout.pin_bar);
+    }
+
+    #[test]
+    fn display_relative_lines_are_visible_through_their_end() {
+        let cue = Cue {
+            id: 1,
+            start_ms: 1_000,
+            end_ms: 2_000,
+            text: String::new(),
+            translation: String::new(),
+            style: String::new(),
+            prefix: String::new(),
+            ass: None,
+        };
+        assert!(!is_displayed(&cue, 999));
+        assert!(is_displayed(&cue, 1_000));
+        assert!(is_displayed(&cue, 2_000));
+        assert!(!is_displayed(&cue, 2_001));
     }
 }
