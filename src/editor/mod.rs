@@ -15,7 +15,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
@@ -65,6 +65,30 @@ enum AssLoadState {
     VisibleAt(u64),
     /// Every event is loaded.
     Full,
+}
+
+/// The decoder state that decides whether the editor needs to redraw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlaybackSnapshot {
+    frame: usize,
+    position_us: i64,
+    paused: bool,
+    ended: bool,
+    video_size: (u32, u32),
+    scaled_size: (u32, u32),
+}
+
+impl PlaybackSnapshot {
+    fn of(player: &VideoSurface) -> Self {
+        Self {
+            frame: player.current_frame(),
+            position_us: player.position_us(),
+            paused: player.paused(),
+            ended: player.ended(),
+            video_size: player.video_size(),
+            scaled_size: player.scaled_size(),
+        }
+    }
 }
 
 pub struct Editor {
@@ -275,6 +299,7 @@ impl Editor {
                 self.video_display_size = None;
                 self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
+                self.ass = None;
                 self.ass_script = Arc::new(String::new());
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
                 self.ass_generated = false;
@@ -343,6 +368,8 @@ impl Editor {
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                // A new file may embed different fonts: start the renderer fresh.
+                self.ass = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);
@@ -595,20 +622,43 @@ impl Editor {
             return;
         }
 
-        if self.ass.is_none() || self.ass_script_applied != self.ass_script_gen {
-            trace!(
-                "overlay: reloading renderer ({} bytes)",
-                self.ass_script.len()
-            );
-            let loaded = AssRenderer::new().and_then(|mut renderer| {
-                renderer.load(&self.ass_script)?;
-                Ok(renderer)
-            });
+        // The renderer is kept for the whole file: recreating it re-runs
+        // `ass_set_fonts`, whose font enumeration costs far more than parsing
+        // one visible-only script. It is dropped when a new file opens.
+        if self.ass_script_applied != self.ass_script_gen {
+            let started = Instant::now();
+            let creating = self.ass.is_none();
+            if creating {
+                match AssRenderer::new() {
+                    Ok(renderer) => self.ass = Some(renderer),
+                    Err(error) => {
+                        trace!("overlay: render error: {error:#}");
+                        self.status = format!("Subtitle render error: {error:#}").into();
+                        self.ass_script_applied = self.ass_script_gen;
+                        self.clear_overlay(window);
+                        return;
+                    }
+                }
+            }
+            let created = started.elapsed();
+
+            let load_started = Instant::now();
+            let loaded = self
+                .ass
+                .as_mut()
+                .map(|renderer| renderer.load(&self.ass_script))
+                .unwrap_or(Ok(()));
             match loaded {
-                Ok(renderer) => self.ass = Some(renderer),
+                Ok(()) => trace!(
+                    "overlay: {} libass renderer (create {created:?}, load {:?}, {} bytes)",
+                    if creating { "created" } else { "reloaded" },
+                    load_started.elapsed(),
+                    self.ass_script.len()
+                ),
                 Err(error) => {
+                    // Keep the last good track and wait for the next script
+                    // change instead of retrying the same broken script.
                     trace!("overlay: render error: {error:#}");
-                    self.ass = None;
                     self.status = format!("Subtitle render error: {error:#}").into();
                 }
             }
@@ -679,15 +729,22 @@ impl Editor {
         }
     }
 
-    /// Re-renders a few times a second while a video is loaded, because the
-    /// decoding session updates its state without notifying GPUI.
+    /// Watches the decoder thread, which updates its state without notifying
+    /// GPUI, and redraws once per presented frame.
+    ///
+    /// Polling faster than the old fixed 33 ms keeps the libass overlay within a
+    /// few milliseconds of the video instead of letting a line change wait for
+    /// the next tick, and the redraw only happens when the presented frame or
+    /// playback state actually changed.
     fn start_ui_ticker(&mut self, cx: &mut Context<Self>) {
         self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
         let generation = self.play_ticker_gen;
         cx.spawn(async move |this, cx| {
+            // Presented frame and playback state of the last redraw.
+            let mut last: Option<PlaybackSnapshot> = None;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(4))
                     .await;
                 let keep_going = this.update(cx, |this, cx| {
                     if this.play_ticker_gen != generation {
@@ -712,7 +769,14 @@ impl Editor {
                             this.play_line_armed = false;
                         }
                     }
-                    if this.player.is_some() {
+
+                    let Some(player) = &this.player else {
+                        last = None;
+                        return true;
+                    };
+                    let snapshot = PlaybackSnapshot::of(player);
+                    if last != Some(snapshot) {
+                        last = Some(snapshot);
                         cx.notify();
                     }
                     true

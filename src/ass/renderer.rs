@@ -293,6 +293,28 @@ mod tests {
     }
 
     #[test]
+    fn reloads_scripts_in_one_renderer() {
+        let srt = "1\n00:00:00,000 --> 00:00:02,000\nfirst\n";
+        let first =
+            AssScript::default_for(640, 360).render(&crate::subtitles::parse_srt(srt), false);
+        let srt = "1\n00:00:00,000 --> 00:00:02,000\nsecond\n";
+        let second =
+            AssScript::default_for(640, 360).render(&crate::subtitles::parse_srt(srt), false);
+
+        let mut renderer = AssRenderer::new().unwrap();
+        renderer.load(&first).unwrap();
+        renderer.set_size((640, 360), (640, 360));
+        assert!(matches!(renderer.render(1_000), Rendered::Bitmap(_)));
+
+        // The same renderer accepts a replacement script; the previous track is
+        // only released after this render.
+        renderer.load(&second).unwrap();
+        renderer.set_size((640, 360), (640, 360));
+        assert!(matches!(renderer.render(1_000), Rendered::Bitmap(_)));
+        assert!(matches!(renderer.render(5_000), Rendered::Blank));
+    }
+
+    #[test]
     fn converts_premultiplied_bgra_to_straight_alpha() {
         let mut pixels = [32, 64, 128, 128, 32, 64, 128, 255, 32, 64, 128, 0];
         unpremultiply_bgra(&mut pixels);
