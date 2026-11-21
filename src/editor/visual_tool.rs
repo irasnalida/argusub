@@ -26,6 +26,10 @@ pub(super) enum VisualTool {
     RotateZ,
     /// Rotate around the X and Y axes (Aegisub's "Rotate XY").
     RotateXY,
+    /// Scale on the X and Y axes (Aegisub's "Scale").
+    Scale,
+    /// Clip the line to a rectangle (Aegisub's "Clip").
+    Clip,
 }
 
 impl VisualTool {
@@ -35,6 +39,8 @@ impl VisualTool {
             Self::Drag => "Drag",
             Self::RotateZ => "Rotate Z",
             Self::RotateXY => "Rotate XY",
+            Self::Scale => "Scale",
+            Self::Clip => "Clip",
         }
     }
 
@@ -203,20 +209,243 @@ impl RotationGeometry {
     }
 }
 
-/// A rotation drag in progress. Rotation has no handles to grab besides the
-/// origin, so any press elsewhere starts a hold that follows the pointer.
+/// A pointer hold in progress: a rotate gesture or a scale gesture.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RotateHold {
-    pub tool: VisualTool,
-    /// The origin in video-local display pixels.
-    pub origin: Point,
-    /// Pointer position at the start of the hold, in display pixels.
-    pub start_pointer: Point,
-    /// Z rotation at the start of the hold, in degrees.
-    pub angle: f32,
-    /// X and Y rotation at the start of the hold, in degrees.
-    pub orig_x: f32,
-    pub orig_y: f32,
+pub(super) enum VisualHold {
+    /// Rotate around Z from a pointer angle.
+    RotateZ {
+        /// The origin in video-local display pixels.
+        origin: Point,
+        /// Pointer position at the start of the hold, in display pixels.
+        start_pointer: Point,
+        /// Z rotation at the start of the hold, in degrees.
+        start_angle: f32,
+    },
+    /// Rotate around X and Y from the pointer delta.
+    RotateXY {
+        /// Pointer position at the start of the hold, in display pixels.
+        start_pointer: Point,
+        /// X and Y rotation at the start of the hold, in degrees.
+        orig_x: f32,
+        orig_y: f32,
+    },
+    /// Scale X and Y from the pointer delta.
+    Scale {
+        /// Pointer position at the start of the hold, in display pixels.
+        start_pointer: Point,
+        /// X and Y scale at the start of the hold, in percent.
+        initial_scale: Point,
+    },
+}
+
+/// A rectangle in display or script coordinates. `min`/`max` are normalized.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Rect {
+    pub min: Point,
+    pub max: Point,
+}
+
+impl Rect {
+    pub(super) fn new(a: Point, b: Point) -> Self {
+        Self {
+            min: Point::new(a.x.min(b.x), a.y.min(b.y)),
+            max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+        }
+    }
+
+    pub(super) fn corners(self) -> [Point; 4] {
+        [
+            self.min,
+            Point::new(self.max.x, self.min.y),
+            Point::new(self.min.x, self.max.y),
+            self.max,
+        ]
+    }
+}
+
+/// A rectangular or new clip drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ClipDrag {
+    pub kind: ClipDragKind,
+    /// The rectangle shown and committed while the drag is in progress, in
+    /// video-local display pixels.
+    pub draft: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ClipDragKind {
+    /// Dragging from empty space creates a new rectangle.
+    New { start: Point },
+    /// Dragging one of the four corners keeps the opposite edges fixed.
+    Corner { corner: usize, start: Rect },
+}
+
+impl ClipDrag {
+    /// The draft rectangle for `pointer`, in display pixels.
+    pub(super) fn update(self, pointer: Point, display: (f32, f32)) -> Self {
+        let clamp =
+            |point: Point| Point::new(point.x.clamp(0.0, display.0), point.y.clamp(0.0, display.1));
+        let pointer = clamp(pointer);
+        let mut draft = match self.kind {
+            ClipDragKind::New { start } => Rect::new(start, pointer),
+            ClipDragKind::Corner { corner, start } => {
+                let (mut min, mut max) = (start.min, start.max);
+                match corner {
+                    0 => {
+                        min = pointer;
+                    }
+                    1 => {
+                        max.x = pointer.x;
+                        min.y = pointer.y;
+                    }
+                    2 => {
+                        min.x = pointer.x;
+                        max.y = pointer.y;
+                    }
+                    _ => {
+                        max = pointer;
+                    }
+                }
+                Rect::new(min, max)
+            }
+        };
+        draft.min = clamp(draft.min);
+        draft.max = clamp(draft.max);
+        Self { draft, ..self }
+    }
+}
+
+/// The active line's rectangular clip, in script coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LineClip {
+    pub rect: Rect,
+    pub inverse: bool,
+}
+
+impl LineClip {
+    pub(super) fn read(cue: &Cue, play_res: (u32, u32)) -> Self {
+        let text = override_text(cue);
+        let inverse = read_tag_value(&text, "iclip").is_some();
+        let args = read_tag_value(&text, "iclip").or_else(|| read_tag_value(&text, "clip"));
+        let fallback = Rect {
+            min: Point::default(),
+            max: Point::new(
+                play_res.0.saturating_sub(1) as f32,
+                play_res.1.saturating_sub(1) as f32,
+            ),
+        };
+        let rect = args
+            .and_then(parse_rect)
+            .map(|(a, b)| Rect::new(a, b))
+            .unwrap_or(fallback);
+        Self { rect, inverse }
+    }
+}
+
+fn parse_rect(value: &str) -> Option<(Point, Point)> {
+    let values: Vec<f32> = value
+        .split(',')
+        .map(|part| part.trim().parse::<f32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if values.len() < 4 {
+        return None;
+    }
+    Some((
+        Point::new(values[0], values[1]),
+        Point::new(values[2], values[3]),
+    ))
+}
+
+/// Whether this line already uses an inverse clip.
+pub(super) fn has_iclip(cue: &Cue) -> bool {
+    cue.prefix.contains("\\iclip") || cue.source_text().contains("\\iclip")
+}
+
+/// Writes a rectangular clip to `cue`, preserving its `\clip`/`\iclip` mode.
+pub(super) fn set_clip(cue: &mut Cue, rect: Rect) {
+    let tag = if has_iclip(cue) { "\\iclip" } else { "\\clip" };
+    set_override(
+        cue,
+        tag,
+        &format!(
+            "({},{})",
+            format_point(rect.min, true),
+            format_point(rect.max, true)
+        ),
+    );
+}
+
+/// Aegisub's scale hold math. `pointer` and `start` are display pixels.
+pub(super) fn scaled(
+    initial: Point,
+    start: Point,
+    pointer: Point,
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+) -> Point {
+    let mut delta = Point::new(pointer.x - start.x, -(pointer.y - start.y));
+    if shift {
+        delta = single_axis(delta);
+    }
+    if alt {
+        if delta.x.abs() > delta.y.abs() {
+            let ratio = if initial.x == 0.0 {
+                1.0
+            } else {
+                initial.y / initial.x
+            };
+            delta = Point::new(delta.x, delta.x * ratio);
+        } else {
+            let ratio = if initial.y == 0.0 {
+                1.0
+            } else {
+                initial.x / initial.y
+            };
+            delta = Point::new(delta.y * ratio, delta.y);
+        }
+    }
+    let mut scale = Point::new(
+        (delta.x * 1.25 + initial.x).max(0.0),
+        (delta.y * 1.25 + initial.y).max(0.0),
+    );
+    if ctrl {
+        scale = Point::new(
+            (scale.x / 25.0).round() * 25.0,
+            (scale.y / 25.0).round() * 25.0,
+        );
+    }
+    scale
+}
+
+fn single_axis(delta: Point) -> Point {
+    if delta.x.abs() < delta.y.abs() {
+        Point::new(0.0, delta.y)
+    } else {
+        Point::new(delta.x, 0.0)
+    }
+}
+
+/// Keeps the scale guide inside the video, as Aegisub's base point clamp does.
+pub(super) fn scale_guide_base(position: Point, display: (f32, f32)) -> Point {
+    const BASE_HALF: f32 = 80.0;
+    const GUIDE: f32 = 10.0;
+    let min = BASE_HALF + GUIDE;
+    let max_x = (display.0 - BASE_HALF - GUIDE * 3.0).max(min);
+    let max_y = (display.1 - BASE_HALF - GUIDE * 3.0).max(min);
+    Point::new(position.x.clamp(min, max_x), position.y.clamp(min, max_y))
+}
+
+/// A clip corner under the pointer, if any.
+pub(super) fn hit_clip_corner(pointer: Point, rect: Rect) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for (index, corner) in rect.corners().into_iter().enumerate() {
+        let distance = (corner.x - pointer.x).powi(2) + (corner.y - pointer.y).powi(2);
+        if distance <= 36.0 && best.is_none_or(|(best, _)| distance < best) {
+            best = Some((distance, index));
+        }
+    }
+    best.map(|(_, index)| index)
 }
 
 /// Aegisub's weak perspective projection for the visual tools.
@@ -597,6 +826,8 @@ pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
         "pos" => Some("move"),
         "move" => Some("pos"),
         "frz" => Some("fr"),
+        "clip" => Some("iclip"),
+        "iclip" => Some("clip"),
         _ => None,
     };
 
@@ -1054,5 +1285,155 @@ mod tests {
         cue.prefix = "{\\fr45\\i1}".to_string();
         set_override(&mut cue, "\\frz", "30");
         assert_eq!(cue.prefix, "{\\i1\\frz30}");
+    }
+
+    #[test]
+    fn scale_hold_follows_the_pointer() {
+        let initial = Point::new(100.0, 100.0);
+        let start = Point::new(10.0, 10.0);
+        let scale = scaled(initial, start, Point::new(18.0, 10.0), false, false, false);
+        assert_eq!(scale, Point::new(110.0, 100.0));
+
+        // Moving up grows Y, because Aegisub flips the pointer's Y delta.
+        let scale = scaled(initial, start, Point::new(10.0, 2.0), false, false, false);
+        assert_eq!(scale, Point::new(100.0, 110.0));
+
+        // Scale cannot go below zero.
+        let scale = scaled(
+            initial,
+            start,
+            Point::new(-1000.0, 1000.0),
+            false,
+            false,
+            false,
+        );
+        assert_eq!(scale, Point::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn scale_hold_shift_alt_and_ctrl() {
+        let initial = Point::new(100.0, 50.0);
+
+        // Shift keeps the dominant axis.
+        let scale = scaled(
+            initial,
+            Point::default(),
+            Point::new(20.0, 5.0),
+            true,
+            false,
+            false,
+        );
+        assert_eq!(scale, Point::new(125.0, 50.0));
+
+        // Alt keeps the initial X:Y ratio.
+        let scale = scaled(
+            initial,
+            Point::default(),
+            Point::new(20.0, 0.0),
+            false,
+            true,
+            false,
+        );
+        assert_eq!(scale, Point::new(125.0, 62.5));
+
+        // Ctrl rounds to 25% steps.
+        let scale = scaled(
+            Point::new(100.0, 100.0),
+            Point::default(),
+            Point::new(10.0, 0.0),
+            false,
+            false,
+            true,
+        );
+        assert_eq!(scale, Point::new(125.0, 100.0));
+    }
+
+    #[test]
+    fn scale_guide_stays_inside_small_videos() {
+        let display = (640.0, 360.0);
+        assert_eq!(
+            scale_guide_base(Point::new(5.0, 5.0), display),
+            Point::new(90.0, 90.0)
+        );
+        assert_eq!(
+            scale_guide_base(Point::new(900.0, 900.0), display),
+            Point::new(530.0, 250.0)
+        );
+    }
+
+    #[test]
+    fn reads_rectangular_clips() {
+        let cue_plain = cue("plain");
+        let clip = LineClip::read(&cue_plain, (640, 360));
+        assert_eq!(clip.rect.min, Point::default());
+        assert_eq!(clip.rect.max, Point::new(639.0, 359.0));
+        assert!(!clip.inverse);
+
+        let mut cue_clip = cue("plain");
+        cue_clip.prefix = "{\\clip(10,20,30,40)}".to_string();
+        let clip = LineClip::read(&cue_clip, (640, 360));
+        assert_eq!(clip.rect.min, Point::new(10.0, 20.0));
+        assert_eq!(clip.rect.max, Point::new(30.0, 40.0));
+        assert!(!clip.inverse);
+
+        let mut cue_iclip = cue("plain");
+        cue_iclip.prefix = "{\\iclip(10,20,30,40)}".to_string();
+        let clip = LineClip::read(&cue_iclip, (640, 360));
+        assert_eq!(clip.rect.min, Point::new(10.0, 20.0));
+        assert!(clip.inverse);
+    }
+
+    #[test]
+    fn set_clip_preserves_the_lines_mode() {
+        let mut normal = cue("plain");
+        set_clip(
+            &mut normal,
+            Rect::new(Point::new(1.0, 2.0), Point::new(3.0, 4.0)),
+        );
+        assert_eq!(normal.prefix, "{\\clip(1,2,3,4)}");
+
+        let mut inverse = cue("plain");
+        inverse.prefix = "{\\iclip(0,0,10,10)}".to_string();
+        set_clip(
+            &mut inverse,
+            Rect::new(Point::new(1.0, 2.0), Point::new(3.0, 4.0)),
+        );
+        assert_eq!(inverse.prefix, "{\\iclip(1,2,3,4)}");
+    }
+
+    #[test]
+    fn clip_drag_builds_and_normalizes_rectangles() {
+        let new = ClipDrag {
+            kind: ClipDragKind::New {
+                start: Point::new(50.0, 60.0),
+            },
+            draft: Rect::default(),
+        };
+        let drag = new.update(Point::new(10.0, 20.0), (640.0, 360.0));
+        assert_eq!(drag.draft.min, Point::new(10.0, 20.0));
+        assert_eq!(drag.draft.max, Point::new(50.0, 60.0));
+
+        let start = Rect::new(Point::new(10.0, 20.0), Point::new(100.0, 200.0));
+        let corner = ClipDrag {
+            kind: ClipDragKind::Corner { corner: 3, start },
+            draft: start,
+        };
+        let drag = corner.update(Point::new(80.0, 150.0), (640.0, 360.0));
+        assert_eq!(drag.draft.min, Point::new(10.0, 20.0));
+        assert_eq!(drag.draft.max, Point::new(80.0, 150.0));
+
+        // A drag outside the video is clamped.
+        let drag = corner.update(Point::new(900.0, 900.0), (640.0, 360.0));
+        assert_eq!(drag.draft.max, Point::new(640.0, 360.0));
+    }
+
+    #[test]
+    fn clip_corners_are_hit_tested() {
+        let rect = Rect::new(Point::new(10.0, 20.0), Point::new(100.0, 200.0));
+        assert_eq!(hit_clip_corner(Point::new(10.0, 20.0), rect), Some(0));
+        assert_eq!(hit_clip_corner(Point::new(100.0, 20.0), rect), Some(1));
+        assert_eq!(hit_clip_corner(Point::new(10.0, 200.0), rect), Some(2));
+        assert_eq!(hit_clip_corner(Point::new(100.0, 200.0), rect), Some(3));
+        assert_eq!(hit_clip_corner(Point::new(50.0, 50.0), rect), None);
     }
 }

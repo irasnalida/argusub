@@ -19,8 +19,8 @@ use crate::{
 use super::{
     Editor,
     visual_tool::{
-        self, DragState, FeatureKind, LineGeometry, LineTransform, Projection, RotateHold,
-        RotationGeometry, VisualLine, VisualTool,
+        self, ClipDrag, ClipDragKind, DragState, FeatureKind, LineClip, LineGeometry,
+        LineTransform, Projection, Rect, RotationGeometry, VisualHold, VisualLine, VisualTool,
     },
 };
 
@@ -31,6 +31,21 @@ struct RotateView {
     position: visual_tool::Point,
     origin: visual_tool::Point,
     transform: LineTransform,
+}
+
+/// A scale tool's active-line geometry in video-local display pixels.
+#[derive(Clone, Copy, Debug)]
+struct ScaleView {
+    position: visual_tool::Point,
+    rotation: (f32, f32, f32),
+    scale: visual_tool::Point,
+}
+
+/// A clip tool's active rectangle in video-local display pixels.
+#[derive(Clone, Copy, Debug)]
+struct ClipView {
+    rect: Rect,
+    inverse: bool,
 }
 
 /// Aegisub's default video zoom (100%).
@@ -190,15 +205,17 @@ impl Editor {
         row
     }
 
-    /// The left strip of visual typesetting tools: Standard, Drag, Rotate Z
-    /// and Rotate XY are implemented; the remaining slots stand in for
-    /// Aegisub's other tools.
+    /// The left strip of visual typesetting tools: Standard, Drag, Rotate Z,
+    /// Rotate XY, Scale and Clip are implemented; the remaining slots stand in
+    /// for Aegisub's vector clip and help.
     fn video_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tools = [
             VisualTool::Cross,
             VisualTool::Drag,
             VisualTool::RotateZ,
             VisualTool::RotateXY,
+            VisualTool::Scale,
+            VisualTool::Clip,
         ];
         let enabled = self.player.is_some();
         let mut strip = div()
@@ -258,7 +275,7 @@ impl Editor {
         }
 
         // Aegisub's remaining tools are not ported yet.
-        for _ in 0..4 {
+        for _ in 0..2 {
             strip = strip.child(
                 div()
                     .w(px(TOOL_BUTTON))
@@ -281,6 +298,7 @@ impl Editor {
         self.visual_tool = tool;
         self.visual_drag = None;
         self.visual_hold = None;
+        self.visual_clip = None;
         self.visual_hover = None;
         trace!("visual tool: {}", tool.label());
         cx.notify();
@@ -338,6 +356,12 @@ impl Editor {
             .is_rotate()
             .then(|| self.visual_rotate_view(display))
             .flatten();
+        let scale = (tool == VisualTool::Scale)
+            .then(|| self.visual_scale_view(display))
+            .flatten();
+        let clip = (tool == VisualTool::Clip)
+            .then(|| self.visual_clip_view(display))
+            .flatten();
         let active = match tool {
             VisualTool::Cross | VisualTool::Drag => {
                 hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer))
@@ -347,11 +371,10 @@ impl Editor {
                     .filter(|pointer| visual_tool::hit_origin(*pointer, view.origin))
                     .map(|_| (view.cue_id, FeatureKind::Origin))
             }),
+            VisualTool::Scale | VisualTool::Clip => None,
         };
 
-        let readout = if tool.is_rotate() {
-            None
-        } else {
+        let readout = if matches!(tool, VisualTool::Cross | VisualTool::Drag) {
             hover.map(|pointer| {
                 let shown = if shift {
                     visual_tool::Point::new(display.0 - pointer.x, display.1 - pointer.y)
@@ -375,13 +398,16 @@ impl Editor {
                 .max(0.0);
                 (text, x, y)
             })
+        } else {
+            None
         };
 
         let bounds_ref = self.visual_bounds.clone();
         let canvas_bounds = bounds_ref.clone();
         let weak = cx.weak_entity();
         let paint_lines = lines.clone();
-        let interaction_active = self.visual_drag.is_some() || self.visual_hold.is_some();
+        let interaction_active =
+            self.visual_drag.is_some() || self.visual_hold.is_some() || self.visual_clip.is_some();
         let cursor = if tool == VisualTool::Cross {
             CursorStyle::Crosshair
         } else {
@@ -418,7 +444,19 @@ impl Editor {
                         *canvas_bounds.lock() = bounds;
                     },
                     move |bounds, _, window, _| {
-                        paint_visual(bounds, tool, &paint_lines, rotate, hover, active, window);
+                        paint_visual(
+                            bounds,
+                            &VisualPaint {
+                                tool,
+                                lines: &paint_lines,
+                                rotate,
+                                scale,
+                                clip,
+                                hover,
+                                active,
+                            },
+                            window,
+                        );
                         if interaction_active {
                             register_drag_listeners(window, &weak, bounds);
                         }
@@ -469,7 +507,9 @@ impl Editor {
         self.visual_shift = event.modifiers.shift;
         let changed = self.visual_hover != Some(local);
         self.visual_hover = Some(local);
-        if self.visual_hold.is_some() {
+        if self.visual_clip.is_some() {
+            self.update_clip(local, cx);
+        } else if self.visual_hold.is_some() {
             self.update_visual_hold(local, event.modifiers, cx);
         } else if self.visual_drag.is_some() {
             self.update_visual_drag(local, event.modifiers, cx);
@@ -504,6 +544,8 @@ impl Editor {
             VisualTool::Cross => cx.notify(),
             VisualTool::Drag => self.start_drag(local, event, window, cx),
             VisualTool::RotateZ | VisualTool::RotateXY => self.start_rotate(local, cx),
+            VisualTool::Scale => self.start_scale(local, cx),
+            VisualTool::Clip => self.start_clip(local, cx),
         }
     }
 
@@ -591,28 +633,80 @@ impl Editor {
             });
             trace!("visual tool: dragging origin of the selected lines");
         } else {
-            self.visual_hold = Some(RotateHold {
-                tool: self.visual_tool,
-                origin: view.origin,
-                start_pointer: local,
-                angle: view.transform.rotation.2,
-                orig_x: view.transform.rotation.0,
-                orig_y: view.transform.rotation.1,
+            self.visual_hold = Some(match self.visual_tool {
+                VisualTool::RotateZ => VisualHold::RotateZ {
+                    origin: view.origin,
+                    start_pointer: local,
+                    start_angle: view.transform.rotation.2,
+                },
+                VisualTool::RotateXY => VisualHold::RotateXY {
+                    start_pointer: local,
+                    orig_x: view.transform.rotation.0,
+                    orig_y: view.transform.rotation.1,
+                },
+                _ => return,
             });
             trace!("visual tool: {} hold started", self.visual_tool.label());
         }
         cx.notify();
     }
 
+    /// Starts a scale hold. The Scale tool has no handles, so any press starts
+    /// a scale gesture in Aegisub.
+    fn start_scale(&mut self, local: visual_tool::Point, cx: &mut Context<Self>) {
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let Some(view) = self.visual_scale_view(display) else {
+            return;
+        };
+        self.visual_hold = Some(VisualHold::Scale {
+            start_pointer: local,
+            initial_scale: view.scale,
+        });
+        trace!("visual tool: Scale hold started");
+        cx.notify();
+    }
+
+    /// Starts a clip rectangle drag: a corner keeps the opposite edges fixed,
+    /// empty space starts a new rectangle.
+    fn start_clip(&mut self, local: visual_tool::Point, cx: &mut Context<Self>) {
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let Some(view) = self.visual_clip_view(display) else {
+            return;
+        };
+        let clamp =
+            visual_tool::Point::new(local.x.clamp(0.0, display.0), local.y.clamp(0.0, display.1));
+        let kind = match visual_tool::hit_clip_corner(local, view.rect) {
+            Some(corner) => ClipDragKind::Corner {
+                corner,
+                start: view.rect,
+            },
+            None => ClipDragKind::New { start: clamp },
+        };
+        self.visual_clip = Some(ClipDrag {
+            kind,
+            draft: view.rect,
+        });
+        trace!("visual tool: clip drag started");
+        cx.notify();
+    }
+
     fn on_visual_up(&mut self, cx: &mut Context<Self>) {
         let dragged = self.visual_drag.take();
         let held = self.visual_hold.take();
-        if dragged.is_some() || held.is_some() {
+        let clipped = self.visual_clip.take();
+        if dragged.is_some() || held.is_some() || clipped.is_some() {
             if let Some(drag) = dragged {
                 trace!("visual tool: drag ended (moved: {})", drag.moved);
             }
             if held.is_some() {
-                trace!("visual tool: rotation ended");
+                trace!("visual tool: hold ended");
+            }
+            if clipped.is_some() {
+                trace!("visual tool: clip drag ended");
             }
             cx.notify();
         }
@@ -621,6 +715,7 @@ impl Editor {
     fn on_visual_exit(&mut self, cx: &mut Context<Self>) {
         if self.visual_drag.is_none()
             && self.visual_hold.is_none()
+            && self.visual_clip.is_none()
             && self.visual_hover.take().is_some()
         {
             cx.notify();
@@ -698,10 +793,14 @@ impl Editor {
         };
         let targets = self.visual_target_ids(active.id);
 
-        match hold.tool {
-            VisualTool::RotateZ => {
+        match hold {
+            VisualHold::RotateZ {
+                origin,
+                start_pointer,
+                start_angle,
+            } => {
                 let mut angle =
-                    visual_tool::rotation_z(hold.angle, hold.origin, hold.start_pointer, pointer);
+                    visual_tool::rotation_z(start_angle, origin, start_pointer, pointer);
                 if modifiers.control {
                     angle = visual_tool::snap_angle(angle);
                 }
@@ -712,16 +811,20 @@ impl Editor {
                     }
                 }
             }
-            VisualTool::RotateXY => {
+            VisualHold::RotateXY {
+                start_pointer,
+                orig_x,
+                orig_y,
+            } => {
                 let mut delta = visual_tool::Point::new(
-                    (pointer.x - hold.start_pointer.x) * 2.0,
-                    (pointer.y - hold.start_pointer.y) * 2.0,
+                    (pointer.x - start_pointer.x) * 2.0,
+                    (pointer.y - start_pointer.y) * 2.0,
                 );
                 if modifiers.shift {
                     delta = single_axis(delta);
                 }
-                let mut x = hold.orig_x - delta.y;
-                let mut y = hold.orig_y + delta.x;
+                let mut x = orig_x - delta.y;
+                let mut y = orig_y + delta.x;
                 if modifiers.control {
                     x = visual_tool::snap_angle(x);
                     y = visual_tool::snap_angle(y);
@@ -735,9 +838,61 @@ impl Editor {
                     }
                 }
             }
-            VisualTool::Cross | VisualTool::Drag => {}
+            VisualHold::Scale {
+                start_pointer,
+                initial_scale,
+            } => {
+                let scale = visual_tool::scaled(
+                    initial_scale,
+                    start_pointer,
+                    pointer,
+                    modifiers.shift,
+                    modifiers.alt,
+                    modifiers.control,
+                );
+                let x = (scale.x as i32).to_string();
+                let y = (scale.y as i32).to_string();
+                for cue in &mut self.cues {
+                    if targets.contains(&cue.id) {
+                        visual_tool::set_override(cue, "\\fscx", &x);
+                        visual_tool::set_override(cue, "\\fscy", &y);
+                    }
+                }
+            }
         }
 
+        self.refresh_ass_after_edit();
+        cx.notify();
+    }
+
+    /// Updates the clip draft and writes the rectangle to the selected cues.
+    fn update_clip(&mut self, pointer: visual_tool::Point, cx: &mut Context<Self>) {
+        let Some(drag) = self.visual_clip else {
+            return;
+        };
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let updated = drag.update(pointer, display);
+        self.visual_clip = Some(updated);
+
+        let Some(script) = self.ass_builder.as_ref() else {
+            return;
+        };
+        let play_res = script.play_res();
+        let script_rect = Rect::new(
+            visual_tool::to_script(updated.draft.min, play_res, display),
+            visual_tool::to_script(updated.draft.max, play_res, display),
+        );
+        let Some(active) = self.visual_active_cue() else {
+            return;
+        };
+        let targets = self.visual_target_ids(active.id);
+        for cue in &mut self.cues {
+            if targets.contains(&cue.id) {
+                visual_tool::set_clip(cue, script_rect);
+            }
+        }
         self.refresh_ass_after_edit();
         cx.notify();
     }
@@ -799,6 +954,38 @@ impl Editor {
         })
     }
 
+    /// The active line's scale guide geometry, in display pixels.
+    fn visual_scale_view(&self, display: (f32, f32)) -> Option<ScaleView> {
+        let script = self.ass_builder.as_ref()?;
+        let styles = script.styles();
+        let play_res = script.play_res();
+        let active = self.visual_active_cue()?;
+        let geometry = LineGeometry::read(active, script, &styles);
+        let transform = LineTransform::read(active, &styles);
+        Some(ScaleView {
+            position: visual_tool::to_display(geometry.start, play_res, display),
+            rotation: transform.rotation,
+            scale: transform.scale,
+        })
+    }
+
+    /// The active line's clip rectangle, in display pixels. While a clip drag
+    /// is in progress its draft replaces the committed rectangle.
+    fn visual_clip_view(&self, display: (f32, f32)) -> Option<ClipView> {
+        let script = self.ass_builder.as_ref()?;
+        let play_res = script.play_res();
+        let active = self.visual_active_cue()?;
+        let clip = LineClip::read(active, play_res);
+        let rect = Rect {
+            min: visual_tool::to_display(clip.rect.min, play_res, display),
+            max: visual_tool::to_display(clip.rect.max, play_res, display),
+        };
+        Some(ClipView {
+            rect: self.visual_clip.map_or(rect, |drag| drag.draft),
+            inverse: clip.inverse,
+        })
+    }
+
     /// The cues a visual edit applies to: the selection, or the active cue.
     fn visual_target_ids(&self, active_id: u64) -> BTreeSet<u64> {
         if self.selected_ids.is_empty() {
@@ -852,7 +1039,9 @@ fn register_drag_listeners(
         let _ = weak_move.update(cx, |editor, cx| {
             editor.visual_hover = Some(local);
             editor.visual_shift = event.modifiers.shift;
-            if editor.visual_hold.is_some() {
+            if editor.visual_clip.is_some() {
+                editor.update_clip(local, cx);
+            } else if editor.visual_hold.is_some() {
                 editor.update_visual_hold(local, event.modifiers, cx);
             } else {
                 editor.update_visual_drag(local, event.modifiers, cx);
@@ -870,16 +1059,30 @@ fn register_drag_listeners(
     });
 }
 
-/// Paints the crosshair, drag handles or rotation guides over the video.
-fn paint_visual(
-    bounds: Bounds<Pixels>,
+/// Everything the overlay painter needs for one frame.
+#[derive(Clone, Copy)]
+struct VisualPaint<'a> {
     tool: VisualTool,
-    lines: &[VisualLine],
+    lines: &'a [VisualLine],
     rotate: Option<RotateView>,
+    scale: Option<ScaleView>,
+    clip: Option<ClipView>,
     hover: Option<visual_tool::Point>,
     active: Option<(u64, FeatureKind)>,
-    window: &mut Window,
-) {
+}
+
+/// Paints the crosshair, drag handles or rotation/scale/clip guides over the
+/// video.
+fn paint_visual(bounds: Bounds<Pixels>, paint: &VisualPaint, window: &mut Window) {
+    let VisualPaint {
+        tool,
+        lines,
+        rotate,
+        scale,
+        clip,
+        hover,
+        active,
+    } = *paint;
     match tool {
         VisualTool::Cross => {
             let Some(pointer) = hover else {
@@ -938,6 +1141,16 @@ fn paint_visual(
         VisualTool::RotateXY => {
             if let Some(view) = rotate {
                 paint_rotate_xy(bounds, &view, active, window);
+            }
+        }
+        VisualTool::Scale => {
+            if let Some(view) = scale {
+                paint_scale(bounds, &view, window);
+            }
+        }
+        VisualTool::Clip => {
+            if let Some(view) = clip {
+                paint_clip(bounds, &view, hover, window);
             }
         }
     }
@@ -1352,6 +1565,203 @@ fn paint_rotate_xy(
     }
 }
 
+/// Aegisub's Scale guide: a fixed 160 px frame rotated with the line, with
+/// live X and Y scale bars and end dots.
+fn paint_scale(bounds: Bounds<Pixels>, view: &ScaleView, window: &mut Window) {
+    let display = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let base = visual_tool::scale_guide_base(view.position, display);
+    let projection = Projection {
+        origin: base,
+        scale: visual_tool::Point::new(100.0, 100.0),
+        rotation: view.rotation,
+        shear: visual_tool::Point::default(),
+    };
+
+    const HALF: f32 = 80.0;
+    const GUIDE: f32 = 10.0;
+    let minor = HALF + GUIDE * 1.5;
+    let scale_half = visual_tool::Point::new(view.scale.x * 0.8, view.scale.y * 0.8);
+
+    let primary = rgb(VISUAL_LINE_PRIMARY);
+    let secondary = rgb(VISUAL_LINE_SECONDARY);
+    let fill = alpha_color(VISUAL_HIGHLIGHT, 0x4d);
+
+    let x_line = [
+        projection.project(minor, -scale_half.y, 0.0),
+        projection.project(minor, scale_half.y, 0.0),
+    ];
+    let y_line = [
+        projection.project(-scale_half.x, minor, 0.0),
+        projection.project(scale_half.x, minor, 0.0),
+    ];
+    paint_polyline(bounds, &x_line, false, primary, 2.0, window);
+    paint_polyline(bounds, &y_line, false, primary, 2.0, window);
+
+    for point in [x_line[0], x_line[1], y_line[0], y_line[1]] {
+        paint_display_circle(bounds, point, 4.0, fill, secondary, window);
+    }
+
+    // The two guide strips.
+    paint_projected_rect(
+        bounds,
+        projection,
+        Rect::new(
+            visual_tool::Point::new(HALF, -HALF),
+            visual_tool::Point::new(HALF + GUIDE, HALF),
+        ),
+        secondary,
+        1.0,
+        window,
+    );
+    paint_projected_rect(
+        bounds,
+        projection,
+        Rect::new(
+            visual_tool::Point::new(-HALF, HALF),
+            visual_tool::Point::new(HALF, HALF + GUIDE),
+        ),
+        secondary,
+        1.0,
+        window,
+    );
+
+    // The feet at the end of each strip.
+    for (start, end) in [
+        ((HALF + GUIDE, -HALF), (HALF + GUIDE * 1.5, -HALF)),
+        ((HALF + GUIDE, HALF), (HALF + GUIDE * 1.5, HALF)),
+        ((-HALF, HALF + GUIDE), (-HALF, HALF + GUIDE * 1.5)),
+        ((HALF, HALF + GUIDE), (HALF, HALF + GUIDE * 1.5)),
+    ] {
+        paint_polyline(
+            bounds,
+            &[
+                projection.project(start.0, start.1, 0.0),
+                projection.project(end.0, end.1, 0.0),
+            ],
+            false,
+            secondary,
+            2.0,
+            window,
+        );
+    }
+}
+
+fn paint_projected_rect(
+    bounds: Bounds<Pixels>,
+    projection: Projection,
+    rect: Rect,
+    color: Rgba,
+    width: f32,
+    window: &mut Window,
+) {
+    let corners = rect.corners();
+    let outline = [
+        projection.project(corners[0].x, corners[0].y, 0.0),
+        projection.project(corners[1].x, corners[1].y, 0.0),
+        projection.project(corners[3].x, corners[3].y, 0.0),
+        projection.project(corners[2].x, corners[2].y, 0.0),
+    ];
+    paint_polyline(bounds, &outline, true, color, width, window);
+}
+
+/// Aegisub's Clip tool: the rectangle outline, its four corner handles and the
+/// shaded area outside (or inside, for `\iclip`).
+fn paint_clip(
+    bounds: Bounds<Pixels>,
+    view: &ClipView,
+    hover: Option<visual_tool::Point>,
+    window: &mut Window,
+) {
+    let display = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let rect = view.rect;
+    let shade = rgba(0x00000080);
+
+    if view.inverse {
+        paint_screen_rect(bounds, rect.min, rect.max, shade, window);
+    } else {
+        paint_screen_rect(
+            bounds,
+            visual_tool::Point::default(),
+            visual_tool::Point::new(display.0, rect.min.y),
+            shade,
+            window,
+        );
+        paint_screen_rect(
+            bounds,
+            visual_tool::Point::new(0.0, rect.max.y),
+            visual_tool::Point::new(display.0, display.1),
+            shade,
+            window,
+        );
+        paint_screen_rect(
+            bounds,
+            visual_tool::Point::new(0.0, rect.min.y),
+            visual_tool::Point::new(rect.min.x, rect.max.y),
+            shade,
+            window,
+        );
+        paint_screen_rect(
+            bounds,
+            visual_tool::Point::new(rect.max.x, rect.min.y),
+            visual_tool::Point::new(display.0, rect.max.y),
+            shade,
+            window,
+        );
+    }
+
+    let corners = rect.corners();
+    let outline = [corners[0], corners[1], corners[3], corners[2]];
+    paint_polyline(
+        bounds,
+        &outline,
+        true,
+        rgb(VISUAL_LINE_PRIMARY),
+        2.0,
+        window,
+    );
+
+    let hovered = hover.and_then(|pointer| visual_tool::hit_clip_corner(pointer, rect));
+    for (index, corner) in corners.into_iter().enumerate() {
+        let fill = if hovered == Some(index) {
+            alpha_color(VISUAL_HIGHLIGHT, 0x80)
+        } else {
+            alpha_color(VISUAL_HIGHLIGHT, 0x4d)
+        };
+        paint_display_circle(
+            bounds,
+            corner,
+            3.0,
+            fill,
+            rgb(VISUAL_LINE_SECONDARY),
+            window,
+        );
+    }
+}
+
+fn paint_screen_rect(
+    bounds: Bounds<Pixels>,
+    min: visual_tool::Point,
+    max: visual_tool::Point,
+    color: Rgba,
+    window: &mut Window,
+) {
+    let top_left = window_point(bounds, min);
+    let bottom_right = window_point(bounds, max);
+    if bottom_right.x <= top_left.x || bottom_right.y <= top_left.y {
+        return;
+    }
+    window.paint_quad(fill(
+        Bounds {
+            origin: top_left,
+            size: Size {
+                width: bottom_right.x - top_left.x,
+                height: bottom_right.y - top_left.y,
+            },
+        },
+        color,
+    ));
+}
+
 fn window_point(bounds: Bounds<Pixels>, point: visual_tool::Point) -> Point<Pixels> {
     Point {
         x: bounds.origin.x + px(point.x),
@@ -1686,9 +2096,49 @@ fn paint_tool_icon(tool: VisualTool, bounds: Bounds<Pixels>, window: &mut Window
             path.line_to(point(cx, cy + 8.0));
             path.line_to(point(cx + 3.0, cy + 5.0));
         }
+        VisualTool::Scale => {
+            // A frame with a diagonal scale arrow.
+            path.move_to(point(cx - 7.0, cy - 7.0));
+            path.line_to(point(cx + 6.0, cy - 7.0));
+            path.line_to(point(cx + 6.0, cy + 6.0));
+            path.line_to(point(cx - 7.0, cy + 6.0));
+            path.close();
+            path.move_to(point(cx - 4.0, cy + 4.0));
+            path.line_to(point(cx + 4.0, cy - 4.0));
+            path.move_to(point(cx + 4.0, cy - 4.0));
+            path.line_to(point(cx + 1.0, cy - 4.0));
+            path.move_to(point(cx + 4.0, cy - 4.0));
+            path.line_to(point(cx + 4.0, cy - 1.0));
+            path.move_to(point(cx - 4.0, cy + 4.0));
+            path.line_to(point(cx - 1.0, cy + 4.0));
+            path.move_to(point(cx - 4.0, cy + 4.0));
+            path.line_to(point(cx - 4.0, cy + 1.0));
+        }
+        VisualTool::Clip => {
+            // A clip rectangle with corner handles.
+            path.move_to(point(cx - 7.0, cy - 6.0));
+            path.line_to(point(cx + 7.0, cy - 6.0));
+            path.line_to(point(cx + 7.0, cy + 6.0));
+            path.line_to(point(cx - 7.0, cy + 6.0));
+            path.close();
+        }
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
+    }
+    if tool == VisualTool::Clip {
+        for (dx, dy) in [(-7.0_f32, -6.0_f32), (7.0, -6.0), (-7.0, 6.0), (7.0, 6.0)] {
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(cx + dx - 1.5, cy + dy - 1.5),
+                    size: Size {
+                        width: px(3.),
+                        height: px(3.),
+                    },
+                },
+                color,
+            ));
+        }
     }
 }
 
