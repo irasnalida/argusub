@@ -30,6 +30,8 @@ pub(super) enum VisualTool {
     Scale,
     /// Clip the line to a rectangle (Aegisub's "Clip").
     Clip,
+    /// Clip the line to an editable vector shape.
+    ClipVector,
 }
 
 impl VisualTool {
@@ -41,6 +43,7 @@ impl VisualTool {
             Self::RotateXY => "Rotate XY",
             Self::Scale => "Scale",
             Self::Clip => "Clip",
+            Self::ClipVector => "Vector Clip",
         }
     }
 
@@ -54,6 +57,30 @@ impl VisualTool {
 pub(super) struct Point {
     pub x: f32,
     pub y: f32,
+}
+
+impl std::ops::Add for Point {
+    type Output = Point;
+
+    fn add(self, other: Point) -> Point {
+        Point::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl std::ops::Sub for Point {
+    type Output = Point;
+
+    fn sub(self, other: Point) -> Point {
+        Point::new(self.x - other.x, self.y - other.y)
+    }
+}
+
+impl std::ops::Mul<f32> for Point {
+    type Output = Point;
+
+    fn mul(self, scale: f32) -> Point {
+        Point::new(self.x * scale, self.y * scale)
+    }
 }
 
 impl Point {
@@ -342,7 +369,7 @@ impl LineClip {
     }
 }
 
-fn parse_rect(value: &str) -> Option<(Point, Point)> {
+pub(super) fn parse_rect(value: &str) -> Option<(Point, Point)> {
     let values: Vec<f32> = value
         .split(',')
         .map(|part| part.trim().parse::<f32>().ok())
@@ -354,6 +381,41 @@ fn parse_rect(value: &str) -> Option<(Point, Point)> {
         Point::new(values[0], values[1]),
         Point::new(values[2], values[3]),
     ))
+}
+
+/// The raw argument of a line's `\clip`/`\iclip` tag, plus whether it is
+/// inverted. Returns `None` when the line has no clip.
+pub(super) fn clip_argument(cue: &Cue) -> Option<(String, bool)> {
+    let text = override_text(cue);
+    let inverse = read_tag_value(&text, "iclip").is_some();
+    let value = read_tag_value(&text, "iclip").or_else(|| read_tag_value(&text, "clip"))?;
+    Some((value.to_string(), inverse))
+}
+
+/// Removes tags from the cue's first override block.
+pub(super) fn remove_overrides(cue: &mut Cue, names: &[&str]) {
+    let prefix = cue.prefix.trim_start();
+    let Some(close) = prefix.strip_prefix('{').and_then(|rest| rest.find('}')) else {
+        return;
+    };
+    let inner = &prefix[1..1 + close];
+    let mut rebuilt = String::with_capacity(inner.len());
+    let mut rest = inner;
+    while let Some(slash) = rest.find('\\') {
+        rebuilt.push_str(&rest[..slash]);
+        let token = &rest[slash..];
+        let end = token[1..]
+            .find('\\')
+            .map(|offset| offset + 1)
+            .unwrap_or(token.len());
+        let (tag_name, _) = split_tag(&token[..end]);
+        if !names.iter().any(|name| tag_name.eq_ignore_ascii_case(name)) {
+            rebuilt.push_str(&token[..end]);
+        }
+        rest = &token[end..];
+    }
+    rebuilt.push_str(rest);
+    cue.prefix = format!("{{{rebuilt}}}{}", &prefix[1 + close + 1..]);
 }
 
 /// Whether this line already uses an inverse clip.
@@ -441,7 +503,7 @@ pub(super) fn hit_clip_corner(pointer: Point, rect: Rect) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for (index, corner) in rect.corners().into_iter().enumerate() {
         let distance = (corner.x - pointer.x).powi(2) + (corner.y - pointer.y).powi(2);
-        if distance <= 36.0 && best.is_none_or(|(best, _)| distance < best) {
+        if distance <= 100.0 && best.is_none_or(|(best, _)| distance < best) {
             best = Some((distance, index));
         }
     }
