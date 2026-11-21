@@ -1061,7 +1061,7 @@ impl Editor {
 
         drag.moved = true;
         self.visual_drag = Some(drag);
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_visual_edit();
         cx.notify();
     }
 
@@ -1148,7 +1148,7 @@ impl Editor {
             }
         }
 
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_visual_edit();
         cx.notify();
     }
 
@@ -1180,7 +1180,7 @@ impl Editor {
                 visual_tool::set_clip(cue, script_rect);
             }
         }
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_visual_edit();
         cx.notify();
     }
 
@@ -1221,7 +1221,7 @@ impl Editor {
                 delta.x,
                 delta.y
             );
-            self.refresh_ass_after_edit();
+            self.refresh_ass_after_visual_edit();
             cx.notify();
         }
     }
@@ -1376,7 +1376,7 @@ impl Editor {
                 vector_clip::save(cue, &state.spline, state.raw_scale, script, display);
             }
         }
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_visual_edit();
         cx.notify();
     }
 

@@ -55,17 +55,27 @@ pub struct Cue {
 }
 
 impl Cue {
-    pub fn text_for(&self, field: CueField) -> &str {
+    /// Text the cue editor shows for `field`: the source field includes the
+    /// leading override blocks, so visual tools' tags are visible and editable.
+    pub fn editor_text(&self, field: CueField) -> String {
         match field {
-            CueField::Source => &self.text,
-            CueField::Translation => &self.translation,
+            CueField::Source => format!("{}{}", self.prefix, self.source_text()),
+            CueField::Translation => self.translation.clone(),
         }
     }
 
-    pub fn text_for_mut(&mut self, field: CueField) -> &mut String {
+    /// Replaces the editor text, moving leading override blocks into `prefix`.
+    pub fn set_editor_text(&mut self, field: CueField, text: String) {
         match field {
-            CueField::Source => &mut self.text,
-            CueField::Translation => &mut self.translation,
+            CueField::Source => {
+                let (prefix, body) = split_ass_prefix(&text);
+                self.prefix = prefix;
+                self.text = body;
+                if let Some(meta) = &mut self.ass {
+                    meta.source_dirty = true;
+                }
+            }
+            CueField::Translation => self.translation = text,
         }
     }
 
@@ -324,15 +334,17 @@ mod tests {
             prefix: String::new(),
             ass: None,
         };
-        assert_eq!(cue.text_for(CueField::Source), "Hello");
-        assert_eq!(cue.text_for(CueField::Translation), "");
+        assert_eq!(cue.editor_text(CueField::Source), "Hello");
+        assert_eq!(cue.editor_text(CueField::Translation), "");
 
-        cue.text_for_mut(CueField::Translation).push_str("Hola");
+        cue.set_editor_text(CueField::Translation, "Hola".to_string());
         assert_eq!(cue.translation, "Hola");
         assert_eq!(cue.render_text(), "Hola");
 
-        cue.text_for_mut(CueField::Source).push('!');
+        cue.set_editor_text(CueField::Source, "{\\pos(1,2)}Hello!".to_string());
+        assert_eq!(cue.prefix, "{\\pos(1,2)}");
         assert_eq!(cue.text, "Hello!");
+        assert_eq!(cue.editor_text(CueField::Source), "{\\pos(1,2)}Hello!");
 
         assert_eq!(CueField::Source.toggled(), CueField::Translation);
         assert_eq!(CueField::Translation.toggled(), CueField::Source);

@@ -507,6 +507,13 @@ impl Editor {
         self.publish_visible_ass_at(self.current_ms());
     }
 
+    /// Publishes a visual tool's tag changes and reloads the cue editor so its
+    /// text shows the new overrides.
+    pub(super) fn refresh_ass_after_visual_edit(&mut self) {
+        self.cue_editor_stale = true;
+        self.refresh_ass_after_edit();
+    }
+
     /// Applies a rewritten `[V4+ Styles]` block, optionally renaming a style in the cues.
     pub(super) fn apply_style_change(
         &mut self,
