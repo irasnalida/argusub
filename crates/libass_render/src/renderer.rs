@@ -40,6 +40,12 @@ pub enum Rendered {
     Bitmap(AssBitmap),
 }
 
+// SAFETY: the handles are opaque libass objects with no thread affinity. The
+// only cross-thread move in this app is the one-time hand-off from the font
+// warm-up thread to the video thread, after which exactly one thread owns and
+// uses the renderer (and drops it). It is never accessed concurrently.
+unsafe impl Send for AssRenderer {}
+
 impl AssRenderer {
     pub fn new() -> Result<Self> {
         unsafe {
@@ -101,6 +107,18 @@ impl AssRenderer {
         Ok(())
     }
 
+    /// Releases the current track; later renders are blank until a new script loads.
+    pub fn clear(&mut self) {
+        unsafe {
+            if !self.track.is_null() {
+                ffi::ass_free_track(self.track);
+            }
+            self.track = ptr::null_mut();
+            self.free_pending();
+        }
+        self.force = true;
+    }
+
     /// `frame` is the size the subtitles are drawn at (the displayed video, in physical
     /// pixels); `storage` is the native video size, which libass uses to scale blur/outlines.
     pub fn set_size(&mut self, frame: (i32, i32), storage: (i32, i32)) {
@@ -111,6 +129,17 @@ impl AssRenderer {
             }
             self.sizes = (frame, storage);
         }
+    }
+
+    /// Sets both sizes and renders one frame, for callers that own the whole frame.
+    pub fn render_at(
+        &mut self,
+        now_ms: i64,
+        frame: (i32, i32),
+        storage: (i32, i32),
+    ) -> Rendered {
+        self.set_size(frame, storage);
+        self.render(now_ms)
     }
 
     pub fn render(&mut self, now_ms: i64) -> Rendered {
@@ -245,40 +274,41 @@ impl Drop for AssRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ass::AssScript;
-    use crate::subtitles::{Cue, DEFAULT_STYLE_NAME};
+
+    const SCRIPT: &str = "[Script Info]\n\
+ScriptType: v4.00+\n\
+PlayResX: 640\n\
+PlayResY: 360\n\
+\n\
+[V4+ Styles]\n\
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+Style: Default,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,10,1\n\
+\n\
+[Events]\n\
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,one\n\
+Dialogue: 0,0:00:02.00,0:00:04.50,Default,,0,0,0,,two\n";
+
+    fn script(text: &str) -> String {
+        SCRIPT.replace(",,one", &format!(",,{text}"))
+    }
 
     #[test]
-    fn loads_generated_script() {
-        let script = AssScript::default_for(640, 360);
-        let cue = Cue {
-            id: 1,
-            start_ms: 0,
-            end_ms: 1_000,
-            text: "hello".to_string(),
-            translation: String::new(),
-            style: DEFAULT_STYLE_NAME.to_string(),
-            ass: None,
-        };
-        let text = script.render(&[cue], false);
+    fn renders_a_script() {
         let mut renderer = AssRenderer::new().unwrap();
-        renderer.load(&text).unwrap();
+        renderer.load(SCRIPT).unwrap();
         renderer.set_size((640, 360), (640, 360));
-        match renderer.render(500) {
+        match renderer.render(1_000) {
             Rendered::Bitmap(bitmap) => assert!(bitmap.w > 0 && bitmap.h > 0),
-            Rendered::Blank | Rendered::Unchanged => {}
+            Rendered::Blank | Rendered::Unchanged => panic!("the cue was not drawn"),
         }
     }
 
     #[test]
-    fn renders_generated_cues_at_their_times() {
-        let srt =
-            "1\n00:00:00,500 --> 00:00:02,000\none\n\n2\n00:00:02,000 --> 00:00:04,500\ntwo\n";
-        let cues = crate::subtitles::parse_srt(srt);
-        let script = AssScript::default_for(1280, 720).render(&cues, false);
+    fn renders_cues_at_their_times() {
         let mut renderer = AssRenderer::new().unwrap();
-        renderer.load(&script).unwrap();
-        renderer.set_size((800, 450), (1280, 720));
+        renderer.load(SCRIPT).unwrap();
+        renderer.set_size((800, 450), (640, 360));
 
         assert!(matches!(renderer.render(0), Rendered::Blank));
         match renderer.render(1_000) {
@@ -294,24 +324,28 @@ mod tests {
 
     #[test]
     fn reloads_scripts_in_one_renderer() {
-        let srt = "1\n00:00:00,000 --> 00:00:02,000\nfirst\n";
-        let first =
-            AssScript::default_for(640, 360).render(&crate::subtitles::parse_srt(srt), false);
-        let srt = "1\n00:00:00,000 --> 00:00:02,000\nsecond\n";
-        let second =
-            AssScript::default_for(640, 360).render(&crate::subtitles::parse_srt(srt), false);
-
         let mut renderer = AssRenderer::new().unwrap();
-        renderer.load(&first).unwrap();
+        renderer.load(&script("first")).unwrap();
         renderer.set_size((640, 360), (640, 360));
         assert!(matches!(renderer.render(1_000), Rendered::Bitmap(_)));
 
         // The same renderer accepts a replacement script; the previous track is
         // only released after this render.
-        renderer.load(&second).unwrap();
+        renderer.load(&script("second")).unwrap();
         renderer.set_size((640, 360), (640, 360));
         assert!(matches!(renderer.render(1_000), Rendered::Bitmap(_)));
         assert!(matches!(renderer.render(5_000), Rendered::Blank));
+    }
+
+    #[test]
+    fn clears_the_current_track() {
+        let mut renderer = AssRenderer::new().unwrap();
+        renderer.load(SCRIPT).unwrap();
+        renderer.set_size((640, 360), (640, 360));
+        assert!(matches!(renderer.render(1_000), Rendered::Bitmap(_)));
+
+        renderer.clear();
+        assert!(matches!(renderer.render(1_000), Rendered::Blank));
     }
 
     #[test]

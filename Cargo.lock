@@ -243,8 +243,8 @@ dependencies = [
  "gpui-kit",
  "gpui_video",
  "image",
+ "libass_render",
  "parking_lot",
- "vcpkg",
 ]
 
 [[package]]
@@ -3879,6 +3879,14 @@ name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
+name = "libass_render"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "vcpkg",
+]
 
 [[package]]
 name = "libc"

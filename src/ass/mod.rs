@@ -3,8 +3,6 @@
 //! [`parse`] reads `[Events]` dialogue lines into cues for the table; [`renderer`] draws
 //! the same script over the video through libass.
 
-mod ffi;
-mod renderer;
 mod resample;
 mod script;
 mod style;
@@ -13,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
-pub use renderer::{AssRenderer, Rendered};
+pub use libass_render::{AssRenderer, Rendered};
 pub use script::AssScript;
 
 #[allow(unused_imports)]
