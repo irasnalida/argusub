@@ -132,6 +132,8 @@ pub struct Editor {
     pub(in crate::editor) visual_shift: bool,
     /// The handle a drag is currently moving.
     pub(in crate::editor) visual_drag: Option<visual_tool::DragState>,
+    /// A rotate-tool hold in progress.
+    pub(in crate::editor) visual_hold: Option<visual_tool::RotateHold>,
     /// Where the video sits in window coordinates, recorded by its overlay.
     pub(super) visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
     play_ticker_gen: u64,
@@ -253,6 +255,7 @@ impl Editor {
             visual_hover: None,
             visual_shift: false,
             visual_drag: None,
+            visual_hold: None,
             visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
             play_until_ms: None,
@@ -309,6 +312,7 @@ impl Editor {
                 self.video_display_size = None;
                 self.visual_hover = None;
                 self.visual_drag = None;
+                self.visual_hold = None;
                 self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
                 self.ass_script = Arc::new(String::new());
@@ -379,6 +383,7 @@ impl Editor {
                 self.selected_ids.clear();
                 self.anchor_id = None;
                 self.visual_drag = None;
+                self.visual_hold = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);

@@ -22,6 +22,10 @@ pub(super) enum VisualTool {
     Cross,
     /// Draggable position handles (Aegisub's "Drag").
     Drag,
+    /// Rotate around the Z axis (Aegisub's "Rotate Z").
+    RotateZ,
+    /// Rotate around the X and Y axes (Aegisub's "Rotate XY").
+    RotateXY,
 }
 
 impl VisualTool {
@@ -29,7 +33,13 @@ impl VisualTool {
         match self {
             Self::Cross => "Standard",
             Self::Drag => "Drag",
+            Self::RotateZ => "Rotate Z",
+            Self::RotateXY => "Rotate XY",
         }
+    }
+
+    pub(super) fn is_rotate(self) -> bool {
+        matches!(self, Self::RotateZ | Self::RotateXY)
     }
 }
 
@@ -118,6 +128,193 @@ struct MoveTag {
     t2: i32,
 }
 
+/// Rotation, scale and shear read from a line, with style defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LineTransform {
+    /// X, Y and Z rotation in degrees.
+    pub rotation: (f32, f32, f32),
+    /// X and Y scale in percent.
+    pub scale: Point,
+    /// ASS `\fax` / `\fay`.
+    pub shear: Point,
+}
+
+impl LineTransform {
+    /// Reads rotation/scale/shear from the style and the line's overrides.
+    pub(super) fn read(cue: &Cue, styles: &AssStyleSet) -> Self {
+        let style = styles
+            .find(&cue.style)
+            .and_then(|index| styles.styles.get(index));
+        let text = override_text(cue);
+
+        let mut rotation = (0.0, 0.0, style.map_or(0.0, |style| style.angle() as f32));
+        let mut scale = Point::new(
+            style.map_or(100.0, |style| style.scale_x() as f32),
+            style.map_or(100.0, |style| style.scale_y() as f32),
+        );
+        let mut shear = Point::default();
+
+        if let Some(value) = read_tag_f32(&text, "frx") {
+            rotation.0 = value;
+        }
+        if let Some(value) = read_tag_f32(&text, "fry") {
+            rotation.1 = value;
+        }
+        if let Some(value) = read_tag_f32(&text, "frz").or_else(|| read_tag_f32(&text, "fr")) {
+            rotation.2 = value;
+        }
+        if let Some(value) = read_tag_f32(&text, "fscx") {
+            scale.x = value;
+        }
+        if let Some(value) = read_tag_f32(&text, "fscy") {
+            scale.y = value;
+        }
+        if let Some(value) = read_tag_f32(&text, "fax") {
+            shear.x = value;
+        }
+        if let Some(value) = read_tag_f32(&text, "fay") {
+            shear.y = value;
+        }
+
+        Self {
+            rotation,
+            scale,
+            shear,
+        }
+    }
+}
+
+/// The active line's position, origin and rotation transform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RotationGeometry {
+    pub position: Point,
+    pub origin: Point,
+    pub transform: LineTransform,
+}
+
+impl RotationGeometry {
+    pub(super) fn read(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> Self {
+        let geometry = LineGeometry::read(cue, script, styles);
+        Self {
+            position: geometry.start,
+            origin: geometry.origin.unwrap_or(geometry.start),
+            transform: LineTransform::read(cue, styles),
+        }
+    }
+}
+
+/// A rotation drag in progress. Rotation has no handles to grab besides the
+/// origin, so any press elsewhere starts a hold that follows the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RotateHold {
+    pub tool: VisualTool,
+    /// The origin in video-local display pixels.
+    pub origin: Point,
+    /// Pointer position at the start of the hold, in display pixels.
+    pub start_pointer: Point,
+    /// Z rotation at the start of the hold, in degrees.
+    pub angle: f32,
+    /// X and Y rotation at the start of the hold, in degrees.
+    pub orig_x: f32,
+    pub orig_y: f32,
+}
+
+/// Aegisub's weak perspective projection for the visual tools.
+///
+/// `gl.SetRotation` composes a perspective matrix with rotations about -Y, -X
+/// and -Z, and scales Z by 8. Reproducing it here keeps the ring and grid
+/// looking like the original tool.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Projection {
+    /// Video-local display origin.
+    pub origin: Point,
+    /// Scale in percent, as `\fscx` / `\fscy`.
+    pub scale: Point,
+    /// X, Y and Z rotation in degrees.
+    pub rotation: (f32, f32, f32),
+    /// `\fax` / `\fay`.
+    pub shear: Point,
+}
+
+impl Projection {
+    pub(super) fn project(self, x: f32, y: f32, z: f32) -> Point {
+        // Shear, then scale.
+        let (mut x, mut y) = (x + self.shear.x * y, self.shear.y * x + y);
+        x *= self.scale.x / 100.0;
+        y *= self.scale.y / 100.0;
+
+        // Rotate Z about -Z.
+        let (sin, cos) = self.rotation.2.to_radians().sin_cos();
+        let (x, y) = (x * cos + y * sin, -x * sin + y * cos);
+
+        // Rotate X about -X.
+        let (sin, cos) = self.rotation.0.to_radians().sin_cos();
+        let (y, z) = (y * cos + z * sin, -y * sin + z * cos);
+
+        // Rotate Y about -Y.
+        let (sin, cos) = self.rotation.1.to_radians().sin_cos();
+        let (x, z) = (x * cos - z * sin, x * sin + z * cos);
+
+        // The original matrix gives x' = 2500 * x and w = 2500 + 8 * z.
+        let w = (z * 8.0 + 2500.0).max(1.0);
+        Point::new(
+            self.origin.x + 2500.0 * x / w,
+            self.origin.y + 2500.0 * y / w,
+        )
+    }
+}
+
+/// Angle of `pointer` around `origin`, in degrees, with screen-down Y.
+pub(super) fn pointer_angle(origin: Point, pointer: Point) -> f32 {
+    (origin.y - pointer.y)
+        .atan2(origin.x - pointer.x)
+        .to_degrees()
+}
+
+/// Normalizes an angle to `[0, 360)`.
+pub(super) fn normalize_angle(angle: f32) -> f32 {
+    angle.rem_euclid(360.0)
+}
+
+/// Rounds an angle to the nearest 30 degrees, Aegisub's Ctrl snap.
+pub(super) fn snap_angle(angle: f32) -> f32 {
+    (angle / 30.0).round() * 30.0
+}
+
+/// Formats a rotation tag value with Aegisub's `%.4g`.
+pub(super) fn format_angle(angle: f32) -> String {
+    let abs = angle.abs();
+    let decimals = if abs >= 100.0 {
+        1
+    } else if abs >= 10.0 {
+        2
+    } else if abs >= 1.0 {
+        3
+    } else {
+        4
+    };
+    let mut text = format!("{angle:.decimals$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if text == "-0" || text.is_empty() {
+        "0".to_string()
+    } else {
+        text
+    }
+}
+
+/// Aegisub's `DRAG_BIG_TRIANGLE` hit test for the origin handle.
+pub(super) fn hit_origin(pointer: Point, origin: Point) -> bool {
+    let dx = pointer.x - origin.x;
+    let dy = pointer.y - origin.y;
+    if !(-10.0..=6.0).contains(&dy) {
+        return false;
+    }
+    let dy = dy - 6.0;
+    16.0 * dx + 9.0 * dy < 0.0 && 16.0 * dx - 9.0 * dy > 0.0
+}
+
 /// One line's handles in display (video-local) pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct VisualLine {
@@ -149,6 +346,8 @@ pub(super) struct DragState {
     pub line: LineGeometry,
     /// The dragged handle's position at drag start, in script coordinates.
     pub start_position: Point,
+    /// Rotate tools drag the origin of every selected line, not just one.
+    pub all_selected_origins: bool,
     pub moved: bool,
 }
 
@@ -335,6 +534,10 @@ fn read_point(text: &str, name: &str) -> Option<Point> {
     parse_point(read_tag_value(text, name)?)
 }
 
+fn read_tag_f32(text: &str, name: &str) -> Option<f32> {
+    read_tag_value(text, name)?.trim().parse().ok()
+}
+
 fn parse_point(value: &str) -> Option<Point> {
     let values: Vec<f32> = value
         .split(',')
@@ -379,6 +582,7 @@ pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
     let opposite = match name {
         "pos" => Some("move"),
         "move" => Some("pos"),
+        "frz" => Some("fr"),
         _ => None,
     };
 
@@ -722,5 +926,103 @@ mod tests {
             format_readout(to_script(mirrored, (640, 360), display), false),
             "540,310"
         );
+    }
+
+    #[test]
+    fn generated_default_style_has_no_rotation() {
+        let transform = LineTransform::read(&cue("plain"), &styles());
+        assert_eq!(transform.rotation, (0.0, 0.0, 0.0));
+        assert_eq!(transform.scale, Point::new(100.0, 100.0));
+        assert_eq!(transform.shear, Point::default());
+    }
+
+    #[test]
+    fn reads_rotation_scale_and_shear_tags() {
+        let mut cue = cue("plain");
+        cue.prefix = "{\\frx15\\fry-30\\frz45\\fscx150\\fscy75\\fax0.2\\fay0.1}".to_string();
+        let transform = LineTransform::read(&cue, &styles());
+        assert_eq!(transform.rotation, (15.0, -30.0, 45.0));
+        assert_eq!(transform.scale, Point::new(150.0, 75.0));
+        assert_eq!(transform.shear, Point::new(0.2, 0.1));
+    }
+
+    #[test]
+    fn legacy_fr_is_the_z_rotation() {
+        let mut cue = cue("plain");
+        cue.prefix = "{\\fr30}".to_string();
+        assert_eq!(LineTransform::read(&cue, &styles()).rotation.2, 30.0);
+    }
+
+    #[test]
+    fn projection_identity_and_rotations() {
+        let projection = Projection {
+            origin: Point::new(100.0, 50.0),
+            scale: Point::new(100.0, 100.0),
+            rotation: (0.0, 0.0, 0.0),
+            shear: Point::default(),
+        };
+        let point = projection.project(10.0, 20.0, 0.0);
+        assert!((point.x - 110.0).abs() < 0.001);
+        assert!((point.y - 70.0).abs() < 0.001);
+
+        // A positive Z rotation takes +X to -Y, Aegisub's FromAngle direction.
+        let projection = Projection {
+            rotation: (0.0, 0.0, 90.0),
+            ..projection
+        };
+        let point = projection.project(10.0, 0.0, 0.0);
+        assert!((point.x - 100.0).abs() < 0.001);
+        assert!((point.y - (50.0 - 10.0)).abs() < 0.001);
+
+        // A 90 degree X rotation collapses the Y axis.
+        let projection = Projection {
+            rotation: (90.0, 0.0, 0.0),
+            ..projection
+        };
+        let point = projection.project(0.0, 10.0, 0.0);
+        assert!((point.x - 100.0).abs() < 0.001);
+        assert!((point.y - 50.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn projection_applies_scale_and_shear() {
+        let projection = Projection {
+            origin: Point::default(),
+            scale: Point::new(50.0, 200.0),
+            rotation: (0.0, 0.0, 0.0),
+            shear: Point::new(1.0, 0.0),
+        };
+        let point = projection.project(0.0, 10.0, 0.0);
+        assert!((point.x - 5.0).abs() < 0.001);
+        assert!((point.y - 20.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn angles_snap_normalize_and_format_like_aegisub() {
+        assert_eq!(snap_angle(44.0), 30.0);
+        assert_eq!(snap_angle(46.0), 60.0);
+        assert_eq!(normalize_angle(-30.0), 330.0);
+        assert_eq!(normalize_angle(720.0), 0.0);
+        assert_eq!(format_angle(0.0), "0");
+        assert_eq!(format_angle(45.0), "45");
+        assert_eq!(format_angle(45.6789), "45.68");
+        assert_eq!(format_angle(359.999), "360");
+    }
+
+    #[test]
+    fn origin_hit_test_uses_the_triangle_shape() {
+        let origin = Point::new(50.0, 50.0);
+        assert!(hit_origin(Point::new(50.0, 45.0), origin));
+        assert!(hit_origin(Point::new(50.0, 55.0), origin));
+        assert!(!hit_origin(Point::new(50.0, 30.0), origin));
+        assert!(!hit_origin(Point::new(60.0, 50.0), origin));
+    }
+
+    #[test]
+    fn frz_replaces_the_legacy_fr_tag() {
+        let mut cue = cue("plain");
+        cue.prefix = "{\\fr45\\i1}".to_string();
+        set_override(&mut cue, "\\frz", "30");
+        assert_eq!(cue.prefix, "{\\i1\\frz30}");
     }
 }

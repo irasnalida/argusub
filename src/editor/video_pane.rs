@@ -8,6 +8,8 @@ use gpui_kit::{
     div, fill, prelude::*, px, rgb, rgba,
 };
 
+use std::collections::BTreeSet;
+
 use crate::{
     subtitles::{Cue, active_cue},
     theme::*,
@@ -16,8 +18,20 @@ use crate::{
 
 use super::{
     Editor,
-    visual_tool::{self, DragState, FeatureKind, LineGeometry, VisualLine, VisualTool},
+    visual_tool::{
+        self, DragState, FeatureKind, LineGeometry, LineTransform, Projection, RotateHold,
+        RotationGeometry, VisualLine, VisualTool,
+    },
 };
+
+/// A rotate tool's active-line geometry in video-local display pixels.
+#[derive(Clone, Copy, Debug)]
+struct RotateView {
+    cue_id: u64,
+    position: visual_tool::Point,
+    origin: visual_tool::Point,
+    transform: LineTransform,
+}
 
 /// Aegisub's default video zoom (100%).
 const DEFAULT_VIDEO_ZOOM: f32 = 1.0;
@@ -26,6 +40,8 @@ const MIN_VIDEO_ZOOM: f32 = 0.125;
 
 /// Aegisub's default `Colour/Visual Tools/*` colours.
 const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
+const VISUAL_LINE_PRIMARY: u32 = 0xbb0000;
+const VISUAL_HIGHLIGHT: u32 = 0xffa928;
 
 const TOOL_BUTTON: f32 = 24.;
 
@@ -137,9 +153,17 @@ impl Editor {
         if let Some(surface) = &player {
             video_box = video_box
                 .child(gpui_video::video(surface))
-                // Priority 0 keeps the tools on the overlay surface (above the
-                // native video) but below menus, popovers and pinned controls.
-                .child(deferred(self.visual_overlay(layout.video, cx)));
+                // The wrapper gives the deferred overlay a containing block
+                // inside the video box; a deferred child positioned directly
+                // would size and hit-test against the window instead.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(deferred(self.visual_overlay(layout.video, cx))),
+                );
         } else {
             video_box = video_box.child(
                 div()
@@ -166,10 +190,16 @@ impl Editor {
         row
     }
 
-    /// The left strip of visual typesetting tools: Standard and Drag are
-    /// implemented; the remaining slots stand in for Aegisub's other tools.
+    /// The left strip of visual typesetting tools: Standard, Drag, Rotate Z
+    /// and Rotate XY are implemented; the remaining slots stand in for
+    /// Aegisub's other tools.
     fn video_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tools = [VisualTool::Cross, VisualTool::Drag];
+        let tools = [
+            VisualTool::Cross,
+            VisualTool::Drag,
+            VisualTool::RotateZ,
+            VisualTool::RotateXY,
+        ];
         let enabled = self.player.is_some();
         let mut strip = div()
             .w(px(TOOLBAR_W))
@@ -228,7 +258,7 @@ impl Editor {
         }
 
         // Aegisub's remaining tools are not ported yet.
-        for _ in 0..6 {
+        for _ in 0..4 {
             strip = strip.child(
                 div()
                     .w(px(TOOL_BUTTON))
@@ -250,6 +280,7 @@ impl Editor {
         }
         self.visual_tool = tool;
         self.visual_drag = None;
+        self.visual_hold = None;
         self.visual_hover = None;
         trace!("visual tool: {}", tool.label());
         cx.notify();
@@ -303,37 +334,54 @@ impl Editor {
             .unwrap_or((display.0.max(1.0) as u32, display.1.max(1.0) as u32));
         let precise = display.0 > play_res.0 as f32;
         let lines = self.visual_lines(display);
-        let active = hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer));
+        let rotate = tool
+            .is_rotate()
+            .then(|| self.visual_rotate_view(display))
+            .flatten();
+        let active = match tool {
+            VisualTool::Cross | VisualTool::Drag => {
+                hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer))
+            }
+            VisualTool::RotateZ | VisualTool::RotateXY => rotate.and_then(|view| {
+                hover
+                    .filter(|pointer| visual_tool::hit_origin(*pointer, view.origin))
+                    .map(|_| (view.cue_id, FeatureKind::Origin))
+            }),
+        };
 
-        let readout = hover.map(|pointer| {
-            let shown = if shift {
-                visual_tool::Point::new(display.0 - pointer.x, display.1 - pointer.y)
-            } else {
-                pointer
-            };
-            let script_point = visual_tool::to_script(shown, play_res, display);
-            let text = visual_tool::format_readout(script_point, precise);
-            let width = text.chars().count() as f32 * 7.0 + 8.0;
-            let x = if pointer.x > display.0 / 2.0 {
-                pointer.x - width - 4.0
-            } else {
-                pointer.x + 4.0
-            }
-            .max(0.0);
-            let y = if pointer.y < display.1 / 2.0 {
-                pointer.y + 3.0
-            } else {
-                pointer.y - 21.0
-            }
-            .max(0.0);
-            (text, x, y)
-        });
+        let readout = if tool.is_rotate() {
+            None
+        } else {
+            hover.map(|pointer| {
+                let shown = if shift {
+                    visual_tool::Point::new(display.0 - pointer.x, display.1 - pointer.y)
+                } else {
+                    pointer
+                };
+                let script_point = visual_tool::to_script(shown, play_res, display);
+                let text = visual_tool::format_readout(script_point, precise);
+                let width = text.chars().count() as f32 * 7.0 + 8.0;
+                let x = if pointer.x > display.0 / 2.0 {
+                    pointer.x - width - 4.0
+                } else {
+                    pointer.x + 4.0
+                }
+                .max(0.0);
+                let y = if pointer.y < display.1 / 2.0 {
+                    pointer.y + 3.0
+                } else {
+                    pointer.y - 21.0
+                }
+                .max(0.0);
+                (text, x, y)
+            })
+        };
 
         let bounds_ref = self.visual_bounds.clone();
         let canvas_bounds = bounds_ref.clone();
         let weak = cx.weak_entity();
         let paint_lines = lines.clone();
-        let drag_active = self.visual_drag.is_some();
+        let interaction_active = self.visual_drag.is_some() || self.visual_hold.is_some();
         let cursor = if tool == VisualTool::Cross {
             CursorStyle::Crosshair
         } else {
@@ -342,10 +390,9 @@ impl Editor {
 
         let mut overlay = div()
             .id("video-visual-overlay")
-            .absolute()
-            .top_0()
-            .left_0()
+            .relative()
             .size_full()
+            .overflow_hidden()
             .cursor(cursor)
             .on_mouse_move(
                 cx.listener(|this, event: &MouseMoveEvent, _, cx| this.on_visual_move(event, cx)),
@@ -371,8 +418,8 @@ impl Editor {
                         *canvas_bounds.lock() = bounds;
                     },
                     move |bounds, _, window, _| {
-                        paint_visual(bounds, tool, &paint_lines, hover, active, window);
-                        if drag_active {
+                        paint_visual(bounds, tool, &paint_lines, rotate, hover, active, window);
+                        if interaction_active {
                             register_drag_listeners(window, &weak, bounds);
                         }
                     },
@@ -422,7 +469,9 @@ impl Editor {
         self.visual_shift = event.modifiers.shift;
         let changed = self.visual_hover != Some(local);
         self.visual_hover = Some(local);
-        if self.visual_drag.is_some() {
+        if self.visual_hold.is_some() {
+            self.update_visual_hold(local, event.modifiers, cx);
+        } else if self.visual_drag.is_some() {
             self.update_visual_drag(local, event.modifiers, cx);
         } else if changed {
             cx.notify();
@@ -444,15 +493,31 @@ impl Editor {
             return;
         };
 
-        if event.click_count >= 2 {
+        if event.click_count >= 2
+            && matches!(self.visual_tool, VisualTool::Cross | VisualTool::Drag)
+        {
             self.visual_double_click(local, display, cx);
             return;
         }
-        if self.visual_tool != VisualTool::Drag {
-            cx.notify();
-            return;
-        }
 
+        match self.visual_tool {
+            VisualTool::Cross => cx.notify(),
+            VisualTool::Drag => self.start_drag(local, event, window, cx),
+            VisualTool::RotateZ | VisualTool::RotateXY => self.start_rotate(local, cx),
+        }
+    }
+
+    /// Starts dragging a position handle in the Drag tool.
+    fn start_drag(
+        &mut self,
+        local: visual_tool::Point,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(display) = self.video_display_size else {
+            return;
+        };
         let lines = self.visual_lines(display);
         let Some((cue_id, kind)) = visual_tool::hit_test(&lines, local) else {
             cx.notify();
@@ -481,6 +546,7 @@ impl Editor {
             pointer_start: local,
             line,
             start_position,
+            all_selected_origins: false,
             moved: false,
         });
         trace!(
@@ -494,15 +560,69 @@ impl Editor {
         cx.notify();
     }
 
+    /// A press on the origin handle drags it; a press elsewhere starts a hold
+    /// that rotates around it.
+    fn start_rotate(&mut self, local: visual_tool::Point, cx: &mut Context<Self>) {
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let Some(view) = self.visual_rotate_view(display) else {
+            return;
+        };
+
+        if visual_tool::hit_origin(local, view.origin) {
+            let Some(script) = self.ass_builder.as_ref() else {
+                return;
+            };
+            let styles = script.styles();
+            let Some(cue) = self.cues.iter().find(|cue| cue.id == view.cue_id) else {
+                return;
+            };
+            let line = LineGeometry::read(cue, script, &styles);
+            let start_position = line.origin.unwrap_or(line.start);
+            self.visual_drag = Some(DragState {
+                cue_id: view.cue_id,
+                kind: FeatureKind::Origin,
+                pointer_start: local,
+                line,
+                start_position,
+                all_selected_origins: true,
+                moved: false,
+            });
+            trace!("visual tool: dragging origin of the selected lines");
+        } else {
+            self.visual_hold = Some(RotateHold {
+                tool: self.visual_tool,
+                origin: view.origin,
+                start_pointer: local,
+                angle: view.transform.rotation.2,
+                orig_x: view.transform.rotation.0,
+                orig_y: view.transform.rotation.1,
+            });
+            trace!("visual tool: {} hold started", self.visual_tool.label());
+        }
+        cx.notify();
+    }
+
     fn on_visual_up(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.visual_drag.take() {
-            trace!("visual tool: drag ended (moved: {})", drag.moved);
+        let dragged = self.visual_drag.take();
+        let held = self.visual_hold.take();
+        if dragged.is_some() || held.is_some() {
+            if let Some(drag) = dragged {
+                trace!("visual tool: drag ended (moved: {})", drag.moved);
+            }
+            if held.is_some() {
+                trace!("visual tool: rotation ended");
+            }
             cx.notify();
         }
     }
 
     fn on_visual_exit(&mut self, cx: &mut Context<Self>) {
-        if self.visual_drag.is_none() && self.visual_hover.take().is_some() {
+        if self.visual_drag.is_none()
+            && self.visual_hold.is_none()
+            && self.visual_hover.take().is_some()
+        {
             cx.notify();
         }
     }
@@ -530,20 +650,93 @@ impl Editor {
         );
         delta = visual_tool::to_script(delta, play_res, display);
         if modifiers.shift {
-            // Aegisub's shift-drag locks to the dominant axis.
-            delta = if delta.x.abs() < delta.y.abs() {
-                visual_tool::Point::new(0.0, delta.y)
-            } else {
-                visual_tool::Point::new(delta.x, 0.0)
-            };
+            delta = single_axis(delta);
         }
         let position = drag.start_position.offset(delta);
-        let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == drag.cue_id) else {
-            return;
-        };
-        visual_tool::set_feature_position(cue, drag.kind, drag.line, position, true);
+
+        if drag.all_selected_origins {
+            // Rotate tools move the origin of every selected line by the same
+            // delta, each from its own origin or default position.
+            let styles = script.styles();
+            let ids = self.visual_target_ids(drag.cue_id);
+            for cue in &mut self.cues {
+                if ids.contains(&cue.id) {
+                    let geometry = LineGeometry::read(cue, script, &styles);
+                    let origin = geometry.origin.unwrap_or(geometry.start).offset(delta);
+                    visual_tool::set_override(
+                        cue,
+                        "\\org",
+                        &format!("({})", visual_tool::format_point(origin, true)),
+                    );
+                }
+            }
+        } else {
+            let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == drag.cue_id) else {
+                return;
+            };
+            visual_tool::set_feature_position(cue, drag.kind, drag.line, position, true);
+        }
+
         drag.moved = true;
         self.visual_drag = Some(drag);
+        self.refresh_ass_after_edit();
+        cx.notify();
+    }
+
+    /// Applies a rotate-tool hold, following Aegisub's UpdateHold.
+    fn update_visual_hold(
+        &mut self,
+        pointer: visual_tool::Point,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hold) = self.visual_hold else {
+            return;
+        };
+        let Some(active) = self.visual_active_cue() else {
+            return;
+        };
+        let targets = self.visual_target_ids(active.id);
+
+        match hold.tool {
+            VisualTool::RotateZ => {
+                let mut angle = hold.angle - visual_tool::pointer_angle(hold.origin, pointer);
+                if modifiers.control {
+                    angle = visual_tool::snap_angle(angle);
+                }
+                let value = visual_tool::format_angle(visual_tool::normalize_angle(angle));
+                for cue in &mut self.cues {
+                    if targets.contains(&cue.id) {
+                        visual_tool::set_override(cue, "\\frz", &value);
+                    }
+                }
+            }
+            VisualTool::RotateXY => {
+                let mut delta = visual_tool::Point::new(
+                    (pointer.x - hold.start_pointer.x) * 2.0,
+                    (pointer.y - hold.start_pointer.y) * 2.0,
+                );
+                if modifiers.shift {
+                    delta = single_axis(delta);
+                }
+                let mut x = hold.orig_x - delta.y;
+                let mut y = hold.orig_y + delta.x;
+                if modifiers.control {
+                    x = visual_tool::snap_angle(x);
+                    y = visual_tool::snap_angle(y);
+                }
+                let x = visual_tool::format_angle(visual_tool::normalize_angle(x));
+                let y = visual_tool::format_angle(visual_tool::normalize_angle(y));
+                for cue in &mut self.cues {
+                    if targets.contains(&cue.id) {
+                        visual_tool::set_override(cue, "\\frx", &x);
+                        visual_tool::set_override(cue, "\\fry", &y);
+                    }
+                }
+            }
+            VisualTool::Cross | VisualTool::Drag => {}
+        }
+
         self.refresh_ass_after_edit();
         cx.notify();
     }
@@ -569,11 +762,7 @@ impl Editor {
         let click = visual_tool::to_script(pointer, play_res, display);
         let delta = visual_tool::Point::new(click.x - anchor.x, click.y - anchor.y);
         let precise = display.0 > play_res.0 as f32;
-        let ids = if self.selected_ids.is_empty() {
-            [active_id].into_iter().collect()
-        } else {
-            self.selected_ids.clone()
-        };
+        let ids = self.visual_target_ids(active_id);
 
         let mut changed = false;
         for cue in &mut self.cues {
@@ -594,6 +783,30 @@ impl Editor {
         }
     }
 
+    /// The active line's position, origin and transform, in display pixels.
+    fn visual_rotate_view(&self, display: (f32, f32)) -> Option<RotateView> {
+        let script = self.ass_builder.as_ref()?;
+        let styles = script.styles();
+        let play_res = script.play_res();
+        let active = self.visual_active_cue()?;
+        let geometry = RotationGeometry::read(active, script, &styles);
+        Some(RotateView {
+            cue_id: active.id,
+            position: visual_tool::to_display(geometry.position, play_res, display),
+            origin: visual_tool::to_display(geometry.origin, play_res, display),
+            transform: geometry.transform,
+        })
+    }
+
+    /// The cues a visual edit applies to: the selection, or the active cue.
+    fn visual_target_ids(&self, active_id: u64) -> BTreeSet<u64> {
+        if self.selected_ids.is_empty() {
+            std::iter::once(active_id).collect()
+        } else {
+            self.selected_ids.clone()
+        }
+    }
+
     /// The line visual tools act on: the selected anchor while it is on screen,
     /// else the line under the playhead.
     fn visual_active_cue(&self) -> Option<&Cue> {
@@ -608,6 +821,15 @@ impl Editor {
 /// like Aegisub's frame-based `IsDisplayed`.
 fn is_displayed(cue: &Cue, now: u64) -> bool {
     cue.start_ms <= now && now <= cue.end_ms
+}
+
+/// Aegisub's shift constraint: keep only the dominant axis of a drag.
+fn single_axis(delta: visual_tool::Point) -> visual_tool::Point {
+    if delta.x.abs() < delta.y.abs() {
+        visual_tool::Point::new(0.0, delta.y)
+    } else {
+        visual_tool::Point::new(delta.x, 0.0)
+    }
 }
 
 /// Continues a drag when the pointer leaves the video box by listening on the
@@ -629,7 +851,11 @@ fn register_drag_listeners(
         let _ = weak_move.update(cx, |editor, cx| {
             editor.visual_hover = Some(local);
             editor.visual_shift = event.modifiers.shift;
-            editor.update_visual_drag(local, event.modifiers, cx);
+            if editor.visual_hold.is_some() {
+                editor.update_visual_hold(local, event.modifiers, cx);
+            } else {
+                editor.update_visual_drag(local, event.modifiers, cx);
+            }
         });
         let _ = window;
     });
@@ -643,11 +869,12 @@ fn register_drag_listeners(
     });
 }
 
-/// Paints the crosshair or the drag handles over the video.
+/// Paints the crosshair, drag handles or rotation guides over the video.
 fn paint_visual(
     bounds: Bounds<Pixels>,
     tool: VisualTool,
     lines: &[VisualLine],
+    rotate: Option<RotateView>,
     hover: Option<visual_tool::Point>,
     active: Option<(u64, FeatureKind)>,
     window: &mut Window,
@@ -702,6 +929,425 @@ fn paint_visual(
                 }
             }
         }
+        VisualTool::RotateZ => {
+            if let Some(view) = rotate {
+                paint_rotate_z(bounds, &view, hover, active, window);
+            }
+        }
+        VisualTool::RotateXY => {
+            if let Some(view) = rotate {
+                paint_rotate_xy(bounds, &view, active, window);
+            }
+        }
+    }
+}
+
+fn distance(a: visual_tool::Point, b: visual_tool::Point) -> f32 {
+    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+}
+
+/// An `0xRRGGBBAA` colour from a theme RGB value and an alpha byte.
+fn alpha_color(rgb_value: u32, alpha: u8) -> Rgba {
+    rgba((rgb_value << 8) | u32::from(alpha))
+}
+
+/// A point on a circle in the projection's local space.
+fn projected_ring(
+    projection: Projection,
+    radius: f32,
+    segments: usize,
+    start_deg: f32,
+    end_deg: f32,
+) -> Vec<visual_tool::Point> {
+    (0..=segments)
+        .map(|index| {
+            let angle = start_deg + (end_deg - start_deg) * index as f32 / segments as f32;
+            projection.project(
+                radius * angle.to_radians().cos(),
+                radius * angle.to_radians().sin(),
+                0.0,
+            )
+        })
+        .collect()
+}
+
+fn paint_polyline(
+    bounds: Bounds<Pixels>,
+    points: &[visual_tool::Point],
+    close: bool,
+    color: Rgba,
+    width: f32,
+    window: &mut Window,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let points: Vec<Point<Pixels>> = points
+        .iter()
+        .map(|point| window_point(bounds, *point))
+        .collect();
+    let mut path = PathBuilder::stroke(px(width));
+    path.add_polygon(&points, close);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_polygon(
+    bounds: Bounds<Pixels>,
+    points: &[visual_tool::Point],
+    color: Rgba,
+    window: &mut Window,
+) {
+    if points.len() < 3 {
+        return;
+    }
+    let points: Vec<Point<Pixels>> = points
+        .iter()
+        .map(|point| window_point(bounds, *point))
+        .collect();
+    let mut path = PathBuilder::fill();
+    path.add_polygon(&points, true);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// A circle drawn at a video-local point, ignoring any 3D projection.
+fn paint_display_circle(
+    bounds: Bounds<Pixels>,
+    center: visual_tool::Point,
+    radius: f32,
+    fill_color: Rgba,
+    stroke_color: Rgba,
+    window: &mut Window,
+) {
+    let center = window_point(bounds, center);
+    let mut circle = PathBuilder::fill();
+    circle.move_to(Point {
+        x: center.x - px(radius),
+        y: center.y,
+    });
+    circle.arc_to(
+        Point {
+            x: px(radius),
+            y: px(radius),
+        },
+        px(0.),
+        false,
+        true,
+        Point {
+            x: center.x + px(radius),
+            y: center.y,
+        },
+    );
+    circle.arc_to(
+        Point {
+            x: px(radius),
+            y: px(radius),
+        },
+        px(0.),
+        false,
+        true,
+        Point {
+            x: center.x - px(radius),
+            y: center.y,
+        },
+    );
+    circle.close();
+    if let Ok(path) = circle.build() {
+        window.paint_path(path, fill_color);
+    }
+
+    let mut outline = PathBuilder::stroke(px(1.2));
+    outline.move_to(Point {
+        x: center.x - px(radius),
+        y: center.y,
+    });
+    outline.arc_to(
+        Point {
+            x: px(radius),
+            y: px(radius),
+        },
+        px(0.),
+        false,
+        true,
+        Point {
+            x: center.x + px(radius),
+            y: center.y,
+        },
+    );
+    outline.arc_to(
+        Point {
+            x: px(radius),
+            y: px(radius),
+        },
+        px(0.),
+        false,
+        true,
+        Point {
+            x: center.x - px(radius),
+            y: center.y,
+        },
+    );
+    outline.close();
+    if let Ok(path) = outline.build() {
+        window.paint_path(path, stroke_color);
+    }
+}
+
+/// Aegisub's Rotate Z guide: a scaled ring around the origin, markers, the
+/// current-angle baseline and the text position after rotation.
+fn paint_rotate_z(
+    bounds: Bounds<Pixels>,
+    view: &RotateView,
+    hover: Option<visual_tool::Point>,
+    active: Option<(u64, FeatureKind)>,
+    window: &mut Window,
+) {
+    let origin_active = active == Some((view.cue_id, FeatureKind::Origin));
+    paint_feature(
+        bounds,
+        view.origin,
+        FeatureKind::Origin,
+        origin_active,
+        window,
+    );
+
+    let angle = view.transform.rotation.2;
+    let projection = Projection {
+        origin: view.origin,
+        scale: view.transform.scale,
+        rotation: (view.transform.rotation.0, view.transform.rotation.1, 0.0),
+        shear: visual_tool::Point::default(),
+    };
+
+    let unclamped = distance(view.position, view.origin);
+    let radius = unclamped.max(50.0);
+    let angle_vec = visual_tool::Point::new(angle.to_radians().cos(), -angle.to_radians().sin());
+
+    let outer = projected_ring(projection, radius + 4.0, 72, 0.0, 360.0);
+    let inner = projected_ring(projection, radius - 4.0, 72, 0.0, 360.0);
+    let mut annulus = Vec::with_capacity(outer.len() * 2);
+    annulus.extend_from_slice(&outer);
+    annulus.extend(inner.iter().rev().copied());
+    paint_polygon(
+        bounds,
+        &annulus,
+        alpha_color(VISUAL_HIGHLIGHT, 0x4d),
+        window,
+    );
+    paint_polyline(
+        bounds,
+        &outer,
+        true,
+        rgb(VISUAL_LINE_SECONDARY),
+        1.2,
+        window,
+    );
+    paint_polyline(
+        bounds,
+        &inner,
+        true,
+        rgb(VISUAL_LINE_SECONDARY),
+        1.2,
+        window,
+    );
+
+    // Six marker sectors just outside the ring.
+    for marker in 0..6 {
+        let center = marker as f32 * 60.0;
+        let outer = projected_ring(projection, radius + 30.0, 10, center - 15.0, center + 15.0);
+        let inner = projected_ring(projection, radius + 12.0, 10, center - 15.0, center + 15.0);
+        let mut sector = Vec::with_capacity(outer.len() * 2);
+        sector.extend_from_slice(&outer);
+        sector.extend(inner.iter().rev().copied());
+        paint_polygon(bounds, &sector, alpha_color(VISUAL_HIGHLIGHT, 0x4d), window);
+        paint_polyline(
+            bounds,
+            &sector,
+            true,
+            rgb(VISUAL_LINE_SECONDARY),
+            1.0,
+            window,
+        );
+    }
+
+    // Baseline through the origin showing the current rotation.
+    let baseline = [
+        projection.project(-angle_vec.x * radius, -angle_vec.y * radius, 0.0),
+        projection.project(angle_vec.x * radius, angle_vec.y * radius, 0.0),
+    ];
+    paint_polyline(
+        bounds,
+        &baseline,
+        false,
+        rgb(VISUAL_LINE_PRIMARY),
+        2.0,
+        window,
+    );
+
+    // The text position after rotation, and the short line under it.
+    if unclamped > 0.0 {
+        let (dx, dy) = (
+            view.position.x - view.origin.x,
+            view.position.y - view.origin.y,
+        );
+        let theta = angle.to_radians() - dy.atan2(dx);
+        let rotated = visual_tool::Point::new(theta.cos() * unclamped, -theta.sin() * unclamped);
+        let arm = [
+            projection.project(0.0, 0.0, 0.0),
+            projection.project(rotated.x, rotated.y, 0.0),
+        ];
+        paint_polyline(bounds, &arm, false, rgb(VISUAL_LINE_PRIMARY), 2.0, window);
+        let under = [
+            projection.project(
+                rotated.x - angle_vec.x * 20.0,
+                rotated.y - angle_vec.y * 20.0,
+                0.0,
+            ),
+            projection.project(
+                rotated.x + angle_vec.x * 20.0,
+                rotated.y + angle_vec.y * 20.0,
+                0.0,
+            ),
+        ];
+        paint_polyline(bounds, &under, false, rgb(VISUAL_LINE_PRIMARY), 2.0, window);
+    }
+
+    // Fake feature dots on the ring.
+    let fill = alpha_color(VISUAL_HIGHLIGHT, 0x4d);
+    let stroke = rgb(VISUAL_LINE_SECONDARY);
+    for sign in [-1.0_f32, 1.0] {
+        let point = projection.project(
+            sign * angle_vec.x * radius,
+            sign * angle_vec.y * radius,
+            0.0,
+        );
+        paint_display_circle(bounds, point, 4.0, fill, stroke, window);
+    }
+
+    // Aegisub draws a line to the mouse when it is away from the origin.
+    if let Some(pointer) = hover
+        && distance(pointer, view.origin) > 10.0
+    {
+        paint_polyline(
+            bounds,
+            &[view.origin, pointer],
+            false,
+            rgb(VISUAL_LINE_SECONDARY),
+            1.2,
+            window,
+        );
+    }
+}
+
+/// Aegisub's Rotate XY guide: a transformed grid and the three rotation axes.
+fn paint_rotate_xy(
+    bounds: Bounds<Pixels>,
+    view: &RotateView,
+    active: Option<(u64, FeatureKind)>,
+    window: &mut Window,
+) {
+    let origin_active = active == Some((view.cue_id, FeatureKind::Origin));
+    paint_feature(
+        bounds,
+        view.origin,
+        FeatureKind::Origin,
+        origin_active,
+        window,
+    );
+
+    let projection = Projection {
+        origin: view.origin,
+        scale: visual_tool::Point::new(100.0, 100.0),
+        rotation: view.transform.rotation,
+        shear: view.transform.shear,
+    };
+
+    // The 31x31 grid from Aegisub, with the same spacing and extent.
+    let spacing = 20.0;
+    let radius = 15.0_f32;
+    let half = spacing * (radius + 1.0);
+    for index in 0..(radius as usize * 2 + 1) {
+        let line = spacing * (index as f32 - radius);
+        let fade = 1.0 - ((index as f32 - radius).abs() / radius) * 0.9;
+        let color = alpha_color(VISUAL_LINE_SECONDARY, (fade * 128.0) as u8);
+        let segments = [
+            (
+                projection.project(line, half, 0.0),
+                projection.project(line, 0.0, 0.0),
+            ),
+            (
+                projection.project(line, 0.0, 0.0),
+                projection.project(line, -half, 0.0),
+            ),
+            (
+                projection.project(half, line, 0.0),
+                projection.project(0.0, line, 0.0),
+            ),
+            (
+                projection.project(0.0, line, 0.0),
+                projection.project(-half, line, 0.0),
+            ),
+        ];
+        for (start, end) in segments {
+            paint_polyline(bounds, &[start, end], false, color, 1.5, window);
+        }
+    }
+
+    // Rotation axes with arrowheads.
+    let primary = rgb(VISUAL_LINE_PRIMARY);
+    for (start, end) in [
+        ((0.0, 0.0, 0.0), (50.0, 0.0, 0.0)),
+        ((0.0, 0.0, 0.0), (0.0, 50.0, 0.0)),
+        ((0.0, 0.0, 0.0), (0.0, 0.0, 50.0)),
+    ] {
+        paint_polyline(
+            bounds,
+            &[
+                projection.project(start.0, start.1, start.2),
+                projection.project(end.0, end.1, end.2),
+            ],
+            false,
+            primary,
+            2.0,
+            window,
+        );
+    }
+
+    let arrows: [[(f32, f32, f32); 6]; 3] = [
+        [
+            (60.0, 0.0, 0.0),
+            (50.0, -3.0, -3.0),
+            (50.0, 3.0, -3.0),
+            (50.0, 3.0, 3.0),
+            (50.0, -3.0, 3.0),
+            (50.0, -3.0, -3.0),
+        ],
+        [
+            (0.0, 60.0, 0.0),
+            (-3.0, 50.0, -3.0),
+            (3.0, 50.0, -3.0),
+            (3.0, 50.0, 3.0),
+            (-3.0, 50.0, 3.0),
+            (-3.0, 50.0, -3.0),
+        ],
+        [
+            (0.0, 0.0, 60.0),
+            (-3.0, -3.0, 50.0),
+            (3.0, -3.0, 50.0),
+            (3.0, 3.0, 50.0),
+            (-3.0, 3.0, 50.0),
+            (-3.0, -3.0, 50.0),
+        ],
+    ];
+    for arrow in arrows {
+        let points: Vec<visual_tool::Point> = arrow
+            .iter()
+            .map(|(x, y, z)| projection.project(*x, *y, *z))
+            .collect();
+        paint_polyline(bounds, &points, true, primary, 2.0, window);
     }
 }
 
@@ -1000,6 +1646,44 @@ fn paint_tool_icon(tool: VisualTool, bounds: Bounds<Pixels>, window: &mut Window
                 path.move_to(point(cx + dx * 8.0, cy + dy * 8.0));
                 path.line_to(point(cx + dx * 4.0 - nx * 3.0, cy + dy * 4.0 - ny * 3.0));
             }
+        }
+        VisualTool::RotateZ => {
+            // A circular arrow around a centre dot.
+            let radius = 7.0;
+            path.move_to(point(cx + radius, cy));
+            path.arc_to(
+                point(radius, radius),
+                px(0.),
+                false,
+                true,
+                point(cx - radius, cy),
+            );
+            path.arc_to(
+                point(radius, radius),
+                px(0.),
+                false,
+                true,
+                point(cx + radius, cy),
+            );
+            path.move_to(point(cx + radius - 3.0, cy - 3.0));
+            path.line_to(point(cx + radius, cy));
+            path.line_to(point(cx + radius - 3.0, cy + 3.0));
+        }
+        VisualTool::RotateXY => {
+            // A tilted ring with a vertical rotation axis.
+            let rx = 8.0;
+            let ry = 4.0;
+            path.move_to(point(cx + rx, cy));
+            path.arc_to(point(rx, ry), px(0.), false, true, point(cx - rx, cy));
+            path.arc_to(point(rx, ry), px(0.), false, true, point(cx + rx, cy));
+            path.move_to(point(cx, cy - 8.0));
+            path.line_to(point(cx, cy + 8.0));
+            path.move_to(point(cx - 3.0, cy - 5.0));
+            path.line_to(point(cx, cy - 8.0));
+            path.line_to(point(cx + 3.0, cy - 5.0));
+            path.move_to(point(cx - 3.0, cy + 5.0));
+            path.line_to(point(cx, cy + 8.0));
+            path.line_to(point(cx + 3.0, cy + 5.0));
         }
     }
     if let Ok(path) = path.build() {
