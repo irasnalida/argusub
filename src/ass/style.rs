@@ -102,6 +102,16 @@ impl AssColor {
         format!("&H{:02X}{:02X}{:02X}{:02X}", self.a, self.b, self.g, self.r)
     }
 
+    /// The RGB part of an override colour tag (`\1c`), without alpha.
+    pub fn to_override_color(self) -> String {
+        format!("&H{:02X}{:02X}{:02X}&", self.b, self.g, self.r)
+    }
+
+    /// An override alpha tag value (`\1a`), ASS style.
+    pub fn to_override_alpha(self) -> String {
+        format!("&H{:02X}&", self.a)
+    }
+
     /// Accepts `&HAABBGGRR`, `&HBBGGRR`, `&HBBGGRR&`, and plain decimal values.
     pub fn parse(value: &str) -> Option<Self> {
         let value = value.trim();
@@ -1058,6 +1068,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\
             vec!["alpha", "Bravo", "Charlie"],
             "sorting is case-insensitive"
         );
+    }
+
+    #[test]
+    fn writes_override_colour_tags() {
+        let color = AssColor {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 0x80,
+        };
+        assert_eq!(color.to_ass(), "&H80030201");
+        assert_eq!(color.to_override_color(), "&H030201&");
+        assert_eq!(color.to_override_alpha(), "&H80&");
     }
 
     #[test]

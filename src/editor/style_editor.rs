@@ -3,11 +3,15 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Bounds, Context, Entity, MouseButton, MouseDownEvent, Render, RenderImage, SharedString,
-    WeakEntity, Window, canvas, div, fill, img, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, MouseButton, MouseDownEvent, Point, Render, RenderImage,
+    SharedString, Size, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, canvas, div, fill, img, point, prelude::*, px, rgb, size,
 };
 
-use super::style_manager::{StyleManagerWindow, StyleTarget};
+use super::{
+    Editor,
+    style_manager::{StyleManagerWindow, StyleTarget},
+};
 use crate::{
     ass::{AssColor, AssRenderer, AssStyle, ENCODINGS, Rendered, standard_format},
     theme::{ACCENT, BG, BORDER, PANEL, PANEL_HI, TEXT, TEXT_DIM, UI_FONT},
@@ -49,8 +53,49 @@ enum ColorField {
     Back,
 }
 
+/// Who applied the edit, and therefore where it is committed.
+#[derive(Clone)]
+pub(super) enum StyleEditorOwner {
+    Manager(WeakEntity<StyleManagerWindow>),
+    Editor(WeakEntity<Editor>),
+}
+
+impl StyleEditorOwner {
+    fn style_usage(&self, name: &str, cx: &App) -> usize {
+        match self {
+            Self::Manager(manager) => manager
+                .read_with(cx, |manager, cx| manager.style_usage(name, cx))
+                .unwrap_or(0),
+            Self::Editor(editor) => editor
+                .read_with(cx, |editor, _| editor.style_usage(name))
+                .unwrap_or(0),
+        }
+    }
+
+    fn commit_style(
+        &self,
+        target: StyleTarget,
+        style: AssStyle,
+        retarget: bool,
+        cx: &mut App,
+    ) -> Result<(), SharedString> {
+        match self {
+            Self::Manager(manager) => manager
+                .update(cx, |manager, cx| {
+                    manager.commit_style(target, style, retarget, cx)
+                })
+                .unwrap_or_else(|_| Err("The style manager is closed".into())),
+            Self::Editor(editor) => editor
+                .update(cx, |editor, cx| {
+                    editor.commit_current_style(target, style, retarget, cx)
+                })
+                .unwrap_or_else(|_| Err("The subtitle editor is closed".into())),
+        }
+    }
+}
+
 pub(super) struct StyleEditorWindow {
-    manager: WeakEntity<StyleManagerWindow>,
+    owner: StyleEditorOwner,
     target: StyleTarget,
     format: Vec<String>,
     working: AssStyle,
@@ -186,7 +231,7 @@ fn field_index(field: ColorField) -> usize {
 
 impl StyleEditorWindow {
     pub(super) fn new(
-        manager: WeakEntity<StyleManagerWindow>,
+        owner: StyleEditorOwner,
         target: StyleTarget,
         working: AssStyle,
         format: Vec<String>,
@@ -331,7 +376,7 @@ impl StyleEditorWindow {
         ];
 
         Self {
-            manager,
+            owner,
             target,
             format,
             working,
@@ -461,10 +506,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
             .is_some_and(|old| !old.eq_ignore_ascii_case(&new_name));
         if renamed && !self.target.is_storage() && self.rename_prompt.is_none() {
             let old = old_name.unwrap_or_default();
-            let used = self
-                .manager
-                .read_with(cx, |manager, cx| manager.style_usage(&old, cx))
-                .unwrap_or(0);
+            let used = self.owner.style_usage(&old, cx);
             if used > 0 {
                 self.rename_prompt = Some(close);
                 cx.notify();
@@ -475,11 +517,11 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
     }
 
     fn commit(&mut self, close: bool, retarget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.manager.update(cx, |manager, cx| {
-            manager.commit_style(self.target.clone(), self.working.clone(), retarget, cx)
-        });
+        let result =
+            self.owner
+                .commit_style(self.target.clone(), self.working.clone(), retarget, cx);
         match result {
-            Ok(Ok(())) => {
+            Ok(()) => {
                 let name = self.working.name().to_string();
                 self.target = if self.target.is_storage() {
                     StyleTarget::Storage(name)
@@ -494,14 +536,9 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                     cx.notify();
                 }
             }
-            Ok(Err(message)) => {
+            Err(message) => {
                 self.rename_prompt = None;
                 self.error = Some(message);
-                cx.notify();
-            }
-            Err(_) => {
-                self.rename_prompt = None;
-                self.error = Some("The style manager is closed".into());
                 cx.notify();
             }
         }
@@ -955,6 +992,50 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
         area = area.child(canvas);
         area
     }
+}
+
+/// Opens the style editor window centred on `window`, owned by the caller.
+pub(super) fn open_style_editor(
+    owner: StyleEditorOwner,
+    target: StyleTarget,
+    working: AssStyle,
+    format: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> anyhow::Result<WindowHandle<StyleEditorWindow>> {
+    const EDITOR_W: f32 = 760.;
+    const EDITOR_H: f32 = 760.;
+    let parent = window.bounds();
+    let x = f32::from(parent.origin.x) + (f32::from(parent.size.width) - EDITOR_W) / 2.0;
+    let y = f32::from(parent.origin.y) + (f32::from(parent.size.height) - EDITOR_H) / 2.0;
+    let bounds = Bounds {
+        origin: Point {
+            x: px(x.max(0.0)),
+            y: px(y.max(0.0)),
+        },
+        size: Size {
+            width: px(EDITOR_W),
+            height: px(EDITOR_H),
+        },
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Style Editor".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Dialog,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let fonts = cx.text_system().all_font_names();
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| StyleEditorWindow::new(owner, target, working, format, fonts, window, cx))
+    })
 }
 
 /// Classic transparency checkerboard, painted beneath the libass overlay.

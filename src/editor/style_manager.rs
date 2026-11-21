@@ -8,7 +8,10 @@ use gpui_kit::{
     WindowKind, WindowOptions, div, prelude::*, px, rgb, rgba,
 };
 
-use super::{Editor, style_editor::StyleEditorWindow};
+use super::{
+    Editor,
+    style_editor::{StyleEditorOwner, StyleEditorWindow, open_style_editor},
+};
 use crate::{
     ass::{
         AssStyle, AssStyleSet, StyleCatalog, StyleMove, catalog_dir, list_catalogs,
@@ -44,6 +47,47 @@ impl StyleTarget {
             _ => None,
         }
     }
+}
+
+/// Validates an edit to one of the script's styles and returns the updated set
+/// plus the old/new name pair when dialogue lines should follow a rename.
+pub(super) fn edit_current_style(
+    set: &AssStyleSet,
+    target: &StyleTarget,
+    style: AssStyle,
+    retarget: bool,
+) -> Result<(AssStyleSet, Option<(String, String)>), SharedString> {
+    let name = style.name().trim().to_string();
+    if name.is_empty() {
+        return Err("The style name cannot be empty".into());
+    }
+    let mut style = style;
+    style.set_name(&name);
+    let original = target.original().cloned();
+
+    let mut set = set.clone();
+    let index = original.as_ref().and_then(|old| set.find(old));
+    if set.styles.iter().enumerate().any(|(existing, style)| {
+        existing != index.unwrap_or(usize::MAX) && style.name().eq_ignore_ascii_case(&name)
+    }) {
+        return Err("There is already a style with this name. Please choose another name.".into());
+    }
+
+    let style = style.rebased(&set.format);
+    match index {
+        Some(index) => set.styles[index] = style,
+        None => set.styles.push(style),
+    }
+
+    let rename = retarget
+        .then(|| {
+            original
+                .as_deref()
+                .filter(|old| !old.eq_ignore_ascii_case(&name))
+                .map(|old| (old.to_string(), name.clone()))
+        })
+        .flatten();
+    Ok((set, rename))
 }
 
 #[derive(Clone)]
@@ -757,31 +801,7 @@ impl StyleManagerWindow {
             return Ok(());
         }
 
-        let mut set = self.current.clone();
-        let index = original.as_ref().and_then(|old| set.find(old));
-        if set.styles.iter().enumerate().any(|(existing, style)| {
-            existing != index.unwrap_or(usize::MAX) && style.name().eq_ignore_ascii_case(&name)
-        }) {
-            return Err(
-                "There is already a style with this name. Please choose another name.".into(),
-            );
-        }
-
-        let style = style.rebased(&set.format);
-        match index {
-            Some(index) => set.styles[index] = style,
-            None => set.styles.push(style),
-        }
-
-        let rename = retarget
-            .then(|| {
-                original
-                    .as_deref()
-                    .filter(|old| !old.eq_ignore_ascii_case(&name))
-                    .map(|old| (old.to_string(), name.clone()))
-            })
-            .flatten();
-
+        let (set, rename) = edit_current_style(&self.current, &target, style, retarget)?;
         self.apply_current(&set, rename, cx);
         self.current_sel = Some(name);
         cx.notify();
@@ -805,41 +825,8 @@ impl StyleManagerWindow {
             }
             self.editor_window = None;
         }
-        const EDITOR_W: f32 = 760.;
-        const EDITOR_H: f32 = 760.;
-        let parent = window.bounds();
-        let x = f32::from(parent.origin.x) + (f32::from(parent.size.width) - EDITOR_W) / 2.0;
-        let y = f32::from(parent.origin.y) + (f32::from(parent.size.height) - EDITOR_H) / 2.0;
-        let bounds = Bounds {
-            origin: Point {
-                x: px(x.max(0.0)),
-                y: px(y.max(0.0)),
-            },
-            size: Size {
-                width: px(EDITOR_W),
-                height: px(EDITOR_H),
-            },
-        };
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Style Editor".into()),
-                appears_transparent: true,
-                ..Default::default()
-            }),
-            focus: true,
-            show: true,
-            kind: WindowKind::Dialog,
-            is_resizable: false,
-            is_minimizable: false,
-            ..Default::default()
-        };
-        let manager = cx.weak_entity();
-        let fonts = cx.text_system().all_font_names();
-        let result = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| StyleEditorWindow::new(manager, target, working, format, fonts, window, cx))
-        });
-        match result {
+        let owner = StyleEditorOwner::Manager(cx.weak_entity());
+        match open_style_editor(owner, target, working, format, window, cx) {
             Ok(handle) => self.editor_window = Some(handle),
             Err(error) => {
                 self.error = Some(format!("Could not open the style editor: {error:#}").into());
@@ -1257,7 +1244,7 @@ impl Render for StyleManagerWindow {
     }
 }
 
-fn tool_button(
+pub(super) fn tool_button(
     id: (&'static str, usize),
     label: impl Into<SharedString>,
     enabled: bool,

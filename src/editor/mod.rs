@@ -35,7 +35,10 @@ use crate::{
     subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
+    ui::{Dropdown, DropdownChanged},
 };
+use cue_toolbar::CueColorPopup;
+use style_editor::StyleEditorWindow;
 use style_manager::StyleManagerWindow;
 
 use properties::PropertiesWindow;
@@ -43,6 +46,7 @@ use properties::PropertiesWindow;
 mod commands;
 mod controls;
 mod cue_editor;
+mod cue_toolbar;
 mod panels;
 mod properties;
 mod style_editor;
@@ -82,8 +86,16 @@ pub struct Editor {
     properties_window: Option<WindowHandle<PropertiesWindow>>,
     /// The modeless Style Manager, while it is open.
     style_manager_window: Option<WindowHandle<StyleManagerWindow>>,
+    /// The Style Editor opened from the cue toolbar's Edit button.
+    style_editor_window: Option<WindowHandle<StyleEditorWindow>>,
     /// The style catalog the manager last selected.
     style_catalog: String,
+    /// The cue toolbar's style selector.
+    pub(super) cue_style_dropdown: Entity<Dropdown>,
+    /// The style names last handed to the selector, so it only rebuilds on changes.
+    pub(super) cue_style_names: Vec<String>,
+    /// The inline colour picker, while it is open.
+    pub(super) cue_color_popup: Option<CueColorPopup>,
     /// A style change rewrote cue text; reload the cue editor on the next render.
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
@@ -148,6 +160,13 @@ impl Editor {
         });
         let _cue_editor_events = cx.subscribe(&cue_editor, Self::on_cue_editor_event);
 
+        let cue_style_dropdown = cx.new(|cx| Dropdown::new(Arc::new(Vec::new()), None, cx));
+        cx.subscribe(
+            &cue_style_dropdown,
+            |this, _, change: &DropdownChanged, cx| this.on_cue_style_changed(change, cx),
+        )
+        .detach();
+
         // Dialog windows clear their handle here when closed, so a later open
         // creates a fresh one instead of trying to activate a dead window.
         let weak = cx.weak_entity();
@@ -165,6 +184,13 @@ impl Editor {
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
                     editor.style_manager_window = None;
+                    cx.notify();
+                }
+                if editor
+                    .style_editor_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.style_editor_window = None;
                     cx.notify();
                 }
             });
@@ -185,7 +211,11 @@ impl Editor {
             open_menu: None,
             properties_window: None,
             style_manager_window: None,
+            style_editor_window: None,
             style_catalog: "Default".to_string(),
+            cue_style_dropdown,
+            cue_style_names: Vec::new(),
+            cue_color_popup: None,
             cue_editor_stale: false,
             video_display_size: None,
             play_ticker_gen: 0,
@@ -724,6 +754,7 @@ impl Render for Editor {
         // building the tree, so the overlay element carries this frame's bitmap.
         self.sync_ass(window);
         self.update_overlay(window, &layout);
+        self.sync_cue_style_dropdown(cx);
 
         let controls = div()
             .w_full()
@@ -802,6 +833,7 @@ impl Render for Editor {
                             // The editor stays docked at the bottom of the pane,
                             // directly above the table.
                             .child(div().flex_1().min_h(px(0.)))
+                            .child(self.cue_controls(cx))
                             .child(self.cue_editor_panel()),
                     ),
             )
