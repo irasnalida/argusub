@@ -735,7 +735,7 @@ impl Render for Editor {
             .child(self.transport(cx));
         // Native video surfaces are composited above GPUI's base content, so
         // the pinned controls have to be painted as a deferred overlay. They
-        // draw above the subtitle overlay, which is deferred with priority 0.
+        // draw above the video and the visual tools, which defer at priority 0.
         let controls = if layout.pin_bar {
             deferred(controls).priority(1).into_any_element()
         } else {

@@ -137,7 +137,9 @@ impl Editor {
         if let Some(surface) = &player {
             video_box = video_box
                 .child(gpui_video::video(surface))
-                .child(deferred(self.visual_overlay(layout.video, cx)).priority(1));
+                // Priority 0 keeps the tools on the overlay surface (above the
+                // native video) but below menus, popovers and pinned controls.
+                .child(deferred(self.visual_overlay(layout.video, cx)));
         } else {
             video_box = video_box.child(
                 div()
