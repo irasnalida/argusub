@@ -11,6 +11,7 @@ use gpui_kit::{
 use std::collections::BTreeSet;
 
 use crate::{
+    ocr::OcrArea,
     subtitles::{Cue, active_cue},
     theme::*,
     trace::trace,
@@ -18,6 +19,7 @@ use crate::{
 
 use super::{
     Editor,
+    ocr_tool::OcrDragState,
     vector_clip::{self, VectorInteraction, VectorMode},
     visual_tool::{
         self, ClipDrag, ClipDragKind, DragState, FeatureKind, LineClip, LineGeometry,
@@ -239,6 +241,7 @@ impl Editor {
             VisualTool::Scale,
             VisualTool::Clip,
             VisualTool::ClipVector,
+            VisualTool::OcrCrop,
         ];
         let enabled = self.player.is_some();
         let mut strip = div()
@@ -297,20 +300,7 @@ impl Editor {
             );
         }
 
-        // Aegisub's remaining tools are not ported yet.
-        for _ in 0..1 {
-            strip = strip.child(
-                div()
-                    .w(px(TOOL_BUTTON))
-                    .h(px(TOOL_BUTTON))
-                    .flex_none()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(PANEL_HI))
-                    .opacity(0.35),
-            );
-        }
+        // All left-toolbar slots are implemented.
         strip
     }
 
@@ -322,6 +312,7 @@ impl Editor {
         self.visual_drag = None;
         self.visual_hold = None;
         self.visual_clip = None;
+        self.ocr_drag = None;
         self.visual_hover = None;
         if tool == VisualTool::ClipVector {
             self.refresh_vector_clip();
@@ -402,6 +393,7 @@ impl Editor {
         let vector = (tool == VisualTool::ClipVector)
             .then(|| self.vector_view(hover))
             .flatten();
+        let crop = self.ocr_drag.map(|drag| (drag.start, drag.current));
         let active = match tool {
             VisualTool::Cross | VisualTool::Drag => {
                 hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer))
@@ -411,7 +403,9 @@ impl Editor {
                     .filter(|pointer| visual_tool::hit_origin(*pointer, view.origin))
                     .map(|_| (view.cue_id, FeatureKind::Origin))
             }),
-            VisualTool::Scale | VisualTool::Clip | VisualTool::ClipVector => None,
+            VisualTool::Scale | VisualTool::Clip | VisualTool::ClipVector | VisualTool::OcrCrop => {
+                None
+            }
         };
 
         let readout = if matches!(tool, VisualTool::Cross | VisualTool::Drag) {
@@ -449,6 +443,7 @@ impl Editor {
         let interaction_active = self.visual_drag.is_some()
             || self.visual_hold.is_some()
             || self.visual_clip.is_some()
+            || self.ocr_drag.is_some()
             || self.vector_interaction_active();
         let cursor = if tool == VisualTool::Cross {
             CursorStyle::Crosshair
@@ -495,6 +490,7 @@ impl Editor {
                                 scale,
                                 clip,
                                 vector,
+                                crop,
                                 hover,
                                 active,
                             },
@@ -550,7 +546,9 @@ impl Editor {
         self.visual_shift = event.modifiers.shift;
         let changed = self.visual_hover != Some(local);
         self.visual_hover = Some(local);
-        if self.vector_interaction_active() {
+        if self.ocr_drag.is_some() {
+            self.update_ocr_drag(local, cx);
+        } else if self.vector_interaction_active() {
             self.update_vector(local, cx);
         } else if self.visual_clip.is_some() {
             self.update_clip(local, cx);
@@ -592,7 +590,69 @@ impl Editor {
             VisualTool::Scale => self.start_scale(local, cx),
             VisualTool::Clip => self.start_clip(local, cx),
             VisualTool::ClipVector => self.start_vector(local, event, cx),
+            VisualTool::OcrCrop => self.start_ocr_drag(local, event, cx),
         }
+    }
+
+    /// Starts a crop box for OCR. Shift marks it as an overwrite of the anchor
+    /// cue.
+    fn start_ocr_drag(
+        &mut self,
+        local: visual_tool::Point,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let point =
+            visual_tool::Point::new(local.x.clamp(0.0, display.0), local.y.clamp(0.0, display.1));
+        self.ocr_drag = Some(OcrDragState {
+            start: point,
+            current: point,
+            overwrite: event.modifiers.shift,
+        });
+        cx.notify();
+    }
+
+    fn update_ocr_drag(&mut self, local: visual_tool::Point, cx: &mut Context<Self>) {
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        if let Some(drag) = &mut self.ocr_drag {
+            drag.current = visual_tool::Point::new(
+                local.x.clamp(0.0, display.0),
+                local.y.clamp(0.0, display.1),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Ends a crop drag and sends the selected region to Gemini.
+    fn finish_ocr_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.ocr_drag.take() else {
+            return;
+        };
+        let Some(display) = self.video_display_size else {
+            return;
+        };
+        let x0 = drag.start.x.min(drag.current.x);
+        let y0 = drag.start.y.min(drag.current.y);
+        let x1 = drag.start.x.max(drag.current.x);
+        let y1 = drag.start.y.max(drag.current.y);
+        if x1 - x0 < 10.0 || y1 - y0 < 10.0 || display.0 <= 0.0 || display.1 <= 0.0 {
+            self.status = "Draw a larger OCR crop".into();
+            cx.notify();
+            return;
+        }
+        let area = OcrArea {
+            x: (x0 / display.0).clamp(0.0, 1.0),
+            y: (y0 / display.1).clamp(0.0, 1.0),
+            w: ((x1 - x0) / display.0).clamp(0.0, 1.0),
+            h: ((y1 - y0) / display.1).clamp(0.0, 1.0),
+        };
+        self.start_ocr(area, drag.overwrite, cx);
+        cx.notify();
     }
 
     /// Starts dragging a position handle in the Drag tool.
@@ -972,6 +1032,9 @@ impl Editor {
     }
 
     fn on_visual_up(&mut self, cx: &mut Context<Self>) {
+        if self.ocr_drag.is_some() {
+            self.finish_ocr_drag(cx);
+        }
         if self.vector_interaction_active() {
             self.finish_vector(cx);
         }
@@ -996,6 +1059,7 @@ impl Editor {
         if self.visual_drag.is_none()
             && self.visual_hold.is_none()
             && self.visual_clip.is_none()
+            && self.ocr_drag.is_none()
             && !self.vector_interaction_active()
             && self.visual_hover.take().is_some()
         {
@@ -1433,7 +1497,9 @@ fn register_drag_listeners(
         let _ = weak_move.update(cx, |editor, cx| {
             editor.visual_hover = Some(local);
             editor.visual_shift = event.modifiers.shift;
-            if editor.vector_interaction_active() {
+            if editor.ocr_drag.is_some() {
+                editor.update_ocr_drag(local, cx);
+            } else if editor.vector_interaction_active() {
                 editor.update_vector(local, cx);
             } else if editor.visual_clip.is_some() {
                 editor.update_clip(local, cx);
@@ -1463,6 +1529,7 @@ struct VisualPaint<'a> {
     scale: Option<ScaleView>,
     clip: Option<ClipView>,
     vector: Option<VectorView>,
+    crop: Option<(visual_tool::Point, visual_tool::Point)>,
     hover: Option<visual_tool::Point>,
     active: Option<(u64, FeatureKind)>,
 }
@@ -1476,6 +1543,7 @@ fn paint_visual(bounds: Bounds<Pixels>, paint: &VisualPaint, window: &mut Window
     let scale = paint.scale;
     let clip = paint.clip;
     let vector = paint.vector.as_ref();
+    let crop = paint.crop;
     let hover = paint.hover;
     let active = paint.active;
     match tool {
@@ -1551,6 +1619,11 @@ fn paint_visual(bounds: Bounds<Pixels>, paint: &VisualPaint, window: &mut Window
         VisualTool::ClipVector => {
             if let Some(view) = vector {
                 paint_vector(bounds, view, hover, window);
+            }
+        }
+        VisualTool::OcrCrop => {
+            if let Some((start, end)) = crop {
+                paint_ocr_crop(bounds, start, end, window);
             }
         }
     }
@@ -2315,6 +2388,23 @@ fn paint_vector(
     }
 }
 
+fn paint_ocr_crop(
+    bounds: Bounds<Pixels>,
+    start: visual_tool::Point,
+    end: visual_tool::Point,
+    window: &mut Window,
+) {
+    let rect = Rect::new(start, end);
+    paint_screen_rect(bounds, rect.min, rect.max, rgba(0xfbbf2422), window);
+    let outline = [
+        rect.min,
+        visual_tool::Point::new(rect.max.x, rect.min.y),
+        rect.max,
+        visual_tool::Point::new(rect.min.x, rect.max.y),
+    ];
+    paint_dashed_polyline(bounds, &outline, rgb(0xfbbf24), window);
+}
+
 fn signed_area(points: &[visual_tool::Point]) -> f32 {
     let mut area = 0.0;
     for index in 0..points.len() {
@@ -2755,6 +2845,18 @@ fn paint_tool_icon(tool: VisualTool, bounds: Bounds<Pixels>, window: &mut Window
             path.line_to(point(cx + 4.0, cy + 7.0));
             path.line_to(point(cx - 5.0, cy + 5.0));
             path.close();
+        }
+        VisualTool::OcrCrop => {
+            // A dashed crop frame with text lines inside.
+            path.move_to(point(cx - 8.0, cy - 6.0));
+            path.line_to(point(cx + 8.0, cy - 6.0));
+            path.line_to(point(cx + 8.0, cy + 6.0));
+            path.line_to(point(cx - 8.0, cy + 6.0));
+            path.close();
+            path.move_to(point(cx - 5.0, cy - 2.0));
+            path.line_to(point(cx + 5.0, cy - 2.0));
+            path.move_to(point(cx - 5.0, cy + 1.5));
+            path.line_to(point(cx + 3.0, cy + 1.5));
         }
     }
     if let Ok(path) = path.build() {

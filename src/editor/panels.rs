@@ -2,7 +2,7 @@
 //! not implemented yet.
 
 use gpui_kit::{
-    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, div, prelude::*, px, rgb,
+    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
 };
 
 use crate::theme::*;
@@ -36,9 +36,64 @@ pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl Into
 }
 
 impl Editor {
-    /// The top strip: the vector clip edit modes while that tool is active,
-    /// otherwise the usual placeholder buttons.
-    pub(super) fn top_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The top strip: the vector clip edit modes or OCR hint while those tools
+    /// are active, otherwise the usual placeholder buttons.
+    pub(super) fn top_toolbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.visual_tool == VisualTool::OcrCrop {
+            return div()
+                .id("top-toolbar")
+                .h(px(TOOLBAR_H))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .bg(rgb(PANEL))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(ACCENT))
+                        .child("OCR Crop"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child("Drag a box around the text · Shift-drag replaces the selected cue"),
+                )
+                .child(
+                    div()
+                        .id("ocr-settings")
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(PANEL_HI))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .cursor_pointer()
+                        .hover(|style| style.border_color(rgb(ACCENT)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.open_settings(window, cx)
+                            }),
+                        )
+                        .child("Gemini Settings..."),
+                )
+                .into_any_element();
+        }
+
         if self.visual_tool != VisualTool::ClipVector {
             return placeholder_toolbar(
                 "top-toolbar",

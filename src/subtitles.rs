@@ -55,6 +55,20 @@ pub struct Cue {
 }
 
 impl Cue {
+    /// A generated cue, used by OCR and other tools.
+    pub fn new(id: u64, start_ms: u64, end_ms: u64, text: impl Into<String>) -> Self {
+        Self {
+            id,
+            start_ms,
+            end_ms,
+            text: text.into(),
+            translation: String::new(),
+            style: DEFAULT_STYLE_NAME.to_string(),
+            prefix: String::new(),
+            ass: None,
+        }
+    }
+
     /// Text the cue editor shows for `field`: the source field includes the
     /// leading override blocks, so visual tools' tags are visible and editable.
     pub fn editor_text(&self, field: CueField) -> String {

@@ -13,7 +13,7 @@ mod sw_cache;
 pub(crate) mod timing;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -55,6 +55,32 @@ pub struct ColorInfo {
     pub bt709: bool,
     /// Luma and chroma use the full (JPEG) range instead of the studio range.
     pub full_range: bool,
+}
+
+/// A decoded frame copied out of a short-lived software decoder, used for OCR
+/// snapshots.
+#[derive(Clone)]
+pub struct CapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Arc<Vec<u8>>,
+}
+
+/// Decodes the frame nearest to `at_ms` without touching the running player.
+pub fn capture_frame(path: &Path, at_ms: u64) -> Result<CapturedFrame> {
+    let mut engine = SwCacheEngine::new(path, (0, 0))?;
+    let target_us = (at_ms as i64).saturating_mul(1_000);
+    let frame_index =
+        pts_us_to_frame(target_us, engine.fps).min(engine.frame_count.saturating_sub(1));
+    let shared = Shared::new((0, 0));
+    let frame = engine
+        .get_or_decode_frame(frame_index, &shared)?
+        .context("the video has no decodable frame")?;
+    Ok(CapturedFrame {
+        width: frame.width,
+        height: frame.height,
+        bgra: frame.bgra,
+    })
 }
 
 /// State GPUI's thread and the playback session share.

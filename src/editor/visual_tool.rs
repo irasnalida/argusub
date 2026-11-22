@@ -32,6 +32,8 @@ pub(super) enum VisualTool {
     Clip,
     /// Clip the line to an editable vector shape.
     ClipVector,
+    /// Draw a crop box and OCR it with Gemini.
+    OcrCrop,
 }
 
 impl VisualTool {
@@ -44,6 +46,7 @@ impl VisualTool {
             Self::Scale => "Scale",
             Self::Clip => "Clip",
             Self::ClipVector => "Vector Clip",
+            Self::OcrCrop => "OCR Crop",
         }
     }
 

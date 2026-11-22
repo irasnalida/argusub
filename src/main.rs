@@ -1,6 +1,8 @@
 mod actions;
 mod ass;
 mod editor;
+mod ocr;
+mod secrets;
 mod subtitles;
 mod theme;
 mod trace;
@@ -35,6 +37,7 @@ fn main() {
             KeyBinding::new("space", TogglePlay, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-shift-o", OpenSubtitles, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-,", OpenSettings, Some("SubtitleEditor")),
             // Registered after the base editor's own bindings so it outranks the
             // editor's `ctrl-e` -> MoveEnd at the same depth.
             KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor")),

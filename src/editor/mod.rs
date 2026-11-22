@@ -48,8 +48,10 @@ mod commands;
 mod controls;
 mod cue_editor;
 mod cue_toolbar;
+mod ocr_tool;
 mod panels;
 mod properties;
+mod settings;
 mod style_editor;
 mod style_manager;
 mod table;
@@ -115,6 +117,8 @@ pub struct Editor {
     style_manager_window: Option<WindowHandle<StyleManagerWindow>>,
     /// The Style Editor opened from the cue toolbar's Edit button.
     style_editor_window: Option<WindowHandle<StyleEditorWindow>>,
+    /// The Settings window, while it is open.
+    pub(in crate::editor) settings_window: Option<WindowHandle<settings::SettingsWindow>>,
     /// The style catalog the manager last selected.
     style_catalog: String,
     /// The cue toolbar's style selector.
@@ -141,6 +145,8 @@ pub struct Editor {
     /// The vector clip tool's edit mode and current spline.
     pub(in crate::editor) vector_mode: vector_clip::VectorMode,
     pub(in crate::editor) vector_clip: Option<vector_clip::VectorClipState>,
+    /// The OCR crop box currently being dragged.
+    pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
     /// Where the video sits in window coordinates, recorded by its overlay.
     pub(super) visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
     play_ticker_gen: u64,
@@ -233,6 +239,13 @@ impl Editor {
                     editor.style_editor_window = None;
                     cx.notify();
                 }
+                if editor
+                    .settings_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.settings_window = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -252,6 +265,7 @@ impl Editor {
             properties_window: None,
             style_manager_window: None,
             style_editor_window: None,
+            settings_window: None,
             style_catalog: "Default".to_string(),
             cue_style_dropdown,
             cue_style_names: Vec::new(),
@@ -266,6 +280,7 @@ impl Editor {
             visual_clip: None,
             vector_mode: vector_clip::VectorMode::default(),
             vector_clip: None,
+            ocr_drag: None,
             visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
             play_until_ms: None,
@@ -325,6 +340,7 @@ impl Editor {
                 self.visual_hold = None;
                 self.visual_clip = None;
                 self.vector_clip = None;
+                self.ocr_drag = None;
                 self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
                 self.ass_script = Arc::new(String::new());
@@ -398,6 +414,7 @@ impl Editor {
                 self.visual_hold = None;
                 self.visual_clip = None;
                 self.vector_clip = None;
+                self.ocr_drag = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);
@@ -780,6 +797,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_play_current_line))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
+            .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_toggle_cue_field))
             .relative()
             .size_full()
@@ -789,7 +807,7 @@ impl Render for Editor {
             .text_color(rgb(TEXT))
             .font_family(UI_FONT)
             .child(self.titlebar(window, cx))
-            .child(self.top_toolbar(cx))
+            .child(self.top_toolbar(window, cx))
             .child(
                 div()
                     .w_full()

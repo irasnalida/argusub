@@ -11,6 +11,7 @@ actions!(
         PlayCurrentLine,
         OpenFile,
         OpenSubtitles,
+        OpenSettings,
         ToggleCueField
     ]
 );
