@@ -250,6 +250,12 @@ impl Editor {
         })
         .detach();
 
+        // Aegisub always has a subtitle file open. Start with a blank one so
+        // visual tools and OCR have a script header and Default style even
+        // when the user only opens a video.
+        let blank = ass::AssScript::new_file(384, 288);
+        let blank_script = Arc::new(blank.render(&[], false));
+
         Self {
             focus: cx.focus_handle(),
             player: None,
@@ -289,16 +295,16 @@ impl Editor {
             muted: false,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
-            ass_script: Arc::new(String::new()),
+            ass_script: blank_script,
             ass_full_text: None,
             ass_last_visible_text: None,
             ass_rendered_at: None,
-            ass_load_state: AssLoadState::Stale,
-            ass_script_gen: 0,
+            ass_load_state: AssLoadState::Full,
+            ass_script_gen: 1,
             ass_script_applied: 0,
-            ass_generated: false,
-            ass_builder: None,
-            ass_play_res: (0, 0),
+            ass_generated: true,
+            ass_builder: Some(blank),
+            ass_play_res: (384, 288),
         }
     }
 
@@ -365,6 +371,21 @@ impl Editor {
                         self.open_subtitles(sibling, window, cx);
                         break;
                     }
+                }
+                // Opening a video without a sibling subtitle still leaves the
+                // blank file Aegisub-style, so OCR and visual tools have a
+                // script and a Default style.
+                if self.ass_builder.is_none() {
+                    let blank = ass::AssScript::new_file(384, 288);
+                    self.ass_script = Arc::new(blank.render(&[], false));
+                    self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                    self.ass_builder = Some(blank);
+                    self.ass_generated = true;
+                    self.ass_play_res = (384, 288);
+                    self.ass_load_state = AssLoadState::Full;
+                    self.ass_full_text = None;
+                    self.ass_last_visible_text = None;
+                    self.ass_rendered_at = None;
                 }
                 self.load_cue_editor(window, cx);
                 self.notify_style_manager(cx);
@@ -654,10 +675,15 @@ impl Editor {
             && let Some(player) = &self.player
         {
             let size = player.video_size();
-            if size.0 > 0 && size.1 > 0 && size != self.ass_play_res && !self.cues.is_empty() {
+            if size.0 > 0 && size.1 > 0 && size != self.ass_play_res {
                 trace!("script: rebuilt for {}x{}", size.0, size.1);
                 self.ass_play_res = size;
-                self.ass_builder = Some(ass::AssScript::default_for(size.0, size.1));
+                self.ass_builder = Some(if self.cues.is_empty() {
+                    // Aegisub's blank new file keeps its own Default style.
+                    ass::AssScript::new_file(size.0, size.1)
+                } else {
+                    ass::AssScript::default_for(size.0, size.1)
+                });
                 self.ass_full_text = None;
                 self.ass_last_visible_text = None;
                 self.ass_rendered_at = None;

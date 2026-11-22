@@ -1,6 +1,8 @@
 //! Crop OCR: capture the current frame, send the selected region to Gemini,
 //! and write the recognized text and translation into a cue.
 
+use std::sync::Arc;
+
 use anyhow::Context as _;
 use gpui_kit::{AppContext, Context};
 
@@ -21,6 +23,36 @@ pub(super) struct OcrDragState {
 }
 
 impl Editor {
+    /// Creates the default ASS script for a video that has no subtitle file, so
+    /// a newly inserted OCR cue has a track to render.
+    fn ensure_ass_builder(&mut self) {
+        let (width, height) = self
+            .player
+            .as_ref()
+            .map(|player| player.video_size())
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .unwrap_or((384, 288));
+        let needs_builder = self.ass_builder.is_none()
+            || (self.ass_generated && self.cues.is_empty() && self.ass_play_res != (width, height));
+        if !needs_builder {
+            return;
+        }
+        let builder = if self.cues.is_empty() {
+            crate::ass::AssScript::new_file(width, height)
+        } else {
+            crate::ass::AssScript::default_for(width, height)
+        };
+        self.ass_script = Arc::new(builder.render(&self.cues, false));
+        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        self.ass_builder = Some(builder);
+        self.ass_generated = true;
+        self.ass_play_res = (width, height);
+        self.ass_full_text = None;
+        self.ass_last_visible_text = None;
+        self.ass_rendered_at = None;
+        self.ass_load_state = super::AssLoadState::Full;
+    }
+
     /// Starts OCR for a normalized crop area. `overwrite` replaces the anchor
     /// cue instead of creating a new cue at the playhead.
     pub(super) fn start_ocr(&mut self, area: OcrArea, overwrite: bool, cx: &mut Context<Self>) {
@@ -40,6 +72,25 @@ impl Editor {
             return;
         }
 
+        // Keep the OCR frame on screen while the request runs, and make sure a
+        // script exists even when the video was opened without subtitles.
+        if let Some(player) = &self.player {
+            player.pause();
+        }
+        self.ensure_ass_builder();
+        let style = self
+            .anchor_cue()
+            .map(|cue| cue.style.clone())
+            .or_else(|| {
+                self.ass_builder.as_ref().and_then(|builder| {
+                    builder
+                        .styles()
+                        .styles
+                        .first()
+                        .map(|style| style.name().to_string())
+                })
+            })
+            .unwrap_or_else(|| crate::subtitles::DEFAULT_STYLE_NAME.to_string());
         let start_ms = self.current_ms();
         let overwrite_id = overwrite
             .then(|| self.anchor_cue().map(|cue| cue.id))
@@ -63,8 +114,9 @@ impl Editor {
                     .iter()
                     .position(|cue| cue.start_ms > start_ms)
                     .unwrap_or(self.cues.len());
-                self.cues
-                    .insert(index, Cue::new(id, start_ms, end_ms, "Scanning..."));
+                let mut cue = Cue::new(id, start_ms, end_ms, "Scanning...");
+                cue.style = style;
+                self.cues.insert(index, cue);
                 self.selected_ids.clear();
                 self.selected_ids.insert(id);
                 self.anchor_id = Some(id);

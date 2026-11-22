@@ -57,7 +57,7 @@ impl Editor {
                 .justify_center()
                 .text_size(px(ROW_FONT_SIZE))
                 .text_color(rgb(TEXT_DIM))
-                .child("No subtitles loaded — open a subtitle file with Ctrl+Shift+O")
+                .child("No cues yet — draw an OCR box or open a subtitle file with Ctrl+Shift+O")
                 .into_any_element()
         } else {
             uniform_list(

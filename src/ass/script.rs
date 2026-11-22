@@ -38,6 +38,40 @@ pub struct AssScript {
 }
 
 impl AssScript {
+    /// A blank subtitle file matching Aegisub's new-file defaults: the Default
+    /// style and an event format, with no events.
+    pub fn new_file(width: u32, height: u32) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
+        let header = format!(
+            "[Script Info]\n\
+             Title: Default Aegisub file\n\
+             ScriptType: v4.00+\n\
+             WrapStyle: 0\n\
+             ScaledBorderAndShadow: yes\n\
+             PlayResX: {width}\n\
+             PlayResY: {height}\n\
+             YCbCr Matrix: None\n\
+             \n\
+             [V4+ Styles]\n\
+             Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+             Style: {DEFAULT_STYLE_NAME},Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n\
+             \n\
+             [Events]\n\
+             Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        );
+        Self {
+            header,
+            play_res: (width, height),
+            event_format: DEFAULT_EVENT_FORMAT
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect(),
+            comments: Vec::new(),
+            tail: String::new(),
+        }
+    }
+
     /// A script with one bottom-centred `Default` style, sized for `width` x `height`.
     pub fn default_for(width: u32, height: u32) -> Self {
         let width = width.max(1);
@@ -653,6 +687,20 @@ fontname: test.ttf\n";
 
         let text = script.render(&[cue], false);
         assert!(text.contains(",,{\\pos(10,20)}Hi\n"));
+    }
+
+    #[test]
+    fn new_file_uses_aegisub_defaults_and_renders_cues() {
+        let script = AssScript::new_file(640, 360);
+        assert_eq!(script.play_res(), (640, 360));
+        assert!(script.header.contains("Title: Default Aegisub file"));
+        assert!(script.header.contains(
+            "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1"
+        ));
+
+        let cue = Cue::new(1, 0, 1_000, "OCR text");
+        let text = script.render(&[cue], false);
+        assert!(text.contains("Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,OCR text"));
     }
 
     #[test]
