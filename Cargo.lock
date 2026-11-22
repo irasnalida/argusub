@@ -241,6 +241,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "encoding_rs",
  "gpui-kit",
  "gpui_video",
  "image",
@@ -248,6 +249,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "tempfile",
  "ureq",
  "windows 0.62.2",
 ]

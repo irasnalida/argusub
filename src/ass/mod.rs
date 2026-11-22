@@ -1,4 +1,4 @@
-//! ASS/SSA subtitle loading, script generation and the libass renderer.
+//! ASS/SSA subtitle loading, script generation, writing and the libass renderer.
 //!
 //! [`parse`] reads `[Events]` dialogue lines into cues for the table; [`renderer`] draws
 //! the same script over the video through libass.
@@ -6,6 +6,7 @@
 mod resample;
 mod script;
 mod style;
+pub mod write;
 
 use std::path::Path;
 
@@ -13,6 +14,7 @@ use anyhow::{Context as _, Result};
 
 pub use libass_render::{AssRenderer, Rendered};
 pub use script::AssScript;
+pub use write::{SubtitleFormat, TextEncoding, WriteOptions};
 
 #[allow(unused_imports)]
 pub use resample::{

@@ -159,19 +159,25 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let handle = window.window_handle();
+        self.request_action(super::unsaved::PendingAction::OpenVideo, window, cx);
+    }
+
+    /// Opens the video picker. Runs after the unsaved-changes prompt, if any.
+    pub(super) fn pick_video(&mut self, cx: &mut Context<Self>) {
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |editor, cx| editor.open(path, window, cx));
+                    let _ = editor.update(cx, |editor, cx| editor.open(path, window, cx));
                 });
             }
         })
@@ -184,19 +190,25 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let handle = window.window_handle();
+        self.request_action(super::unsaved::PendingAction::OpenSubtitles, window, cx);
+    }
+
+    /// Opens the subtitle picker. Runs after the unsaved-changes prompt, if any.
+    pub(super) fn pick_subtitles(&mut self, cx: &mut Context<Self>) {
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
+                    let _ = editor.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
                 });
             }
         })

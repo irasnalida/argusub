@@ -25,14 +25,17 @@ use anyhow::Context as _;
 
 use gpui_kit::base::input::EditorState;
 use gpui_kit::{
-    Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString,
-    Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
+    AnyWindowHandle, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
+    SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
 use crate::{
-    ass::{self, AssStyleSet, ResampleSettings, rename_style_in_text, resample},
+    ass::{
+        self, AssStyleSet, ResampleSettings, SubtitleFormat, TextEncoding, rename_style_in_text,
+        resample,
+    },
     subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
@@ -48,14 +51,17 @@ mod commands;
 mod controls;
 mod cue_editor;
 mod cue_toolbar;
+mod export_dialog;
 mod ocr_tool;
 mod panels;
 mod properties;
+mod save;
 mod settings;
 mod style_editor;
 mod style_manager;
 mod table;
 mod titlebar;
+mod unsaved;
 mod vector_clip;
 mod video_pane;
 mod visual_tool;
@@ -98,6 +104,8 @@ impl PlaybackSnapshot {
 
 pub struct Editor {
     pub(super) focus: FocusHandle,
+    /// The main window, used to run file dialogs and open paths later.
+    pub(super) main_window: AnyWindowHandle,
     pub(super) player: Option<VideoSurface>,
     pub(super) status: SharedString,
     pub(super) cues: Vec<Cue>,
@@ -119,6 +127,20 @@ pub struct Editor {
     style_editor_window: Option<WindowHandle<StyleEditorWindow>>,
     /// The Settings window, while it is open.
     pub(in crate::editor) settings_window: Option<WindowHandle<settings::SettingsWindow>>,
+    /// The Export dialog, while it is open.
+    export_window: Option<WindowHandle<export_dialog::ExportWindow>>,
+    /// The unsaved-changes confirmation, while it is open.
+    unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
+    /// Path of the loaded subtitle file, if any.
+    pub(super) subtitle_path: Option<PathBuf>,
+    /// Writer format matching `subtitle_path`.
+    pub(super) subtitle_format: SubtitleFormat,
+    /// Whether the cue model differs from what is on disk.
+    pub(super) modified: bool,
+    /// Set once the user allowed the main window to close.
+    pub(super) allow_close: bool,
+    /// Last encoding chosen in the Export dialog, kept for the session.
+    pub(super) export_encoding: TextEncoding,
     /// The style catalog the manager last selected.
     style_catalog: String,
     /// The cue toolbar's style selector.
@@ -246,9 +268,42 @@ impl Editor {
                     editor.settings_window = None;
                     cx.notify();
                 }
+                if editor
+                    .export_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.export_window = None;
+                    cx.notify();
+                }
+                if editor
+                    .unsaved_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.unsaved_window = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
+
+        // The caption X and Alt+F4 go through this hook. A modified document
+        // opens the confirmation dialog and the close is retried once the user
+        // has saved or discarded it.
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let (allow, modified) =
+                match weak.read_with(cx, |editor, _| (editor.allow_close, editor.modified)) {
+                    Ok(state) => state,
+                    Err(_) => return true,
+                };
+            if allow || !modified {
+                return true;
+            }
+            let _ = weak.update(cx, |editor, cx| {
+                editor.prompt_unsaved(unsaved::PendingAction::Exit, window, cx);
+            });
+            false
+        });
 
         // Aegisub always has a subtitle file open. Start with a blank one so
         // visual tools and OCR have a script header and Default style even
@@ -258,6 +313,7 @@ impl Editor {
 
         Self {
             focus: cx.focus_handle(),
+            main_window: window.window_handle(),
             player: None,
             status: "Press Ctrl+O to open a video".into(),
             cues: Vec::new(),
@@ -272,6 +328,13 @@ impl Editor {
             style_manager_window: None,
             style_editor_window: None,
             settings_window: None,
+            export_window: None,
+            unsaved_window: None,
+            subtitle_path: None,
+            subtitle_format: SubtitleFormat::Ass,
+            modified: false,
+            allow_close: false,
+            export_encoding: TextEncoding::Utf8,
             style_catalog: "Default".to_string(),
             cue_style_dropdown,
             cue_style_names: Vec::new(),
@@ -312,6 +375,27 @@ impl Editor {
     pub(super) fn anchor_cue(&self) -> Option<&Cue> {
         let id = self.anchor_id?;
         self.cues.iter().find(|cue| cue.id == id)
+    }
+
+    /// The document name shown in the title bar and save prompts.
+    pub(super) fn display_name(&self) -> SharedString {
+        self.subtitle_path
+            .as_deref()
+            .or(self.video_path.as_deref())
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .map(SharedString::from)
+            .unwrap_or_else(|| SharedString::from("Untitled"))
+    }
+
+    /// The subtitle file name, or `Untitled` when it has not been saved yet.
+    pub(super) fn subtitle_name(&self) -> SharedString {
+        self.subtitle_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .map(SharedString::from)
+            .unwrap_or_else(|| SharedString::from("Untitled"))
     }
 
     /// The cue "play current line" acts on: the line under the playhead, else
@@ -364,6 +448,9 @@ impl Editor {
                 self.cues.clear();
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                self.subtitle_path = None;
+                self.subtitle_format = SubtitleFormat::Ass;
+                self.modified = false;
 
                 for ext in ["srt", "ass", "ssa"] {
                     let sibling = path.with_extension(ext);
@@ -431,6 +518,10 @@ impl Editor {
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                self.subtitle_path = Some(path.clone());
+                self.subtitle_format =
+                    SubtitleFormat::from_path(&path).unwrap_or(SubtitleFormat::Ass);
+                self.modified = false;
                 self.visual_drag = None;
                 self.visual_hold = None;
                 self.visual_clip = None;
@@ -526,6 +617,7 @@ impl Editor {
     /// The track is marked stale even when nothing visible changed, so a later
     /// seek rebuilds from the cue model instead of trusting the old track.
     fn refresh_ass_after_edit(&mut self) {
+        self.modified = true;
         // Everything downstream rebuilds from the cue model on the next seek.
         self.ass_full_text = None;
         self.ass_load_state = AssLoadState::Stale;
@@ -824,6 +916,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_save_subtitles))
+            .on_action(cx.listener(Self::on_save_subtitles_as))
+            .on_action(cx.listener(Self::on_export_subtitles))
             .on_action(cx.listener(Self::on_toggle_cue_field))
             .relative()
             .size_full()

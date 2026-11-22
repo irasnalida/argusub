@@ -17,12 +17,17 @@ parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+# Subtitle export converts to any of the common text encodings Aegisub offers.
+encoding_rs = "0.8"
 # Gemini OCR runs on a background thread; blocking HTTP keeps the request path
 # simple and easy to cancel with the rest of the task.
 ureq = { version = "2", features = ["json"] }
 # The Gemini API key lives in Windows Credential Manager rather than a config
 # file or an environment variable.
 windows = { workspace = true, features = ["Win32_Security_Credentials", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [workspace]
 resolver = "2"

@@ -12,6 +12,9 @@ actions!(
         OpenFile,
         OpenSubtitles,
         OpenSettings,
+        SaveSubtitles,
+        SaveSubtitlesAs,
+        ExportSubtitles,
         ToggleCueField
     ]
 );

@@ -1,6 +1,14 @@
 //! Subtitle model plus SRT parsing helpers.
 
+use std::borrow::Cow;
+
 pub const DEFAULT_STYLE_NAME: &str = "Default";
+
+/// Separates the source text from its translation in bilingual files.
+///
+/// SRT files use it as an in-band convention; ASS files written by argusub use
+/// the same marker so a saved project round-trips both texts.
+pub const BILINGUAL_SEPARATOR: &str = "<tr>";
 
 /// Which text field of a cue the editor panel edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +30,24 @@ impl CueField {
         match self {
             Self::Source => Self::Translation,
             Self::Translation => Self::Source,
+        }
+    }
+}
+
+/// Which text a writer should put into a subtitle file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextChoice {
+    Source,
+    Translation,
+    Both,
+}
+
+impl TextChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Source => "Source",
+            Self::Translation => "Translation",
+            Self::Both => "Both (source <tr> translation)",
         }
     }
 }
@@ -124,6 +150,36 @@ impl Cue {
         }
         self.source_text()
     }
+
+    /// Text a writer should emit for `choice`.
+    ///
+    /// `Translation` falls back to the source for untranslated cues. `Both`
+    /// joins the two with [`BILINGUAL_SEPARATOR`] and collapses to the source
+    /// when there is no translation yet.
+    pub fn text_for(&self, choice: TextChoice) -> Cow<'_, str> {
+        match choice {
+            TextChoice::Source => Cow::Borrowed(self.source_text()),
+            TextChoice::Translation => {
+                if self.translation.is_empty() {
+                    Cow::Borrowed(self.source_text())
+                } else {
+                    Cow::Borrowed(&self.translation)
+                }
+            }
+            TextChoice::Both => {
+                if self.translation.is_empty() {
+                    Cow::Borrowed(self.source_text())
+                } else {
+                    Cow::Owned(format!(
+                        "{}{}{}",
+                        self.source_text(),
+                        BILINGUAL_SEPARATOR,
+                        self.translation
+                    ))
+                }
+            }
+        }
+    }
 }
 
 /// `HH:MM:SS,mmm` (SRT style).
@@ -170,15 +226,49 @@ pub(crate) fn parse_srt_time(raw: &str) -> Option<u64> {
     Some(h * 3_600_000 + m * 60_000 + s * 1000 + ms)
 }
 
-fn split_translation(text: &str) -> (String, String) {
+/// Splits `source<tr>translation` at the first separator, preserving the text.
+pub(crate) fn split_translation(text: &str) -> (String, String) {
     let lower = text.to_ascii_lowercase();
-    match lower.find("<tr>") {
+    match lower.find(BILINGUAL_SEPARATOR) {
         Some(index) => (
-            text[..index].trim().to_string(),
-            text[index + 4..].trim().to_string(),
+            text[..index].to_string(),
+            text[index + BILINGUAL_SEPARATOR.len()..].to_string(),
         ),
-        None => (text.trim().to_string(), String::new()),
+        None => (text.to_string(), String::new()),
     }
+}
+
+/// Converts the SRT HTML subset written by the exporter back into ASS overrides.
+fn srt_html_to_ass(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            out.push_str(after);
+            return out;
+        };
+        let tag = &after[1..end];
+        let lower = tag.to_ascii_lowercase();
+        let (name, closing) = match lower.strip_prefix('/') {
+            Some(name) => (name.trim(), true),
+            None => (lower.as_str(), false),
+        };
+        match name {
+            "b" | "i" | "u" | "s" => {
+                out.push('{');
+                out.push('\\');
+                out.push_str(name);
+                out.push(if closing { '0' } else { '1' });
+                out.push('}');
+            }
+            _ => out.push_str(&after[..=end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Parses SRT, including the `source<tr>translation` convention.
@@ -214,6 +304,8 @@ pub fn parse_srt(input: &str) -> Vec<Cue> {
         };
         let raw_text = lines.collect::<Vec<_>>().join("\n");
         let (text, translation) = split_translation(raw_text.trim());
+        let text = srt_html_to_ass(text.trim());
+        let translation = srt_html_to_ass(translation.trim());
         let id = cues.len() as u64 + 1;
         cues.push(Cue {
             id,
@@ -316,6 +408,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_srt_html_tags_into_ass_overrides() {
+        let input = "1\n00:00:01,000 --> 00:00:02,000\n<i>Hello</i> <b>world</b>\n";
+        let cues = parse_srt(input);
+        assert_eq!(cues[0].text, "{\\i1}Hello{\\i0} {\\b1}world{\\b0}");
+        assert_eq!(strip_ass_text(&cues[0].text), "Hello world");
+    }
+
+    #[test]
     fn cps_uses_rendered_text_and_rounds() {
         let mut cue = Cue {
             id: 1,
@@ -414,5 +514,19 @@ mod tests {
     fn ass_text_drops_overrides_and_drawings() {
         assert_eq!(strip_ass_text("{\\i1}Hello\\Nworld"), "Hello world");
         assert_eq!(strip_ass_text("{\\p1}m 0 0 l 10 0{\\p0}"), "");
+    }
+
+    #[test]
+    fn text_for_picks_source_translation_or_both() {
+        let mut cue = Cue::new(1, 0, 1_000, "Hello");
+        cue.translation = "Hola".to_string();
+
+        assert_eq!(cue.text_for(TextChoice::Source), "Hello");
+        assert_eq!(cue.text_for(TextChoice::Translation), "Hola");
+        assert_eq!(cue.text_for(TextChoice::Both), "Hello<tr>Hola");
+
+        cue.translation.clear();
+        assert_eq!(cue.text_for(TextChoice::Translation), "Hello");
+        assert_eq!(cue.text_for(TextChoice::Both), "Hello");
     }
 }

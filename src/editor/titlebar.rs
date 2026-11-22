@@ -38,6 +38,22 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 },
                 Sep,
                 Item {
+                    label: "Save Subtitles",
+                    shortcut: "Ctrl+S",
+                    run: |editor, _, cx| editor.save_current(cx),
+                },
+                Item {
+                    label: "Save Subtitles As...",
+                    shortcut: "Ctrl+Shift+S",
+                    run: |editor, _, cx| editor.save_as(cx),
+                },
+                Item {
+                    label: "Export Subtitles...",
+                    shortcut: "",
+                    run: |editor, window, cx| editor.open_export(window, cx),
+                },
+                Sep,
+                Item {
                     label: "Settings...",
                     shortcut: "Ctrl+,",
                     run: |editor, window, cx| editor.open_settings(window, cx),
@@ -46,7 +62,9 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Item {
                     label: "Exit",
                     shortcut: "Alt+F4",
-                    run: |_, _, cx| cx.quit(),
+                    run: |editor, window, cx| {
+                        editor.request_action(super::unsaved::PendingAction::Exit, window, cx)
+                    },
                 },
             ],
         ),
@@ -108,12 +126,9 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
 
 impl Editor {
     fn window_title(&self) -> String {
-        self.video_path
-            .as_deref()
-            .and_then(std::path::Path::file_name)
-            .and_then(|name| name.to_str())
-            .map(|name| format!("argusub — {name}"))
-            .unwrap_or_else(|| "argusub".to_string())
+        let name = self.display_name();
+        let modified = if self.modified { " *" } else { "" };
+        format!("argusub — {name}{modified}")
     }
 
     pub(super) fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

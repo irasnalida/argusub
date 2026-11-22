@@ -37,7 +37,17 @@ fn main() {
             KeyBinding::new("space", TogglePlay, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-shift-o", OpenSubtitles, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-s", SaveSubtitles, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-shift-s", SaveSubtitlesAs, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-,", OpenSettings, Some("SubtitleEditor")),
+            // The cue editor has its own key context; saving must still work
+            // while the caret is in it.
+            KeyBinding::new("ctrl-s", SaveSubtitles, Some("SubtitleEditor > Input")),
+            KeyBinding::new(
+                "ctrl-shift-s",
+                SaveSubtitlesAs,
+                Some("SubtitleEditor > Input"),
+            ),
             // Registered after the base editor's own bindings so it outranks the
             // editor's `ctrl-e` -> MoveEnd at the same depth.
             KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor")),

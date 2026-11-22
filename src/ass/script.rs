@@ -9,7 +9,8 @@ use anyhow::{Result, bail};
 
 use super::style::AssStyleSet;
 use crate::subtitles::{
-    AssCueMeta, Cue, DEFAULT_STYLE_NAME, parse_srt_time, split_ass_prefix, strip_ass_text,
+    AssCueMeta, Cue, DEFAULT_STYLE_NAME, TextChoice, parse_srt_time, split_ass_prefix,
+    split_translation, strip_ass_text,
 };
 
 /// Primary text colour in ASS `&HAABBGGRR` form: yellow.
@@ -34,7 +35,7 @@ pub struct AssScript {
     /// `Comment:` lines from the `[Events]` section, kept verbatim.
     pub(crate) comments: Vec<String>,
     /// Everything after the events section (`[Fonts]`, `[Graphics]`, ...).
-    tail: String,
+    pub(crate) tail: String,
 }
 
 impl AssScript {
@@ -340,7 +341,8 @@ impl AssScript {
                     *field = field.trim().to_string();
                 }
             }
-            let (prefix, body) = split_ass_prefix(&fields[text_index]);
+            let (prefix, rest) = split_ass_prefix(&fields[text_index]);
+            let (body, translation) = split_translation(&rest);
             let text = strip_ass_text(&body);
             let style = style_index
                 .and_then(|index| fields.get(index))
@@ -354,7 +356,7 @@ impl AssScript {
                 start_ms,
                 end_ms: end_ms.max(start_ms),
                 text,
-                translation: String::new(),
+                translation,
                 style,
                 prefix,
                 ass: Some(AssCueMeta {
@@ -384,11 +386,30 @@ impl AssScript {
     /// embedded fonts from `[Fonts]`, and later reloads must not append them to
     /// the library again.
     pub fn render(&self, cues: &[Cue], include_tail: bool) -> String {
+        self.render_with(cues, include_tail, TextChoice::Translation)
+    }
+
+    /// Renders every cue as an event using `text` as the editable text.
+    ///
+    /// Save and export use this to choose between the source, the translation,
+    /// or both (`source<tr>translation`). The overlay keeps [`Self::render`],
+    /// which prefers the translation.
+    pub fn render_with(&self, cues: &[Cue], include_tail: bool, text: TextChoice) -> String {
         let mut out = self.render_prefix();
         for cue in cues {
-            out.push_str(&self.render_event_line(cue));
+            out.push_str(&self.render_event_line_with(cue, text));
         }
         self.finish(out, include_tail)
+    }
+
+    /// Renders the complete script for export, dropping argusub/Aegisub project
+    /// metadata that does not belong in a delivered subtitle file.
+    pub fn render_export(&self, cues: &[Cue], text: TextChoice) -> String {
+        let mut out = self.render_prefix();
+        for cue in cues {
+            out.push_str(&self.render_event_line_with(cue, text));
+        }
+        self.finish_exported(out)
     }
 
     /// Renders only the cues visible at `time_ms`, end-exclusive like `active_cue`.
@@ -399,7 +420,7 @@ impl AssScript {
         let mut out = self.render_prefix();
         for cue in cues {
             if cue.start_ms <= time_ms && time_ms < cue.end_ms {
-                out.push_str(&self.render_event_line(cue));
+                out.push_str(&self.render_event_line_with(cue, TextChoice::Translation));
             }
         }
         self.finish(out, include_tail)
@@ -418,7 +439,7 @@ impl AssScript {
         out
     }
 
-    fn render_event_line(&self, cue: &Cue) -> String {
+    fn render_event_line_with(&self, cue: &Cue, text: TextChoice) -> String {
         let mut fields = match &cue.ass {
             Some(meta) if meta.fields.len() == self.event_format.len() => meta.fields.clone(),
             _ => vec![String::new(); self.event_format.len()],
@@ -434,7 +455,7 @@ impl AssScript {
                         cue.style.clone()
                     }
                 }
-                "text" => fields[index] = self.render_event_text(cue),
+                "text" => fields[index] = self.render_event_text_with(cue, text),
                 _ if cue.ass.is_none() => {
                     fields[index] = default_event_field(name).to_string();
                 }
@@ -449,9 +470,9 @@ impl AssScript {
         out
     }
 
-    fn render_event_text(&self, cue: &Cue) -> String {
+    fn render_event_text_with(&self, cue: &Cue, text: TextChoice) -> String {
         let text = cue
-            .render_text()
+            .text_for(text)
             .replace("\r\n", "\n")
             .replace('\r', "\n")
             .replace('\n', "\\N");
@@ -472,11 +493,44 @@ impl AssScript {
         }
         out
     }
+
+    fn finish_exported(&self, mut out: String) -> String {
+        let tail = export_tail(&self.tail);
+        if !tail.trim().is_empty() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(tail.trim_start());
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// The tail without project-only sections that an exported file should not carry.
+fn export_tail(tail: &str) -> String {
+    let mut out = String::with_capacity(tail.len());
+    let mut skip = false;
+    for line in tail.lines() {
+        let trimmed = line.trim();
+        if is_section_line(trimmed) {
+            skip = trimmed.eq_ignore_ascii_case("[Aegisub Project Garbage]")
+                || trimmed.eq_ignore_ascii_case("[Aegisub Extradata]");
+        }
+        if !skip {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn default_event_field(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
         "layer" => "0",
+        "marked" => "Marked=0",
         "marginl" | "marginr" | "marginv" => "0",
         _ => "",
     }
@@ -711,5 +765,52 @@ fontname: test.ttf\n";
 
         let text = script.render(&[cue], false);
         assert!(text.contains(",0:00:00.00,0:00:01.00,Default,,"));
+    }
+
+    #[test]
+    fn parses_the_bilingual_separator_into_the_translation_field() {
+        let sample = ASS_SAMPLE.replace("{\\i1}Hello, world", "{\\i1}Hello, world<tr>Hola, mundo");
+        let (script, cues) = AssScript::parse(&sample).unwrap();
+        assert_eq!(cues[0].text, "Hello, world");
+        assert_eq!(cues[0].translation, "Hola, mundo");
+        assert_eq!(cues[0].prefix, "{\\i1}");
+
+        // The overlay keeps showing the translation.
+        let visible = script.render(&cues, false);
+        assert!(visible.contains("{\\i1}Hola, mundo"));
+        assert!(!visible.contains("Hello, world"));
+    }
+
+    #[test]
+    fn render_with_chooses_the_saved_text() {
+        let script = AssScript::default_for(640, 360);
+        let mut cue = cue(1, 0, 1_000, "Hello");
+        cue.translation = "Hola".to_string();
+
+        let source = script.render_with(&[cue.clone()], false, TextChoice::Source);
+        assert!(source.contains(",,Hello\n"));
+
+        let translation = script.render_with(&[cue.clone()], false, TextChoice::Translation);
+        assert!(translation.contains(",,Hola\n"));
+
+        let both = script.render_with(&[cue], false, TextChoice::Both);
+        assert!(both.contains(",,Hello<tr>Hola\n"));
+    }
+
+    #[test]
+    fn export_drops_project_metadata_but_keeps_fonts() {
+        let sample = format!(
+            "{ASS_SAMPLE}\n[Aegisub Project Garbage]\nVideo File: video.mkv\n\n[Aegisub Extradata]\nData: 1,key,value\n"
+        );
+        let (script, cues) = AssScript::parse(&sample).unwrap();
+
+        let saved = script.render_with(&cues, true, TextChoice::Translation);
+        assert!(saved.contains("[Aegisub Project Garbage]"));
+        assert!(saved.contains("[Aegisub Extradata]"));
+
+        let exported = script.render_export(&cues, TextChoice::Translation);
+        assert!(!exported.contains("[Aegisub Project Garbage]"));
+        assert!(!exported.contains("[Aegisub Extradata]"));
+        assert!(exported.contains("[Fonts]"));
     }
 }
