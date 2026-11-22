@@ -9,17 +9,24 @@ anyhow.workspace = true
 # `gpui-fast` feature selects GPUI Fast as the engine; without it the kit uses
 # upstream GPUI, which has no composition API.
 gpui-kit.workspace = true
-gpui_video = { path = "crates/gpui_video" }
+gpui_video = { path = "crates/gpui_video", features = ["subtitles"] }
+libass_render = { path = "crates/libass_render" }
 # libass renders the subtitle overlay; the FFI module hands GPUI an `image::Frame`.
 image = "0.25"
 parking_lot = "0.12"
-
-[build-dependencies]
-vcpkg = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+# Gemini OCR runs on a background thread; blocking HTTP keeps the request path
+# simple and easy to cancel with the rest of the task.
+ureq = { version = "2", features = ["json"] }
+# The Gemini API key lives in Windows Credential Manager rather than a config
+# file or an environment variable.
+windows = { workspace = true, features = ["Win32_Security_Credentials", "Win32_Foundation"] }
 
 [workspace]
 resolver = "2"
-members = ["crates/gpui_video", "crates/kit_playground"]
+members = ["crates/gpui_video", "crates/kit_playground", "crates/libass_render"]
 
 [workspace.package]
 edition = "2024"

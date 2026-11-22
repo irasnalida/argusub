@@ -38,7 +38,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::create(initial, None, window, cx)
+        Self::create(initial, None, false, window, cx)
     }
 
     pub fn with_placeholder(
@@ -47,18 +47,31 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::create(initial, Some(placeholder.into()), window, cx)
+        Self::create(initial, Some(placeholder.into()), false, window, cx)
+    }
+
+    /// A password-style field with placeholder text.
+    pub fn new_masked_with_placeholder(
+        initial: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::create(initial, Some(placeholder.into()), true, window, cx)
     }
 
     fn create(
         initial: impl Into<SharedString>,
         placeholder: Option<SharedString>,
+        masked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let initial = initial.into();
         let state = cx.new(|cx| {
-            let state = InputState::new(window, cx).default_value(initial.clone());
+            let state = InputState::new(window, cx)
+                .default_value(initial.clone())
+                .masked(masked);
             match placeholder {
                 Some(placeholder) => state.placeholder(placeholder),
                 None => state,

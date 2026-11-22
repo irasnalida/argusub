@@ -9,7 +9,10 @@
 //! - `panels`: placeholder toolbars and the timeline panel.
 //! - `table`: the subtitle table.
 //! - `titlebar`: custom title bar and menus.
-//! - `video_pane`: fixed video size and the layout around it.
+//! - `video_pane`: fixed video size, the layout around it, and the visual
+//!   typesetting tools layered over the video.
+//! - `vector_clip`: the vector-clip spline model and editing operations.
+//! - `visual_tool`: the Aegisub standard/drag/rotate/scale/clip geometry.
 
 use std::{
     collections::BTreeSet,
@@ -22,16 +25,14 @@ use anyhow::Context as _;
 
 use gpui_kit::base::input::EditorState;
 use gpui_kit::{
-    Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, RenderImage,
-    SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
+    Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString,
+    Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
 use crate::{
-    ass::{
-        self, AssRenderer, AssStyleSet, Rendered, ResampleSettings, rename_style_in_text, resample,
-    },
+    ass::{self, AssStyleSet, ResampleSettings, rename_style_in_text, resample},
     subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
@@ -47,13 +48,17 @@ mod commands;
 mod controls;
 mod cue_editor;
 mod cue_toolbar;
+mod ocr_tool;
 mod panels;
 mod properties;
+mod settings;
 mod style_editor;
 mod style_manager;
 mod table;
 mod titlebar;
+mod vector_clip;
 mod video_pane;
+mod visual_tool;
 
 /// Which event set libass holds, mirroring Aegisub's single-frame state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +70,30 @@ enum AssLoadState {
     VisibleAt(u64),
     /// Every event is loaded.
     Full,
+}
+
+/// The decoder state that decides whether the editor needs to redraw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlaybackSnapshot {
+    frame: usize,
+    position_us: i64,
+    paused: bool,
+    ended: bool,
+    video_size: (u32, u32),
+    scaled_size: (u32, u32),
+}
+
+impl PlaybackSnapshot {
+    fn of(player: &VideoSurface) -> Self {
+        Self {
+            frame: player.current_frame(),
+            position_us: player.position_us(),
+            paused: player.paused(),
+            ended: player.ended(),
+            video_size: player.video_size(),
+            scaled_size: player.scaled_size(),
+        }
+    }
 }
 
 pub struct Editor {
@@ -88,6 +117,8 @@ pub struct Editor {
     style_manager_window: Option<WindowHandle<StyleManagerWindow>>,
     /// The Style Editor opened from the cue toolbar's Edit button.
     style_editor_window: Option<WindowHandle<StyleEditorWindow>>,
+    /// The Settings window, while it is open.
+    pub(in crate::editor) settings_window: Option<WindowHandle<settings::SettingsWindow>>,
     /// The style catalog the manager last selected.
     style_catalog: String,
     /// The cue toolbar's style selector.
@@ -99,6 +130,25 @@ pub struct Editor {
     /// A style change rewrote cue text; reload the cue editor on the next render.
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
+    /// The active visual typesetting tool.
+    pub(in crate::editor) visual_tool: visual_tool::VisualTool,
+    /// Pointer position over the video, in video-local display pixels.
+    pub(in crate::editor) visual_hover: Option<visual_tool::Point>,
+    /// Shift was held on the last pointer event, for the mirrored readout.
+    pub(in crate::editor) visual_shift: bool,
+    /// The handle a drag is currently moving.
+    pub(in crate::editor) visual_drag: Option<visual_tool::DragState>,
+    /// A rotate or scale hold in progress.
+    pub(in crate::editor) visual_hold: Option<visual_tool::VisualHold>,
+    /// A clip rectangle drag in progress.
+    pub(in crate::editor) visual_clip: Option<visual_tool::ClipDrag>,
+    /// The vector clip tool's edit mode and current spline.
+    pub(in crate::editor) vector_mode: vector_clip::VectorMode,
+    pub(in crate::editor) vector_clip: Option<vector_clip::VectorClipState>,
+    /// The OCR crop box currently being dragged.
+    pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
+    /// Where the video sits in window coordinates, recorded by its overlay.
+    pub(super) visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
     play_ticker_gen: u64,
     /// End of the line "play current line" is playing, in milliseconds. The UI
     /// ticker pauses once the clock passes it; any manual transport clears it.
@@ -112,11 +162,7 @@ pub struct Editor {
     pub(super) muted: bool,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     video_path: Option<PathBuf>,
-    /// libass renderer for the loaded script. `!Send`, so it must stay on the UI thread.
-    ass: Option<AssRenderer>,
-    /// The bitmap currently drawn over the video, if any.
-    overlay: Option<video_pane::AssOverlay>,
-    /// The ASS script libass should draw; empty when there are no subtitles.
+    /// The ASS script the video surface should draw; empty when there are no subtitles.
     ass_script: Arc<String>,
     /// Cached full generated script; dropped whenever the cues or the play
     /// resolution change.
@@ -193,9 +239,22 @@ impl Editor {
                     editor.style_editor_window = None;
                     cx.notify();
                 }
+                if editor
+                    .settings_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.settings_window = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
+
+        // Aegisub always has a subtitle file open. Start with a blank one so
+        // visual tools and OCR have a script header and Default style even
+        // when the user only opens a video.
+        let blank = ass::AssScript::new_file(384, 288);
+        let blank_script = Arc::new(blank.render(&[], false));
 
         Self {
             focus: cx.focus_handle(),
@@ -212,12 +271,23 @@ impl Editor {
             properties_window: None,
             style_manager_window: None,
             style_editor_window: None,
+            settings_window: None,
             style_catalog: "Default".to_string(),
             cue_style_dropdown,
             cue_style_names: Vec::new(),
             cue_color_popup: None,
             cue_editor_stale: false,
             video_display_size: None,
+            visual_tool: visual_tool::VisualTool::default(),
+            visual_hover: None,
+            visual_shift: false,
+            visual_drag: None,
+            visual_hold: None,
+            visual_clip: None,
+            vector_mode: vector_clip::VectorMode::default(),
+            vector_clip: None,
+            ocr_drag: None,
+            visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
             play_until_ms: None,
             play_line_armed: false,
@@ -225,18 +295,16 @@ impl Editor {
             muted: false,
             global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
-            ass: None,
-            overlay: None,
-            ass_script: Arc::new(String::new()),
+            ass_script: blank_script,
             ass_full_text: None,
             ass_last_visible_text: None,
             ass_rendered_at: None,
-            ass_load_state: AssLoadState::Stale,
-            ass_script_gen: 0,
+            ass_load_state: AssLoadState::Full,
+            ass_script_gen: 1,
             ass_script_applied: 0,
-            ass_generated: false,
-            ass_builder: None,
-            ass_play_res: (0, 0),
+            ass_generated: true,
+            ass_builder: Some(blank),
+            ass_play_res: (384, 288),
         }
     }
 
@@ -273,6 +341,12 @@ impl Editor {
                 trace!("open video: {}", path.display());
                 self.video_path = Some(path.clone());
                 self.video_display_size = None;
+                self.visual_hover = None;
+                self.visual_drag = None;
+                self.visual_hold = None;
+                self.visual_clip = None;
+                self.vector_clip = None;
+                self.ocr_drag = None;
                 self.play_until_ms = None;
                 // Drop the old subtitle overlay; a sibling file may load a new one below.
                 self.ass_script = Arc::new(String::new());
@@ -284,7 +358,6 @@ impl Editor {
                 self.ass_last_visible_text = None;
                 self.ass_rendered_at = None;
                 self.ass_load_state = AssLoadState::Stale;
-                self.clear_overlay(window);
                 self.start_ui_ticker(cx);
 
                 // A new video starts without subtitles; a sibling file is loaded below.
@@ -298,6 +371,21 @@ impl Editor {
                         self.open_subtitles(sibling, window, cx);
                         break;
                     }
+                }
+                // Opening a video without a sibling subtitle still leaves the
+                // blank file Aegisub-style, so OCR and visual tools have a
+                // script and a Default style.
+                if self.ass_builder.is_none() {
+                    let blank = ass::AssScript::new_file(384, 288);
+                    self.ass_script = Arc::new(blank.render(&[], false));
+                    self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                    self.ass_builder = Some(blank);
+                    self.ass_generated = true;
+                    self.ass_play_res = (384, 288);
+                    self.ass_load_state = AssLoadState::Full;
+                    self.ass_full_text = None;
+                    self.ass_last_visible_text = None;
+                    self.ass_rendered_at = None;
                 }
                 self.load_cue_editor(window, cx);
                 self.notify_style_manager(cx);
@@ -343,6 +431,11 @@ impl Editor {
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                self.visual_drag = None;
+                self.visual_hold = None;
+                self.visual_clip = None;
+                self.vector_clip = None;
+                self.ocr_drag = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);
@@ -452,6 +545,13 @@ impl Editor {
         self.publish_visible_ass_at(self.current_ms());
     }
 
+    /// Publishes a visual tool's tag changes and reloads the cue editor so its
+    /// text shows the new overrides.
+    pub(super) fn refresh_ass_after_visual_edit(&mut self) {
+        self.cue_editor_stale = true;
+        self.refresh_ass_after_edit();
+    }
+
     /// Applies a rewritten `[V4+ Styles]` block, optionally renaming a style in the cues.
     pub(super) fn apply_style_change(
         &mut self,
@@ -476,8 +576,8 @@ impl Editor {
                 }
                 cue.text = rename_style_in_text(&cue.text, &old, &new);
                 cue.translation = rename_style_in_text(&cue.translation, &old, &new);
+                cue.prefix = rename_style_in_text(&cue.prefix, &old, &new);
                 if let Some(meta) = &mut cue.ass {
-                    meta.prefix = rename_style_in_text(&meta.prefix, &old, &new);
                     meta.body = rename_style_in_text(&meta.body, &old, &new);
                 }
             }
@@ -567,18 +667,23 @@ impl Editor {
         }
     }
 
-    /// Hands the current script to libass, creating or reloading the renderer when it changed.
-    fn sync_ass(&mut self, window: &mut Window) {
+    /// Hands the current script to the video surface, which owns the renderer.
+    fn sync_ass(&mut self) {
         // A generated script's PlayRes has to match the video, which is unknown
         // until the decoder has parsed the stream.
         if self.ass_generated
             && let Some(player) = &self.player
         {
             let size = player.video_size();
-            if size.0 > 0 && size.1 > 0 && size != self.ass_play_res && !self.cues.is_empty() {
+            if size.0 > 0 && size.1 > 0 && size != self.ass_play_res {
                 trace!("script: rebuilt for {}x{}", size.0, size.1);
                 self.ass_play_res = size;
-                self.ass_builder = Some(ass::AssScript::default_for(size.0, size.1));
+                self.ass_builder = Some(if self.cues.is_empty() {
+                    // Aegisub's blank new file keeps its own Default style.
+                    ass::AssScript::new_file(size.0, size.1)
+                } else {
+                    ass::AssScript::default_for(size.0, size.1)
+                });
                 self.ass_full_text = None;
                 self.ass_last_visible_text = None;
                 self.ass_rendered_at = None;
@@ -588,106 +693,36 @@ impl Editor {
 
         self.refresh_ass_for_time();
 
-        if self.ass_script.is_empty() {
-            self.ass = None;
-            self.ass_script_applied = self.ass_script_gen;
-            self.clear_overlay(window);
+        if self.ass_script_applied == self.ass_script_gen {
             return;
         }
-
-        if self.ass.is_none() || self.ass_script_applied != self.ass_script_gen {
+        if let Some(player) = &self.player {
+            let script = (!self.ass_script.is_empty()).then(|| self.ass_script.clone());
+            player.set_subtitles(script);
             trace!(
-                "overlay: reloading renderer ({} bytes)",
+                "overlay: published script ({} bytes)",
                 self.ass_script.len()
             );
-            let loaded = AssRenderer::new().and_then(|mut renderer| {
-                renderer.load(&self.ass_script)?;
-                Ok(renderer)
-            });
-            match loaded {
-                Ok(renderer) => self.ass = Some(renderer),
-                Err(error) => {
-                    trace!("overlay: render error: {error:#}");
-                    self.ass = None;
-                    self.status = format!("Subtitle render error: {error:#}").into();
-                }
-            }
-            self.ass_script_applied = self.ass_script_gen;
-            self.clear_overlay(window);
         }
+        self.ass_script_applied = self.ass_script_gen;
     }
 
-    /// Re-renders the libass overlay for the current playback time and display size.
-    fn update_overlay(&mut self, window: &mut Window, layout: &video_pane::VideoPaneLayout) {
-        let position_ms = self.current_ms() as i64;
-        let Some(ass) = self.ass.as_mut() else { return };
-        let Some((vw, vh)) = self.player.as_ref().map(|player| player.video_size()) else {
-            return;
-        };
-        if vw == 0 || vh == 0 {
-            return;
-        }
-        // The video box is sized to the source aspect, but keep the Contain maths
-        // so a mismatched box (or a future zoom) still centres the overlay.
-        let (bw, bh) = layout.video;
-        if bw < 1.0 || bh < 1.0 {
-            return;
-        }
-        let fit = (bw / vw as f32).min(bh / vh as f32);
-        let (fw, fh) = (vw as f32 * fit, vh as f32 * fit);
-        let origin = ((bw - fw) / 2.0, (bh - fh) / 2.0);
-
-        let scale = window.scale_factor();
-        let frame = (
-            (fw * scale).round().max(2.0) as i32,
-            (fh * scale).round().max(2.0) as i32,
-        );
-        ass.set_size(frame, (vw as i32, vh as i32));
-
-        match ass.render(position_ms) {
-            Rendered::Unchanged => {}
-            Rendered::Blank => {
-                if let Some(old) = self.overlay.take() {
-                    window.drop_image(old.image).ok();
-                }
-            }
-            Rendered::Bitmap(bitmap) => {
-                let Some(buffer) = image::RgbaImage::from_raw(bitmap.w, bitmap.h, bitmap.bgra)
-                else {
-                    self.status = "Subtitle render error: bad bitmap".into();
-                    return;
-                };
-                // GPUI expects BGRA in the buffer; `bitmap.bgra` already is.
-                let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-                let next = video_pane::AssOverlay {
-                    image,
-                    x: origin.0 + bitmap.x as f32 / scale,
-                    y: origin.1 + bitmap.y as f32 / scale,
-                    w: bitmap.w as f32 / scale,
-                    h: bitmap.h as f32 / scale,
-                };
-                if let Some(old) = self.overlay.replace(next) {
-                    window.drop_image(old.image).ok();
-                }
-            }
-        }
-    }
-
-    fn clear_overlay(&mut self, window: &mut Window) {
-        if let Some(old) = self.overlay.take() {
-            window.drop_image(old.image).ok();
-        }
-    }
-
-    /// Re-renders a few times a second while a video is loaded, because the
-    /// decoding session updates its state without notifying GPUI.
+    /// Watches the decoder thread, which updates its state without notifying
+    /// GPUI, and redraws once per presented frame.
+    ///
+    /// Polling faster than the old fixed 33 ms keeps the libass overlay within a
+    /// few milliseconds of the video instead of letting a line change wait for
+    /// the next tick, and the redraw only happens when the presented frame or
+    /// playback state actually changed.
     fn start_ui_ticker(&mut self, cx: &mut Context<Self>) {
         self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
         let generation = self.play_ticker_gen;
         cx.spawn(async move |this, cx| {
+            // Presented frame and playback state of the last redraw.
+            let mut last: Option<PlaybackSnapshot> = None;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(4))
                     .await;
                 let keep_going = this.update(cx, |this, cx| {
                     if this.play_ticker_gen != generation {
@@ -712,7 +747,14 @@ impl Editor {
                             this.play_line_armed = false;
                         }
                     }
-                    if this.player.is_some() {
+
+                    let Some(player) = &this.player else {
+                        last = None;
+                        return true;
+                    };
+                    let snapshot = PlaybackSnapshot::of(player);
+                    if last != Some(snapshot) {
+                        last = Some(snapshot);
                         cx.notify();
                     }
                     true
@@ -750,10 +792,10 @@ impl Render for Editor {
         }
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
 
-        // Bring libass up to date and render the frame for the current time before
-        // building the tree, so the overlay element carries this frame's bitmap.
-        self.sync_ass(window);
-        self.update_overlay(window, &layout);
+        // Bring the video surface's subtitle script up to date before building
+        // the tree; the video thread composites it into the frame itself.
+        self.sync_ass();
+        self.sync_vector_clip();
         self.sync_cue_style_dropdown(cx);
 
         let controls = div()
@@ -763,7 +805,7 @@ impl Render for Editor {
             .child(self.transport(cx));
         // Native video surfaces are composited above GPUI's base content, so
         // the pinned controls have to be painted as a deferred overlay. They
-        // draw above the subtitle overlay, which is deferred with priority 0.
+        // draw above the video and the visual tools, which defer at priority 0.
         let controls = if layout.pin_bar {
             deferred(controls).priority(1).into_any_element()
         } else {
@@ -781,6 +823,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_play_current_line))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
+            .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_toggle_cue_field))
             .relative()
             .size_full()
@@ -790,10 +833,7 @@ impl Render for Editor {
             .text_color(rgb(TEXT))
             .font_family(UI_FONT)
             .child(self.titlebar(window, cx))
-            .child(panels::placeholder_toolbar(
-                "top-toolbar",
-                &[40., 36., 36., 52., 36., 36., 64., 80., 48., 48.],
-            ))
+            .child(self.top_toolbar(window, cx))
             .child(
                 div()
                     .w_full()
@@ -810,11 +850,7 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(video_pane::video_row(
-                                &layout,
-                                self.player.as_ref(),
-                                self.overlay.as_ref(),
-                            ))
+                            .child(self.video_row(&layout, cx))
                             .child(video_pane::bar_spacer(layout.pin_bar))
                             .child(controls),
                     )

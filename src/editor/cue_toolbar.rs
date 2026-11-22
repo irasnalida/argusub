@@ -893,8 +893,12 @@ impl Editor {
 
     fn override_state_at(&self, offset: usize, cx: &App) -> OverrideState {
         let mut state = OverrideState::new(self.anchor_style().as_ref());
-        if let Some(meta) = self.anchor_cue().and_then(|cue| cue.ass.as_ref()) {
-            state.apply(&meta.prefix);
+        // The source editor already shows the prefix; the translation editor
+        // does not, so its state starts from the line's leading overrides.
+        if self.cue_editor_field == CueField::Translation
+            && let Some(cue) = self.anchor_cue()
+        {
+            state.apply(&cue.prefix);
         }
         let text = self.cue_editor.read(cx).value();
         state.apply_before(&text, offset);
@@ -929,16 +933,10 @@ impl Editor {
             let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
                 return;
             };
-            let slot = cue.text_for_mut(field);
-            if *slot == text {
+            if cue.editor_text(field) == text {
                 false
             } else {
-                *slot = text;
-                if field == CueField::Source
-                    && let Some(meta) = &mut cue.ass
-                {
-                    meta.source_dirty = true;
-                }
+                cue.set_editor_text(field, text);
                 true
             }
         };

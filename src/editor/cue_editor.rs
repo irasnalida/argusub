@@ -9,7 +9,6 @@ use gpui_kit::{Context, Entity, IntoElement, Window, div, prelude::*, px, relati
 
 use crate::{
     actions::ToggleCueField,
-    subtitles::CueField,
     theme::*,
     trace::{excerpt, trace},
 };
@@ -86,7 +85,7 @@ impl Editor {
         let key = self.anchor_id.map(|id| (id, self.cue_editor_field));
         let text = self
             .anchor_cue()
-            .map(|cue| cue.text_for(self.cue_editor_field).to_string())
+            .map(|cue| cue.editor_text(self.cue_editor_field))
             .unwrap_or_default();
         let readonly = key.is_none();
         let unchanged =
@@ -118,19 +117,11 @@ impl Editor {
         let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
             return;
         };
-        let slot = cue.text_for_mut(field);
-        if *slot == text {
+        if cue.editor_text(field) == text {
             return;
         }
         let summary = excerpt(&text);
-        *slot = text;
-        // An edited ASS source replaces the file's text body; its leading
-        // override blocks and non-text fields are still preserved.
-        if field == CueField::Source
-            && let Some(meta) = &mut cue.ass
-        {
-            meta.source_dirty = true;
-        }
+        cue.set_editor_text(field, text);
 
         trace!("edit: cue {} {} \"{}\"", anchor, field.label(), summary);
         self.refresh_ass_after_edit();

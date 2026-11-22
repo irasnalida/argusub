@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    subtitles::{active_cue, format_ts},
+    subtitles::{CueField, active_cue, format_ts},
     theme::*,
     trace::trace,
 };
@@ -57,7 +57,7 @@ impl Editor {
                 .justify_center()
                 .text_size(px(ROW_FONT_SIZE))
                 .text_color(rgb(TEXT_DIM))
-                .child("No subtitles loaded — open a subtitle file with Ctrl+Shift+O")
+                .child("No cues yet — draw an OCR box or open a subtitle file with Ctrl+Shift+O")
                 .into_any_element()
         } else {
             uniform_list(
@@ -70,7 +70,10 @@ impl Editor {
                             let cue = &this.cues[index];
                             let is_selected = this.selected_ids.contains(&cue.id);
                             let is_active = active == Some(index);
-                            let text = cue.text.replace('\r', "\\r").replace('\n', "\\n");
+                            let text = cue
+                                .editor_text(CueField::Source)
+                                .replace('\r', "\\r")
+                                .replace('\n', "\\n");
                             let translation =
                                 cue.translation.replace('\r', "\\r").replace('\n', "\\n");
                             let cps = cue

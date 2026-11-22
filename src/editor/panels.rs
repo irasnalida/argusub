@@ -1,11 +1,13 @@
 //! Placeholder toolbars and panels: the strips stand in for widgets that are
 //! not implemented yet.
 
-use gpui_kit::{IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{
+    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
+};
 
 use crate::theme::*;
 
-use super::Editor;
+use super::{Editor, vector_clip::VectorMode, visual_tool::VisualTool};
 
 /// An empty horizontal toolbar strip: placeholder boxes stand in for buttons.
 pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl IntoElement {
@@ -33,34 +35,138 @@ pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl Into
         }))
 }
 
-/// An empty vertical toolbar strip along the left side of the video.
-pub(super) fn placeholder_toolbar_vertical(id: &'static str, heights: &[f32]) -> impl IntoElement {
-    div()
-        .id(id)
-        .w(px(TOOLBAR_W))
-        .h_full()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(6.))
-        .py_2()
-        .bg(rgb(PANEL))
-        .border_r_1()
-        .border_color(rgb(BORDER))
-        .children(heights.iter().map(|&height| {
-            div()
-                .w(px(24.))
-                .h(px(height))
-                .flex_none()
-                .rounded_sm()
-                .bg(rgb(PANEL_HI))
-                .border_1()
-                .border_color(rgb(BORDER))
-        }))
-}
-
 impl Editor {
+    /// The top strip: the vector clip edit modes or OCR hint while those tools
+    /// are active, otherwise the usual placeholder buttons.
+    pub(super) fn top_toolbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.visual_tool == VisualTool::OcrCrop {
+            return div()
+                .id("top-toolbar")
+                .h(px(TOOLBAR_H))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .bg(rgb(PANEL))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(ACCENT))
+                        .child("OCR Crop"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child("Drag a box around the text · Shift-drag replaces the selected cue"),
+                )
+                .child(
+                    div()
+                        .id("ocr-settings")
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(PANEL_HI))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .cursor_pointer()
+                        .hover(|style| style.border_color(rgb(ACCENT)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.open_settings(window, cx)
+                            }),
+                        )
+                        .child("Gemini Settings..."),
+                )
+                .into_any_element();
+        }
+
+        if self.visual_tool != VisualTool::ClipVector {
+            return placeholder_toolbar(
+                "top-toolbar",
+                &[40., 36., 36., 52., 36., 36., 64., 80., 48., 48.],
+            )
+            .into_any_element();
+        }
+
+        let mut row = div()
+            .id("top-toolbar")
+            .h(px(TOOLBAR_H))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px_2()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .mr_2()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(rgb(ACCENT))
+                    .child("Vector Clip"),
+            );
+
+        for mode in VectorMode::ALL {
+            if matches!(mode, VectorMode::Convert | VectorMode::Freehand) {
+                row = row.child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(BORDER)));
+            }
+            let active = self.vector_mode == mode;
+            row = row.child(
+                div()
+                    .id(("vector-mode", mode as usize))
+                    .h(px(20.))
+                    .px(px(6.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(if active { ACCENT } else { BORDER }))
+                    .bg(rgb(if active { 0x1e3a5f } else { PANEL_HI }))
+                    .text_xs()
+                    .text_color(rgb(if active { TEXT } else { TEXT_DIM }))
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(rgb(ACCENT)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.set_vector_mode(mode, cx)
+                        }),
+                    )
+                    .child(mode.label()),
+            );
+        }
+        row.into_any_element()
+    }
+
+    pub(super) fn set_vector_mode(&mut self, mode: VectorMode, cx: &mut Context<Self>) {
+        if self.vector_mode == mode {
+            return;
+        }
+        self.vector_mode = mode;
+        if let Some(state) = &mut self.vector_clip {
+            state.interaction = None;
+        }
+        cx.notify();
+    }
+
     pub(super) fn timeline_placeholder(&self) -> impl IntoElement {
         div()
             .w_full()

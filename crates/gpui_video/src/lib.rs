@@ -12,6 +12,11 @@
 //! same pipeline runs from software-decoded frames: the planes are uploaded as
 //! NV12 and converted by the same video processor.
 //!
+//! With the `subtitles` feature, the player thread can also render an ASS
+//! script with libass for each frame's exact timestamp and composite the bitmap
+//! into the same swap-chain buffer, so subtitles and video are presented
+//! together. libass warms up on its own thread at session start.
+//!
 //! The crate is empty on other platforms.
 //!
 //! ```text
@@ -25,7 +30,11 @@ mod decoder;
 #[cfg(target_os = "windows")]
 mod hw;
 #[cfg(target_os = "windows")]
+mod overlay_gpu;
+#[cfg(target_os = "windows")]
 mod render;
+#[cfg(all(target_os = "windows", feature = "subtitles"))]
+mod subtitle_overlay;
 #[cfg(target_os = "windows")]
 mod surface;
 
@@ -33,5 +42,7 @@ mod surface;
 pub use decoder::CacheStats;
 #[cfg(target_os = "windows")]
 pub use decoder::ColorInfo;
+#[cfg(target_os = "windows")]
+pub use decoder::{CapturedFrame, capture_frame};
 #[cfg(target_os = "windows")]
 pub use surface::{VideoElement, VideoSurface, video};

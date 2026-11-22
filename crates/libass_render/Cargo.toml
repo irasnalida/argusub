@@ -1,0 +1,16 @@
+[package]
+name = "libass_render"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+license = "Apache-2.0"
+description = "Minimal libass renderer wrapper shared by the subtitle editor and the video surface"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+
+[build-dependencies]
+vcpkg = "0.2"

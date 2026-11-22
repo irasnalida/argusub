@@ -38,6 +38,12 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 },
                 Sep,
                 Item {
+                    label: "Settings...",
+                    shortcut: "Ctrl+,",
+                    run: |editor, window, cx| editor.open_settings(window, cx),
+                },
+                Sep,
+                Item {
                     label: "Exit",
                     shortcut: "Alt+F4",
                     run: |_, _, cx| cx.quit(),

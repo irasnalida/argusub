@@ -38,6 +38,40 @@ pub struct AssScript {
 }
 
 impl AssScript {
+    /// A blank subtitle file matching Aegisub's new-file defaults: the Default
+    /// style and an event format, with no events.
+    pub fn new_file(width: u32, height: u32) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
+        let header = format!(
+            "[Script Info]\n\
+             Title: Default Aegisub file\n\
+             ScriptType: v4.00+\n\
+             WrapStyle: 0\n\
+             ScaledBorderAndShadow: yes\n\
+             PlayResX: {width}\n\
+             PlayResY: {height}\n\
+             YCbCr Matrix: None\n\
+             \n\
+             [V4+ Styles]\n\
+             Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+             Style: {DEFAULT_STYLE_NAME},Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n\
+             \n\
+             [Events]\n\
+             Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        );
+        Self {
+            header,
+            play_res: (width, height),
+            event_format: DEFAULT_EVENT_FORMAT
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect(),
+            comments: Vec::new(),
+            tail: String::new(),
+        }
+    }
+
     /// A script with one bottom-centred `Default` style, sized for `width` x `height`.
     pub fn default_for(width: u32, height: u32) -> Self {
         let width = width.max(1);
@@ -184,6 +218,22 @@ impl AssScript {
         AssStyleSet::from_header(&self.header)
     }
 
+    /// A non-text `Dialogue` field of `cue`, in `[Events]` `Format:` order.
+    ///
+    /// Returns `None` for SRT cues and for files whose event format does not
+    /// have the column.
+    pub fn event_field<'a>(&self, cue: &'a Cue, name: &str) -> Option<&'a str> {
+        let meta = cue.ass.as_ref()?;
+        if meta.fields.len() != self.event_format.len() {
+            return None;
+        }
+        let index = self
+            .event_format
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case(name))?;
+        meta.fields.get(index).map(String::as_str)
+    }
+
     /// Replaces the script's `[V4+ Styles]` block, leaving other sections untouched.
     pub fn set_styles(&mut self, styles: &AssStyleSet) {
         styles.write_into_header(&mut self.header);
@@ -306,9 +356,9 @@ impl AssScript {
                 text,
                 translation: String::new(),
                 style,
+                prefix,
                 ass: Some(AssCueMeta {
                     fields,
-                    prefix,
                     body,
                     source_dirty: false,
                 }),
@@ -407,12 +457,7 @@ impl AssScript {
             .replace('\n', "\\N");
         // The leading override blocks are part of the event, not the editable
         // text, so an edited cue keeps them.
-        let prefix = cue
-            .ass
-            .as_ref()
-            .map(|meta| meta.prefix.as_str())
-            .unwrap_or_default();
-        format!("{prefix}{text}")
+        format!("{}{text}", cue.prefix)
     }
 
     fn finish(&self, mut out: String, include_tail: bool) -> String {
@@ -525,6 +570,7 @@ fontname: test.ttf\n";
             text: text.to_string(),
             translation: String::new(),
             style: DEFAULT_STYLE_NAME.to_string(),
+            prefix: String::new(),
             ass: None,
         }
     }
@@ -631,6 +677,30 @@ fontname: test.ttf\n";
         let text = script.render(&cues, false);
         assert!(text.contains("Dialogue: 3,0:00:01.00,0:00:03.50,Default,Speaker,"));
         assert!(text.contains("fx,{\\i1}Edited\n"));
+    }
+
+    #[test]
+    fn rendered_srt_cue_keeps_visual_position_override() {
+        let script = AssScript::default_for(640, 360);
+        let mut cue = cue(1, 0, 1_000, "Hi");
+        cue.prefix = "{\\pos(10,20)}".to_string();
+
+        let text = script.render(&[cue], false);
+        assert!(text.contains(",,{\\pos(10,20)}Hi\n"));
+    }
+
+    #[test]
+    fn new_file_uses_aegisub_defaults_and_renders_cues() {
+        let script = AssScript::new_file(640, 360);
+        assert_eq!(script.play_res(), (640, 360));
+        assert!(script.header.contains("Title: Default Aegisub file"));
+        assert!(script.header.contains(
+            "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1"
+        ));
+
+        let cue = Cue::new(1, 0, 1_000, "OCR text");
+        let text = script.render(&[cue], false);
+        assert!(text.contains("Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,OCR text"));
     }
 
     #[test]
