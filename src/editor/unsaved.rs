@@ -23,7 +23,7 @@ pub(super) enum PendingAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UnsavedChoice {
+pub(super) enum UnsavedChoice {
     Save,
     Discard,
     Cancel,
@@ -47,10 +47,13 @@ impl UnsavedWindow {
     fn choose(&mut self, choice: UnsavedChoice, window: &mut Window, cx: &mut Context<Self>) {
         let pending = self.pending;
         let editor = self.editor.clone();
-        window.remove_window();
-        let _ = editor.update(cx, |editor, cx| {
-            editor.on_unsaved_choice(choice, pending, cx)
+        // Store the choice, then close. The editor runs it from the
+        // window-closed observer so the disabled parent window is re-enabled
+        // before a file picker or save dialog is opened.
+        let _ = editor.update(cx, |editor, _| {
+            editor.pending_unsaved = Some((choice, pending));
         });
+        window.remove_window();
     }
 }
 
@@ -189,6 +192,9 @@ impl Editor {
             }),
             focus: true,
             show: true,
+            // The file picker is opened only after this dialog has been torn
+            // down and the main window reactivated (see on_window_closed), so
+            // the usual modal dialog is safe and keeps the native animation.
             kind: WindowKind::Dialog,
             is_resizable: false,
             is_minimizable: false,
@@ -209,7 +215,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn on_unsaved_choice(
+    pub(super) fn on_unsaved_choice(
         &mut self,
         choice: UnsavedChoice,
         action: PendingAction,

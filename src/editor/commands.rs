@@ -162,8 +162,17 @@ impl Editor {
         self.request_action(super::unsaved::PendingAction::OpenVideo, window, cx);
     }
 
+    /// Brings the main window forward so native dialogs attach to it rather
+    /// than to a prompt window that is in the middle of closing.
+    pub(super) fn activate_main_window(&self, cx: &mut Context<Self>) {
+        let _ = self
+            .main_window
+            .update(cx, |_, window, _| window.activate_window());
+    }
+
     /// Opens the video picker. Runs after the unsaved-changes prompt, if any.
     pub(super) fn pick_video(&mut self, cx: &mut Context<Self>) {
+        self.activate_main_window(cx);
         let handle = self.main_window;
         let editor = cx.weak_entity();
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -195,6 +204,7 @@ impl Editor {
 
     /// Opens the subtitle picker. Runs after the unsaved-changes prompt, if any.
     pub(super) fn pick_subtitles(&mut self, cx: &mut Context<Self>) {
+        self.activate_main_window(cx);
         let handle = self.main_window;
         let editor = cx.weak_entity();
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -203,14 +213,18 @@ impl Editor {
             multiple: false,
             prompt: None,
         });
-        cx.spawn(async move |_this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ = editor.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
-                });
+        cx.spawn(async move |_this, cx| match rx.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ =
+                            editor.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
+                    });
+                }
             }
+            Ok(Ok(None)) => trace!("open subtitles: dialog cancelled"),
+            Ok(Err(error)) => trace!("open subtitles: dialog failed: {error:#}"),
+            Err(error) => trace!("open subtitles: dialog channel closed: {error}"),
         })
         .detach();
     }

@@ -136,6 +136,8 @@ pub struct Editor {
     unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
     /// Position of the open cue-row context menu, in window coordinates.
     pub(super) row_menu: Option<Point<Pixels>>,
+    /// Choice made in the unsaved-changes dialog, run once that window is gone.
+    pending_unsaved: Option<(unsaved::UnsavedChoice, unsaved::PendingAction)>,
     /// Path of the loaded subtitle file, if any.
     pub(super) subtitle_path: Option<PathBuf>,
     /// Writer format matching `subtitle_path`.
@@ -285,6 +287,22 @@ impl Editor {
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
                     editor.unsaved_window = None;
+                    // Close the prompt, bring the main window forward and give
+                    // the platform a beat to settle before opening a native
+                    // file picker. Otherwise the picker can attach to the
+                    // prompt window that is still being torn down.
+                    if let Some((choice, action)) = editor.pending_unsaved.take() {
+                        editor.activate_main_window(cx);
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(150))
+                                .await;
+                            let _ = this.update(cx, |editor, cx| {
+                                editor.on_unsaved_choice(choice, action, cx)
+                            });
+                        })
+                        .detach();
+                    }
                     cx.notify();
                 }
             });
@@ -337,6 +355,7 @@ impl Editor {
             export_window: None,
             unsaved_window: None,
             row_menu: None,
+            pending_unsaved: None,
             subtitle_path: None,
             subtitle_format: SubtitleFormat::Ass,
             modified: false,

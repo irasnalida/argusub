@@ -127,6 +127,7 @@ impl Editor {
         pending: Option<PendingAction>,
         cx: &mut Context<Self>,
     ) {
+        self.activate_main_window(cx);
         let directory = self.dialog_directory();
         let name = suggested_name(&stem, options.format);
         let rx = cx.prompt_for_new_path(&directory, Some(&name));
