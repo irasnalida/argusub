@@ -15,6 +15,18 @@ actions!(
         SaveSubtitles,
         SaveSubtitlesAs,
         ExportSubtitles,
+        InsertLineBefore,
+        InsertLineAfter,
+        DeleteLines,
+        MoveLinesUp,
+        MoveLinesDown,
+        CopyLines,
+        CutLines,
+        PasteLines,
+        SelectAllCues,
+        SelectPreviousRow,
+        SelectNextRow,
+        DismissRowMenu,
         ToggleCueField
     ]
 );

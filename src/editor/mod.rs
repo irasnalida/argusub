@@ -25,8 +25,8 @@ use anyhow::Context as _;
 
 use gpui_kit::base::input::EditorState;
 use gpui_kit::{
-    AnyWindowHandle, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
-    SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
+    AnyWindowHandle, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
+    Render, SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
@@ -55,6 +55,7 @@ mod export_dialog;
 mod ocr_tool;
 mod panels;
 mod properties;
+mod rows;
 mod save;
 mod settings;
 mod style_editor;
@@ -104,6 +105,8 @@ impl PlaybackSnapshot {
 
 pub struct Editor {
     pub(super) focus: FocusHandle,
+    /// Focus for the cue table, so row shortcuts only fire while it is active.
+    pub(super) table_focus: FocusHandle,
     /// The main window, used to run file dialogs and open paths later.
     pub(super) main_window: AnyWindowHandle,
     pub(super) player: Option<VideoSurface>,
@@ -131,6 +134,8 @@ pub struct Editor {
     export_window: Option<WindowHandle<export_dialog::ExportWindow>>,
     /// The unsaved-changes confirmation, while it is open.
     unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
+    /// Position of the open cue-row context menu, in window coordinates.
+    pub(super) row_menu: Option<Point<Pixels>>,
     /// Path of the loaded subtitle file, if any.
     pub(super) subtitle_path: Option<PathBuf>,
     /// Writer format matching `subtitle_path`.
@@ -313,6 +318,7 @@ impl Editor {
 
         Self {
             focus: cx.focus_handle(),
+            table_focus: cx.focus_handle(),
             main_window: window.window_handle(),
             player: None,
             status: "Press Ctrl+O to open a video".into(),
@@ -330,6 +336,7 @@ impl Editor {
             settings_window: None,
             export_window: None,
             unsaved_window: None,
+            row_menu: None,
             subtitle_path: None,
             subtitle_format: SubtitleFormat::Ass,
             modified: false,
@@ -904,7 +911,7 @@ impl Render for Editor {
             controls.into_any_element()
         };
 
-        div()
+        let root = div()
             .key_context("SubtitleEditor")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_step_forward))
@@ -919,6 +926,18 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_save_subtitles))
             .on_action(cx.listener(Self::on_save_subtitles_as))
             .on_action(cx.listener(Self::on_export_subtitles))
+            .on_action(cx.listener(Self::on_insert_line_before))
+            .on_action(cx.listener(Self::on_insert_line_after))
+            .on_action(cx.listener(Self::on_delete_lines))
+            .on_action(cx.listener(Self::on_move_lines_up))
+            .on_action(cx.listener(Self::on_move_lines_down))
+            .on_action(cx.listener(Self::on_copy_lines))
+            .on_action(cx.listener(Self::on_cut_lines))
+            .on_action(cx.listener(Self::on_paste_lines))
+            .on_action(cx.listener(Self::on_select_all_cues))
+            .on_action(cx.listener(Self::on_select_previous_row))
+            .on_action(cx.listener(Self::on_select_next_row))
+            .on_action(cx.listener(Self::on_dismiss_row_menu))
             .on_action(cx.listener(Self::on_toggle_cue_field))
             .relative()
             .size_full()
@@ -969,7 +988,13 @@ impl Render for Editor {
                     ),
             )
             .child(self.cue_table(layout.table_h, cx))
-            .child(self.status_bar())
+            .child(self.status_bar());
+
+        if self.row_menu.is_some() {
+            root.child(deferred(self.row_context_menu(cx)).priority(3))
+        } else {
+            root
+        }
     }
 }
 

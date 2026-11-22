@@ -295,21 +295,8 @@ impl AssScript {
             None => String::new(),
         };
 
-        let text_index = event_format
-            .iter()
-            .position(|field| field.eq_ignore_ascii_case("Text"))
-            .unwrap_or(event_format.len() - 1);
-        let start_index = event_format
-            .iter()
-            .position(|field| field.eq_ignore_ascii_case("Start"))
-            .ok_or_else(|| anyhow::anyhow!("[Events] Format: is missing Start"))?;
-        let end_index = event_format
-            .iter()
-            .position(|field| field.eq_ignore_ascii_case("End"))
-            .ok_or_else(|| anyhow::anyhow!("[Events] Format: is missing End"))?;
-        let style_index = event_format
-            .iter()
-            .position(|field| field.eq_ignore_ascii_case("Style"));
+        let columns = EventColumns::for_format(&event_format)
+            .ok_or_else(|| anyhow::anyhow!("[Events] Format: is missing Start/End"))?;
 
         let mut cues = Vec::new();
         let mut comments = Vec::new();
@@ -323,48 +310,10 @@ impl AssScript {
                 }
                 continue;
             };
-            let mut fields: Vec<String> = rest
-                .splitn(event_format.len(), ',')
-                .map(str::to_string)
-                .collect();
-            if fields.len() != event_format.len() {
-                continue;
-            }
-            let (Some(start_ms), Some(end_ms)) = (
-                parse_srt_time(fields[start_index].trim()),
-                parse_srt_time(fields[end_index].trim()),
-            ) else {
-                continue;
-            };
-            for (index, field) in fields.iter_mut().enumerate() {
-                if index != text_index {
-                    *field = field.trim().to_string();
-                }
-            }
-            let (prefix, rest) = split_ass_prefix(&fields[text_index]);
-            let (body, translation) = split_translation(&rest);
-            let text = strip_ass_text(&body);
-            let style = style_index
-                .and_then(|index| fields.get(index))
-                .map(|style| style.trim())
-                .filter(|style| !style.is_empty())
-                .unwrap_or(DEFAULT_STYLE_NAME)
-                .to_string();
             let id = cues.len() as u64 + 1;
-            cues.push(Cue {
-                id,
-                start_ms,
-                end_ms: end_ms.max(start_ms),
-                text,
-                translation,
-                style,
-                prefix,
-                ass: Some(AssCueMeta {
-                    fields,
-                    body,
-                    source_dirty: false,
-                }),
-            });
+            if let Some(cue) = parse_event_fields(rest, event_format.len(), columns, id) {
+                cues.push(cue);
+            }
         }
         cues.sort_by_key(|cue| (cue.start_ms, cue.id));
 
@@ -378,6 +327,29 @@ impl AssScript {
             },
             cues,
         ))
+    }
+
+    /// Parses one pasted `Dialogue:` line.
+    ///
+    /// The script's own event format is tried first so columns such as `Marked`
+    /// and extra fields survive; lines copied from a standard ASS project fall
+    /// back to the ten-column layout.
+    pub fn parse_event_line(&self, line: &str, id: u64) -> Option<Cue> {
+        let trimmed = line.trim_start();
+        let rest = strip_prefix_ci(trimmed, "Dialogue:")?;
+        if let Some(columns) = EventColumns::for_format(&self.event_format)
+            && let Some(cue) = parse_event_fields(rest, self.event_format.len(), columns, id)
+        {
+            return Some(cue);
+        }
+        parse_event_fields(rest, 10, EventColumns::standard(), id)
+    }
+
+    /// One `Dialogue:` line, without the trailing newline.
+    pub fn event_line(&self, cue: &Cue, text: TextChoice) -> String {
+        self.render_event_line_with(cue, text)
+            .trim_end_matches('\n')
+            .to_string()
     }
 
     /// Renders every cue as an event, in cue order.
@@ -525,6 +497,108 @@ fn export_tail(tail: &str) -> String {
         }
     }
     out
+}
+
+/// Column positions in one `[Events]` format.
+#[derive(Clone, Copy, Debug)]
+struct EventColumns {
+    start: usize,
+    end: usize,
+    style: Option<usize>,
+    text: usize,
+    /// SSA's first column; ASS pasted lines arrive as `0` and need `Marked=0`.
+    marked: Option<usize>,
+}
+
+impl EventColumns {
+    fn for_format(format: &[String]) -> Option<Self> {
+        Some(Self {
+            start: format
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case("Start"))?,
+            end: format
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case("End"))?,
+            style: format
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case("Style")),
+            text: format
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case("Text"))
+                .unwrap_or(format.len().saturating_sub(1)),
+            marked: format
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case("Marked")),
+        })
+    }
+
+    /// `Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`.
+    fn standard() -> Self {
+        Self {
+            start: 1,
+            end: 2,
+            style: Some(3),
+            text: 9,
+            marked: None,
+        }
+    }
+}
+
+fn parse_event_fields(
+    rest: &str,
+    field_count: usize,
+    columns: EventColumns,
+    id: u64,
+) -> Option<Cue> {
+    let mut fields: Vec<String> = rest.splitn(field_count, ',').map(str::to_string).collect();
+    if field_count == 0 || fields.len() != field_count {
+        return None;
+    }
+    let (Some(start_ms), Some(end_ms)) = (
+        parse_srt_time(fields.get(columns.start)?.trim()),
+        parse_srt_time(fields.get(columns.end)?.trim()),
+    ) else {
+        return None;
+    };
+    for (index, field) in fields.iter_mut().enumerate() {
+        if index != columns.text {
+            *field = field.trim().to_string();
+        }
+    }
+    if let Some(index) = columns.marked
+        && let Some(field) = fields.get_mut(index)
+    {
+        let trimmed = field.trim();
+        if trimmed.is_empty() {
+            *field = "Marked=0".to_string();
+        } else if !trimmed.contains('=') {
+            *field = format!("Marked={trimmed}");
+        }
+    }
+    let (prefix, rest) = split_ass_prefix(fields.get(columns.text)?);
+    let (body, translation) = split_translation(&rest);
+    let text = strip_ass_text(&body);
+    let style = columns
+        .style
+        .and_then(|index| fields.get(index))
+        .map(|style| style.trim())
+        .filter(|style| !style.is_empty())
+        .unwrap_or(DEFAULT_STYLE_NAME)
+        .to_string();
+    Some(Cue {
+        id,
+        start_ms,
+        end_ms: end_ms.max(start_ms),
+        text,
+        translation,
+        style,
+        prefix,
+        ass: Some(AssCueMeta {
+            fields,
+            body,
+            source_dirty: false,
+        }),
+    })
 }
 
 fn default_event_field(name: &str) -> &'static str {
@@ -812,5 +886,61 @@ fontname: test.ttf\n";
         assert!(!exported.contains("[Aegisub Project Garbage]"));
         assert!(!exported.contains("[Aegisub Extradata]"));
         assert!(exported.contains("[Fonts]"));
+    }
+
+    #[test]
+    fn event_line_round_trips_through_parse_event_line() {
+        let script = AssScript::default_for(640, 360);
+        let mut cue = cue(7, 1_000, 2_500, "Hello");
+        cue.prefix = "{\\pos(10,20)}".to_string();
+        cue.translation = "Hola".to_string();
+
+        let line = script.event_line(&cue, TextChoice::Both);
+        assert!(line.starts_with(
+            "Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\pos(10,20)}Hello<tr>Hola"
+        ));
+
+        let parsed = script.parse_event_line(&line, 99).unwrap();
+        assert_eq!(parsed.id, 99);
+        assert_eq!(parsed.start_ms, 1_000);
+        assert_eq!(parsed.end_ms, 2_500);
+        assert_eq!(parsed.style, "Default");
+        assert_eq!(parsed.prefix, "{\\pos(10,20)}");
+        assert_eq!(parsed.text, "Hello");
+        assert_eq!(parsed.translation, "Hola");
+    }
+
+    #[test]
+    fn parse_event_line_falls_back_to_the_standard_columns() {
+        let sample = "\
+[Script Info]
+ScriptType: v4.00+
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Extra, Text
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,x,Existing
+";
+        let (script, _) = AssScript::parse(sample).unwrap();
+        let line = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,Speaker,0,0,0,,Hello";
+        let cue = script.parse_event_line(line, 1).unwrap();
+        assert_eq!(cue.start_ms, 1_000);
+        assert_eq!(cue.end_ms, 2_000);
+        assert_eq!(cue.style, "Default");
+        assert_eq!(cue.text, "Hello");
+    }
+
+    #[test]
+    fn pasting_a_standard_line_into_ssa_adds_the_marked_prefix() {
+        let sample = "\
+[Script Info]
+ScriptType: v4.00
+
+[Events]
+Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+";
+        let (script, _) = AssScript::parse(sample).unwrap();
+        let line = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello";
+        let cue = script.parse_event_line(line, 1).unwrap();
+        assert_eq!(cue.ass.unwrap().fields[0], "Marked=0");
     }
 }

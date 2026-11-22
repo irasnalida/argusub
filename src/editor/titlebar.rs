@@ -69,8 +69,64 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             ],
         ),
         (
+            "Edit",
+            vec![
+                Item {
+                    label: "Copy Lines",
+                    shortcut: "Ctrl+C",
+                    run: |editor, window, cx| {
+                        editor.copy_lines(window, cx);
+                    },
+                },
+                Item {
+                    label: "Cut Lines",
+                    shortcut: "Ctrl+X",
+                    run: |editor, window, cx| editor.cut_lines(window, cx),
+                },
+                Item {
+                    label: "Paste Lines",
+                    shortcut: "Ctrl+V",
+                    run: |editor, window, cx| editor.paste_lines(window, cx),
+                },
+                Sep,
+                Item {
+                    label: "Delete Lines",
+                    shortcut: "Del",
+                    run: |editor, window, cx| editor.delete_lines(window, cx),
+                },
+                Sep,
+                Item {
+                    label: "Select All",
+                    shortcut: "Ctrl+A",
+                    run: |editor, window, cx| editor.select_all_cues(window, cx),
+                },
+            ],
+        ),
+        (
             "Subtitle",
             vec![
+                Item {
+                    label: "Insert Line Before",
+                    shortcut: "",
+                    run: |editor, window, cx| editor.insert_line(false, window, cx),
+                },
+                Item {
+                    label: "Insert Line After",
+                    shortcut: "",
+                    run: |editor, window, cx| editor.insert_line(true, window, cx),
+                },
+                Sep,
+                Item {
+                    label: "Move Line Up",
+                    shortcut: "Alt+Up",
+                    run: |editor, window, cx| editor.move_lines(true, window, cx),
+                },
+                Item {
+                    label: "Move Line Down",
+                    shortcut: "Alt+Down",
+                    run: |editor, window, cx| editor.move_lines(false, window, cx),
+                },
+                Sep,
                 Item {
                     label: "Resample Resolution...",
                     shortcut: "",

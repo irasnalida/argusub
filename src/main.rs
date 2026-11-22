@@ -52,6 +52,21 @@ fn main() {
             // editor's `ctrl-e` -> MoveEnd at the same depth.
             KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor > Input")),
+            // Row shortcuts are scoped to the cue table, so the cue editor
+            // keeps its own copy/paste/delete/undo bindings.
+            KeyBinding::new("delete", DeleteLines, Some("CueTable")),
+            KeyBinding::new("ctrl-delete", DeleteLines, Some("CueTable")),
+            KeyBinding::new("alt-up", MoveLinesUp, Some("CueTable")),
+            KeyBinding::new("alt-down", MoveLinesDown, Some("CueTable")),
+            KeyBinding::new("ctrl-c", CopyLines, Some("CueTable")),
+            KeyBinding::new("ctrl-x", CutLines, Some("CueTable")),
+            KeyBinding::new("ctrl-v", PasteLines, Some("CueTable")),
+            KeyBinding::new("ctrl-a", SelectAllCues, Some("CueTable")),
+            KeyBinding::new("up", SelectPreviousRow, Some("CueTable")),
+            KeyBinding::new("down", SelectNextRow, Some("CueTable")),
+            KeyBinding::new("shift-up", SelectPreviousRow, Some("CueTable")),
+            KeyBinding::new("shift-down", SelectNextRow, Some("CueTable")),
+            KeyBinding::new("escape", DismissRowMenu, Some("CueTable")),
             // Typing a space in the cue editor must not toggle playback.
             KeyBinding::new("space", NoAction, Some("Input")),
         ]);

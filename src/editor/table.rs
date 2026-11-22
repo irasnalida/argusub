@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
-    uniform_list,
+    Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, Window, anchored, div,
+    prelude::*, px, rgb, uniform_list,
 };
 
 use crate::{
@@ -13,7 +13,10 @@ use crate::{
     trace::trace,
 };
 
-use super::Editor;
+use super::{
+    Editor,
+    rows::{can_move_down, can_move_up},
+};
 
 // Cue table columns. Shared by the header and the rows so they stay aligned.
 const COL_INDEX_W: f32 = 40.;
@@ -30,6 +33,13 @@ const ROW_FONT_SIZE: f32 = 14.;
 impl Editor {
     pub(super) fn cue_table(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let header = div()
+            .id("cue-header")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.table_focus, cx);
+                }),
+            )
             .h(px(HEADER_H))
             .w_full()
             .flex_none()
@@ -50,6 +60,13 @@ impl Editor {
 
         let body = if self.cues.is_empty() {
             div()
+                .id("cue-empty")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        window.focus(&this.table_focus, cx);
+                    }),
+                )
                 .flex_1()
                 .min_h(px(0.))
                 .flex()
@@ -102,6 +119,8 @@ impl Editor {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                        this.row_menu = None;
+                                        window.focus(&this.table_focus, cx);
                                         if event.click_count >= 2 {
                                             this.select_row(
                                                 index,
@@ -114,6 +133,26 @@ impl Editor {
                                             this.select_row(index, event.modifiers, window, cx);
                                         }
                                     }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(
+                                        move |this, _event: &MouseDownEvent, window, cx| {
+                                            window.focus(&this.table_focus, cx);
+                                            let Some(id) = this.cues.get(index).map(|cue| cue.id)
+                                            else {
+                                                return;
+                                            };
+                                            if !this.selected_ids.contains(&id) {
+                                                this.selected_ids.clear();
+                                                this.selected_ids.insert(id);
+                                                this.anchor_id = Some(id);
+                                                this.cue_editor_loaded = None;
+                                                this.load_cue_editor(window, cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    ),
                                 )
                                 .child(cell(COL_INDEX_W, (index + 1).to_string()))
                                 .child(
@@ -154,6 +193,17 @@ impl Editor {
         };
 
         div()
+            .id("cue-table-panel")
+            .track_focus(&self.table_focus)
+            .key_context("CueTable")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.table_focus, cx);
+                    this.row_menu = Some(event.position);
+                    cx.notify();
+                }),
+            )
             .w_full()
             .h(px(height))
             .min_h(px(0.))
@@ -235,4 +285,169 @@ impl Editor {
         );
         player.seek_to_frame(frame);
     }
+
+    /// The cue-row context menu, positioned at the last right-click.
+    pub(super) fn row_context_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(position) = self.row_menu else {
+            return div().into_any_element();
+        };
+        let selected = if self.selected_ids.is_empty() {
+            self.anchor_id.into_iter().collect()
+        } else {
+            self.selected_ids.clone()
+        };
+        let has_selection = !selected.is_empty();
+        let can_up = can_move_up(&self.cues, &selected);
+        let can_down = can_move_down(&self.cues, &selected);
+
+        let menu = div()
+            .id("cue-row-menu")
+            .w(px(210.))
+            .py(px(3.))
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded_md()
+            .shadow_md()
+            .text_xs()
+            .text_color(rgb(TEXT))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.row_menu = None;
+                cx.notify();
+            }))
+            .child(context_item(
+                ("cue-menu-before", 0),
+                "Insert Line Before",
+                "",
+                true,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.insert_line(false, window, cx);
+                }),
+            ))
+            .child(context_item(
+                ("cue-menu-after", 1),
+                "Insert Line After",
+                "",
+                true,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.insert_line(true, window, cx);
+                }),
+            ))
+            .child(context_separator())
+            .child(context_item(
+                ("cue-menu-up", 2),
+                "Move Line Up",
+                "Alt+Up",
+                can_up,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.move_lines(true, window, cx);
+                }),
+            ))
+            .child(context_item(
+                ("cue-menu-down", 3),
+                "Move Line Down",
+                "Alt+Down",
+                can_down,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.move_lines(false, window, cx);
+                }),
+            ))
+            .child(context_separator())
+            .child(context_item(
+                ("cue-menu-copy", 4),
+                "Copy Lines",
+                "Ctrl+C",
+                has_selection,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.copy_lines(window, cx);
+                }),
+            ))
+            .child(context_item(
+                ("cue-menu-cut", 5),
+                "Cut Lines",
+                "Ctrl+X",
+                has_selection,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.cut_lines(window, cx);
+                }),
+            ))
+            .child(context_item(
+                ("cue-menu-paste", 6),
+                "Paste Lines",
+                "Ctrl+V",
+                true,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.paste_lines(window, cx);
+                }),
+            ))
+            .child(context_separator())
+            .child(context_item(
+                ("cue-menu-delete", 7),
+                "Delete Lines",
+                "Del",
+                has_selection,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.delete_lines(window, cx);
+                }),
+            ))
+            .child(context_item(
+                ("cue-menu-select-all", 8),
+                "Select All",
+                "Ctrl+A",
+                !self.cues.is_empty(),
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.select_all_cues(window, cx);
+                }),
+            ));
+
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(4.))
+            .child(menu)
+            .into_any_element()
+    }
+}
+
+fn context_item(
+    id: (&'static str, usize),
+    label: &'static str,
+    shortcut: &'static str,
+    enabled: bool,
+    handler: impl Fn(&MouseDownEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .mx(px(3.))
+        .px_2()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .rounded_sm()
+        .text_color(rgb(if enabled { TEXT } else { TEXT_DIM }))
+        .when(enabled, |this| {
+            this.cursor_pointer()
+                .hover(|style| style.bg(rgb(PANEL_HI)))
+                .on_mouse_down(MouseButton::Left, handler)
+        })
+        .when(!enabled, |this| this.opacity(0.5))
+        .child(label)
+        .child(div().text_color(rgb(TEXT_DIM)).child(shortcut))
+}
+
+fn context_separator() -> impl IntoElement {
+    div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(rgb(BORDER))
 }
