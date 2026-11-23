@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use gpui_kit::{ClipboardItem, Context, Modifiers, Window};
 
 use crate::{
-    subtitles::{Cue, DEFAULT_STYLE_NAME, TextChoice, active_cue},
+    subtitles::{Cue, DEFAULT_STYLE_NAME, TextChoice, active_cue, format_ts},
     trace::trace,
 };
 
@@ -194,6 +194,49 @@ impl Editor {
             if up { "up" } else { "down" }
         )
         .into();
+        cx.notify();
+    }
+
+    /// Sets the start or end of every selected row to the playhead. The edit
+    /// needs a video for the playhead to mean anything, matching the disabled
+    /// transport buttons.
+    fn set_selected_time(&mut self, start: bool, cx: &mut Context<Self>) {
+        if self.player.is_none() {
+            return;
+        }
+        let ids = self.selected_row_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let now = self.current_ms();
+        let mut changed = false;
+        for cue in &mut self.cues {
+            if !ids.contains(&cue.id) {
+                continue;
+            }
+            changed |= if start {
+                set_cue_start(cue, now)
+            } else {
+                set_cue_end(cue, now)
+            };
+        }
+        if !changed {
+            return;
+        }
+
+        trace!(
+            "time: set {} of {} line(s) to {now}ms",
+            if start { "start" } else { "end" },
+            ids.len()
+        );
+        self.refresh_ass_after_edit();
+        let edge = if start { "start" } else { "end" };
+        let time = format_ts(now);
+        self.status = if ids.len() == 1 {
+            format!("Set {edge} to {time}").into()
+        } else {
+            format!("Set {edge} of {} lines to {time}", ids.len()).into()
+        };
         cx.notify();
     }
 
@@ -482,6 +525,26 @@ impl Editor {
         self.navigate_row(1, modifiers, window, cx);
     }
 
+    pub(super) fn on_set_start_time(
+        &mut self,
+        _: &crate::actions::SetStartTime,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_menu = None;
+        self.set_selected_time(true, cx);
+    }
+
+    pub(super) fn on_set_end_time(
+        &mut self,
+        _: &crate::actions::SetEndTime,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_menu = None;
+        self.set_selected_time(false, cx);
+    }
+
     pub(super) fn on_dismiss_row_menu(
         &mut self,
         _: &crate::actions::DismissRowMenu,
@@ -536,6 +599,26 @@ fn ensure_duration(start: u64, end: u64) -> (u64, u64) {
     } else {
         (start, start.saturating_add(MIN_DURATION_MS))
     }
+}
+
+/// Moves a cue's start to `now`, keeping the end at or after it.
+fn set_cue_start(cue: &mut Cue, now: u64) -> bool {
+    if cue.start_ms == now {
+        return false;
+    }
+    cue.start_ms = now;
+    cue.end_ms = cue.end_ms.max(now);
+    true
+}
+
+/// Moves a cue's end to `now`, keeping the start at or before it.
+fn set_cue_end(cue: &mut Cue, now: u64) -> bool {
+    if cue.end_ms == now {
+        return false;
+    }
+    cue.end_ms = now;
+    cue.start_ms = cue.start_ms.min(now);
+    true
 }
 
 fn move_up(cues: &mut [Cue], selected: &BTreeSet<u64>) -> bool {
@@ -662,5 +745,27 @@ mod tests {
         let cues = vec![cue(3, 0, 1_000), cue(7, 1_000, 2_000)];
         assert_eq!(next_cue_id(&cues), 8);
         assert_eq!(next_cue_id(&[]), 1);
+    }
+
+    #[test]
+    fn setting_start_keeps_the_end_at_or_after_it() {
+        let mut cue = cue(1, 100, 1_000);
+        assert!(set_cue_start(&mut cue, 400));
+        assert_eq!((cue.start_ms, cue.end_ms), (400, 1_000));
+        assert!(!set_cue_start(&mut cue, 400));
+
+        assert!(set_cue_start(&mut cue, 1_500));
+        assert_eq!((cue.start_ms, cue.end_ms), (1_500, 1_500));
+    }
+
+    #[test]
+    fn setting_end_keeps_the_start_at_or_before_it() {
+        let mut cue = cue(1, 1_000, 2_000);
+        assert!(set_cue_end(&mut cue, 1_500));
+        assert_eq!((cue.start_ms, cue.end_ms), (1_000, 1_500));
+        assert!(!set_cue_end(&mut cue, 1_500));
+
+        assert!(set_cue_end(&mut cue, 500));
+        assert_eq!((cue.start_ms, cue.end_ms), (500, 500));
     }
 }

@@ -21,6 +21,8 @@ enum Glyph {
     StepForward,
     StepBack10,
     StepForward10,
+    SetStart,
+    SetEnd,
     Speaker,
     SpeakerMuted,
 }
@@ -131,6 +133,7 @@ impl Editor {
         let has_video = self.player.is_some();
         let is_playing = self.player.as_ref().is_some_and(|player| !player.paused());
         let can_play_line = has_video && self.play_line_cue().is_some();
+        let can_set_time = has_video && self.anchor_cue().is_some();
 
         let (time, frame) = match &self.player {
             Some(player) => (
@@ -210,6 +213,24 @@ impl Editor {
                 }),
             ))
             .child(divider())
+            .child(icon_button(
+                "transport-set-start",
+                Glyph::SetStart,
+                can_set_time,
+                false,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.on_set_start_time(&SetStartTime, window, cx)
+                }),
+            ))
+            .child(icon_button(
+                "transport-set-end",
+                Glyph::SetEnd,
+                can_set_time,
+                false,
+                false,
+                cx.listener(|this, _, window, cx| this.on_set_end_time(&SetEndTime, window, cx)),
+            ))
             .child(
                 div()
                     .ml_3()
@@ -572,6 +593,18 @@ fn paint_glyph(glyph: Glyph, bounds: Bounds<Pixels>, window: &mut Window, color:
         Glyph::StepForward10 => {
             triangle(window, cx - 6.0, cy - 4.5, 6.0, 9.0, true, color);
             triangle(window, cx, cy - 4.5, 6.0, 9.0, true, color);
+        }
+        Glyph::SetStart => {
+            // Left square bracket.
+            bar(window, cx - 4.0, cy - 5.0, 1.75, 10.0, color);
+            bar(window, cx - 4.0, cy - 5.0, 6.0, 1.75, color);
+            bar(window, cx - 4.0, cy + 3.25, 6.0, 1.75, color);
+        }
+        Glyph::SetEnd => {
+            // Right square bracket.
+            bar(window, cx + 2.25, cy - 5.0, 1.75, 10.0, color);
+            bar(window, cx - 2.0, cy - 5.0, 6.0, 1.75, color);
+            bar(window, cx - 2.0, cy + 3.25, 6.0, 1.75, color);
         }
         Glyph::Speaker => speaker(window, cx, cy, false, color),
         Glyph::SpeakerMuted => speaker(window, cx, cy, true, color),

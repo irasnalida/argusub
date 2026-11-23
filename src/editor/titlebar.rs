@@ -128,6 +128,17 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 },
                 Sep,
                 Item {
+                    label: "Set Start Time",
+                    shortcut: SET_START_TIME,
+                    run: |editor, window, cx| editor.on_set_start_time(&SetStartTime, window, cx),
+                },
+                Item {
+                    label: "Set End Time",
+                    shortcut: SET_END_TIME,
+                    run: |editor, window, cx| editor.on_set_end_time(&SetEndTime, window, cx),
+                },
+                Sep,
+                Item {
                     label: "Resample Resolution...",
                     shortcut: "",
                     run: |editor, window, cx| editor.open_properties(window, cx),

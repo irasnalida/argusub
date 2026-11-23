@@ -282,6 +282,8 @@ fn dispatch_named_action(name: &str, window: &mut Window, cx: &mut App) -> bool 
             "step-back10" | "step-back-10" => Some(Box::new(StepBack10)),
             "toggle-play" => Some(Box::new(TogglePlay)),
             "play-current-line" => Some(Box::new(PlayCurrentLine)),
+            "set-start-time" | "set-start" => Some(Box::new(SetStartTime)),
+            "set-end-time" | "set-end" => Some(Box::new(SetEndTime)),
             "open-file" => Some(Box::new(OpenFile)),
             "open-subtitles" => Some(Box::new(OpenSubtitles)),
             "open-settings" => Some(Box::new(OpenSettings)),

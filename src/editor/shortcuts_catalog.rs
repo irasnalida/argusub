@@ -16,6 +16,8 @@ pub(super) const STEP_BACK: &str = "Left";
 pub(super) const STEP_FORWARD: &str = "Right";
 pub(super) const STEP_BACK_10: &str = "Shift+Left";
 pub(super) const STEP_FORWARD_10: &str = "Shift+Right";
+pub(super) const SET_START_TIME: &str = "Ctrl+3";
+pub(super) const SET_END_TIME: &str = "Ctrl+4";
 
 pub(super) const SELECT_UP: &str = "Up";
 pub(super) const SELECT_DOWN: &str = "Down";
@@ -100,6 +102,20 @@ pub(super) const GROUPS: &[ShortcutGroup] = &[
             Shortcut {
                 action: "Forward 10 Frames",
                 keys: &[STEP_FORWARD_10],
+            },
+        ],
+    },
+    ShortcutGroup {
+        title: "TIMING",
+        note: Some("Uses the current playhead and applies to the selected line(s)."),
+        items: &[
+            Shortcut {
+                action: "Set Start Time",
+                keys: &[SET_START_TIME],
+            },
+            Shortcut {
+                action: "Set End Time",
+                keys: &[SET_END_TIME],
             },
         ],
     },

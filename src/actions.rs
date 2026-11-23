@@ -9,6 +9,8 @@ actions!(
         StepBack10,
         TogglePlay,
         PlayCurrentLine,
+        SetStartTime,
+        SetEndTime,
         OpenFile,
         OpenSubtitles,
         OpenSettings,

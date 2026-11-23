@@ -977,6 +977,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_step_back))
             .on_action(cx.listener(Self::on_step_forward10))
             .on_action(cx.listener(Self::on_step_back10))
+            .on_action(cx.listener(Self::on_set_start_time))
+            .on_action(cx.listener(Self::on_set_end_time))
             .on_action(cx.listener(Self::on_toggle_play))
             .on_action(cx.listener(Self::on_play_current_line))
             .on_action(cx.listener(Self::on_open_file))

@@ -127,6 +127,8 @@ The same reference is available in **File > Settings... > Shortcuts**.
 | `Space` | Play / pause (outside the cue editor) |
 | `Left` / `Right` | Step one frame |
 | `Shift+Left` / `Shift+Right` | Step ten frames |
+| `Ctrl+3` | Set the selected cue start to the playhead |
+| `Ctrl+4` | Set the selected cue end to the playhead |
 
 Cue table:
 
