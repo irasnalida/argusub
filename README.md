@@ -171,6 +171,11 @@ cursor or take focus. The crate ships a generic PowerShell helper under
 [`crates/gpui-automation/scripts`](crates/gpui-automation/scripts/automation.ps1);
 the repository script is the Argusub-specific wrapper.
 
+The `custom` command also accepts window-targeted commands for the separate
+dialog windows: `window-screenshot`, `window-click`, `window-key`,
+`window-scroll`, and `window-tree`. Each takes a `target` such as `settings`,
+`style-manager`, `export`, or a suffix of the window's root-type name.
+
 Two environment variables help keep the window out of the way:
 
 - `ARGUSUB_WINDOW_BOUNDS=x,y,w,h` — window position and size in logical pixels.
