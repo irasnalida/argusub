@@ -8,6 +8,8 @@ pub const BORDER: u32 = 0x2a2d35;
 pub const TEXT: u32 = 0xd4d7de;
 pub const TEXT_DIM: u32 = 0x7f8594;
 pub const ACCENT: u32 = 0x3b82f6;
+/// Accent for text on dark panels; [`ACCENT`] is tuned for fills and borders.
+pub const ACCENT_TEXT: u32 = 0x60a5fa;
 
 // Cue table row states.
 pub const ROW_SELECTED: u32 = 0x213c2c;

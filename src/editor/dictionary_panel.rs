@@ -73,10 +73,6 @@ impl Editor {
         }
 
         let tokens = dictionary.tokenize(text);
-        let word_count = tokens
-            .iter()
-            .filter(|token| !token.entries.is_empty())
-            .count();
         let mut list = div()
             .id("dictionary-tokens")
             .flex_1()
@@ -103,29 +99,7 @@ impl Editor {
             return message("No dictionary words in this cue.".to_string(), false);
         }
 
-        div()
-            .w_full()
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_xs()
-                    .text_color(rgb(TEXT_DIM))
-                    .child(format!("Cue {}", cue.id))
-                    .child(format!("{word_count} words")),
-            )
-            .child(list)
-            .into_any_element()
+        list.into_any_element()
     }
 
     fn dictionary_cue(&self) -> Option<&Cue> {
@@ -162,7 +136,7 @@ fn token_row(word: &str, dictionary: &Dictionary, ids: &[u32]) -> AnyElement {
         .border_color(rgb(BORDER))
         .child(
             div()
-                .text_size(px(16.))
+                .text_size(px(22.))
                 .text_color(rgb(TEXT))
                 .child(word.to_string()),
         );
@@ -177,15 +151,15 @@ fn token_row(word: &str, dictionary: &Dictionary, ids: &[u32]) -> AnyElement {
                     div()
                         .flex_none()
                         .text_sm()
-                        .text_color(rgb(ACCENT))
+                        .text_color(rgb(ACCENT_TEXT))
                         .child(entry.pinyin_display.to_string()),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_xs()
-                        .text_color(rgb(TEXT_DIM))
+                        .text_sm()
+                        .text_color(rgb(TEXT))
                         .child(entry.definitions_text()),
                 ),
         );
@@ -212,7 +186,7 @@ fn unknown_row(word: &str) -> AnyElement {
         )
         .child(
             div()
-                .text_xs()
+                .text_sm()
                 .text_color(rgb(TEXT_DIM))
                 .child("no CC-CEDICT entry"),
         )
