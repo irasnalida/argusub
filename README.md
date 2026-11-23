@@ -89,6 +89,7 @@ Useful checks:
 
 ```powershell
 cargo test
+cargo test -p gpui-automation
 cargo clippy --all-targets
 cargo fmt -- --check
 ```
@@ -140,7 +141,11 @@ Cue table:
 ## Automation harness
 
 For local UI testing, Argusub can expose a line-delimited JSON channel on
-stdin/stdout. It is debug-only and requires the `automation` feature:
+stdin/stdout. The bridge lives in
+[`crates/gpui-automation`](crates/gpui-automation/README.md) and can be reused
+by other GPUI Fast apps; Argusub supplies its state and action names through a
+small `Hooks` implementation. It is debug-only and requires the `automation`
+feature:
 
 ```powershell
 cargo build --features automation
@@ -160,9 +165,11 @@ Stop-ArgusubAutomation -Session $s
 ```
 
 The channel supports `ping`, `bounds`, `state`, `tree`, `screenshot`, `move`,
-`click`, `drag`, `scroll`, `key`, `type`, `action`, and `quit`. Input is
-dispatched through the same GPUI path as real input, so it does not move the
-cursor or take focus.
+`click`, `drag`, `scroll`, `key`, `type`, `action`, `custom`, and `quit`. Input
+is dispatched through the same GPUI path as real input, so it does not move the
+cursor or take focus. The crate ships a generic PowerShell helper under
+[`crates/gpui-automation/scripts`](crates/gpui-automation/scripts/automation.ps1);
+the repository script is the Argusub-specific wrapper.
 
 Two environment variables help keep the window out of the way:
 
@@ -183,10 +190,11 @@ src/
   ocr.rs               Gemini OCR
   secrets.rs           Windows Credential Manager storage
 crates/
+  gpui-automation/     reusable stdin/stdout debug bridge
   gpui_video/          FFmpeg + D3D11VA video surface (see its README)
   libass_render/       minimal libass wrapper
 scripts/
-  automation.ps1       UI automation helper
+  automation.ps1       Argusub-specific automation helper
 ```
 
 ## Contributing

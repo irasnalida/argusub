@@ -1,11 +1,25 @@
-//! Debug-only automation channel.
+//! Debug-only stdin/stdout automation bridge for GPUI Fast applications.
 //!
-//! `argusub --automation` reads one JSON command per line from stdin and writes
-//! one JSON response per line to stdout. Commands run on the GPUI thread and
-//! dispatch the same input events the platform would, so a parent process can
-//! drive the UI without `SendInput`, cursor movement or focus changes.
+//! The host opens its window normally, implements [`Hooks`] for app-specific
+//! state and actions, and calls [`start`] after the window exists:
 //!
-//! This module is only compiled with the `automation` Cargo feature.
+//! ```no_run
+//! # use gpui_kit::{App, AnyWindowHandle};
+//! # struct MyHooks;
+//! # impl gpui_automation::Hooks for MyHooks {}
+//! # fn open_window(_cx: &mut App) -> AnyWindowHandle { unimplemented!() }
+//! # fn demo(cx: &mut App) {
+//! let window = open_window(cx);
+//! gpui_automation::start(window, MyHooks, cx);
+//! # }
+//! ```
+//!
+//! Commands and responses are line-delimited JSON. The bridge dispatches the
+//! same input events the platform would, so it never moves the mouse or takes
+//! focus. The host must keep stdout free while the bridge is enabled.
+//!
+//! This crate must resolve to the same `gpui-fast` / `gpui-kit` version as the
+//! host application. It is intended for debug builds, not release binaries.
 
 use std::{
     io::{BufRead, Write},
@@ -15,48 +29,74 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, App, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, px,
+    AnyView, AnyWindowHandle, App, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window,
+    px,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::Editor;
+/// App-specific extensions for the generic bridge.
+///
+/// The default implementations make every hook optional, so a host can start
+/// with only input and screenshots and add state or actions later.
+pub trait Hooks {
+    /// The response to the `state` command.
+    fn state(&self, _root: &AnyView, _window: &Window, _cx: &App) -> Value {
+        Value::Null
+    }
+
+    /// Handle the `action` command. Return `false` for an unknown action.
+    fn action(
+        &mut self,
+        _name: &str,
+        _root: &AnyView,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+
+    /// Handle an app-specific command. The `custom` command carries a name and
+    /// a JSON argument object.
+    fn custom(
+        &mut self,
+        name: &str,
+        _args: &Value,
+        _root: &AnyView,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Result<Value, String> {
+        Err(format!("unknown custom command {name:?}"))
+    }
+}
+
+/// True when `GPUI_AUTOMATION` is set to anything other than `0`.
+///
+/// Hosts can use their own CLI flag instead; this is only a convenience.
+pub fn enabled() -> bool {
+    std::env::var_os("GPUI_AUTOMATION").is_some_and(|value| value != "0")
+}
 
 /// Start the stdin reader and the GPUI-side command task.
-pub(crate) fn start(window: AnyWindowHandle, cx: &mut App) {
+///
+/// Call this after the window has been opened. The returned bridge runs until
+/// stdin closes or the host receives `quit`, at which point it exits the
+/// process.
+pub fn start<H: Hooks + 'static>(window: AnyWindowHandle, hooks: H, cx: &mut App) {
     let (sender, receiver) = mpsc::channel::<Job>();
     std::thread::spawn(move || reader_loop(sender));
     cx.spawn(async move |cx| {
+        let mut hooks = hooks;
         loop {
             match receiver.try_recv() {
                 Ok(job) => {
                     let Job { command, reply } = job;
-                    // Input must be dispatched without holding an Editor
-                    // lease: this app's click listeners update the Editor
-                    // through weak handles, which cannot re-enter an active
-                    // entity update.
-                    let response = match command {
-                        Command::State => {
-                            match window.update(
-                                cx,
-                                |root, window, cx| -> Result<Response, String> {
-                                    let editor = root
-                                        .downcast::<Editor>()
-                                        .map_err(|_| "root view is not the editor".to_string())?;
-                                    let editor = editor.read(cx);
-                                    Ok(Response::ok(editor.state_json(window, cx)))
-                                },
-                            ) {
-                                Ok(Ok(response)) => response,
-                                Ok(Err(error)) => Response::error(error),
-                                Err(error) => Response::error(error.to_string()),
-                            }
-                        }
-                        other => window
-                            .update(cx, |_root, window, cx| run_command(other, window, cx))
-                            .unwrap_or_else(|error| Response::error(error.to_string())),
-                    };
+                    let response = window
+                        .update(cx, |root, window, cx| {
+                            run_command(command, &root, window, cx, &mut hooks)
+                        })
+                        .unwrap_or_else(|error| Response::error(error.to_string()));
                     let _ = reply.send(response);
                 }
                 Err(TryRecvError::Empty) => {
@@ -125,8 +165,7 @@ fn reader_loop(sender: mpsc::Sender<Job>) {
         }
     }
 
-    // Leaving automation mode means the driving process is gone; don't leave a
-    // headless editor running.
+    // The driving process is gone; don't leave a headless host running.
     std::process::exit(0);
 }
 
@@ -191,6 +230,11 @@ enum Command {
     },
     Action {
         name: String,
+    },
+    Custom {
+        name: String,
+        #[serde(default)]
+        args: Value,
     },
     Quit,
 }
@@ -281,13 +325,27 @@ impl Response {
     }
 }
 
-fn run_command(command: Command, window: &mut Window, cx: &mut App) -> Response {
+fn run_command<H: Hooks>(
+    command: Command,
+    root: &AnyView,
+    window: &mut Window,
+    cx: &mut App,
+    hooks: &mut H,
+) -> Response {
     match command {
         Command::Ping => Response::ok(json!("pong")),
         Command::Bounds => Response::ok(bounds_json(window)),
-        Command::State => Response::error("state is handled in the editor scope"),
+        Command::State => Response::ok(hooks.state(root, window, cx)),
+        #[cfg(feature = "screenshot")]
         Command::Tree => Response::ok(tree_json(window)),
+        #[cfg(not(feature = "screenshot"))]
+        Command::Tree => Response::error("tree requires the `screenshot` feature"),
+        #[cfg(feature = "screenshot")]
         Command::Screenshot { path } => screenshot(path, window, cx),
+        #[cfg(not(feature = "screenshot"))]
+        Command::Screenshot { .. } => {
+            Response::error("screenshot requires the `screenshot` feature")
+        }
         Command::Move { x, y, modifiers } => {
             window.dispatch_event(mouse_move(x, y, None, &modifiers), cx);
             Response::empty()
@@ -415,11 +473,22 @@ fn run_command(command: Command, window: &mut Window, cx: &mut App) -> Response 
             Err(error) => Response::error(format!("key {key:?}: {error}")),
         },
         Command::Type { text } => type_text(&text, window, cx),
-        Command::Action { name } => dispatch_named_action(&name, window, cx),
+        Command::Action { name } => {
+            if hooks.action(&name, root, window, cx) {
+                Response::empty()
+            } else {
+                Response::error(format!("unknown action {name:?}"))
+            }
+        }
+        Command::Custom { name, args } => match hooks.custom(&name, &args, root, window, cx) {
+            Ok(value) => Response::ok(value),
+            Err(error) => Response::error(error),
+        },
         Command::Quit => Response::empty(),
     }
 }
 
+#[cfg(feature = "screenshot")]
 fn screenshot(path: PathBuf, window: &mut Window, cx: &mut App) -> Response {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -457,38 +526,6 @@ fn type_text(text: &str, window: &mut Window, cx: &mut App) -> Response {
     Response::empty()
 }
 
-impl Editor {
-    fn state_json(&self, window: &Window, cx: &App) -> Value {
-        let viewport = window.viewport_size();
-        let bounds = window.bounds();
-        let source = self.cue_source_editor.read(cx).value().to_string();
-        let translation = self.cue_translation_editor.read(cx).value().to_string();
-        let selected: Vec<u64> = self.selected_ids.iter().copied().collect();
-
-        json!({
-            "window": {
-                "width": f32::from(viewport.width),
-                "height": f32::from(viewport.height),
-                "scale": window.scale_factor(),
-                "active": window.is_window_active(),
-                "x": f32::from(bounds.origin.x),
-                "y": f32::from(bounds.origin.y),
-            },
-            "dictionary": if self.dictionary.is_some() {
-                "ready"
-            } else if self.dictionary_error.is_some() {
-                "error"
-            } else {
-                "loading"
-            },
-            "cue_count": self.cues.len(),
-            "selected": selected,
-            "source": source,
-            "translation": translation,
-        })
-    }
-}
-
 fn mouse_position(x: f32, y: f32) -> Point<Pixels> {
     Point { x: px(x), y: px(y) }
 }
@@ -523,6 +560,7 @@ fn bounds_json(window: &Window) -> Value {
     })
 }
 
+#[cfg(feature = "screenshot")]
 fn tree_json(window: &Window) -> Value {
     let elements: Vec<Value> = gpui_kit::base::test_support::snapshots(window)
         .into_iter()
@@ -543,47 +581,6 @@ fn tree_json(window: &Window) -> Value {
         })
         .collect();
     json!({ "elements": elements })
-}
-
-fn dispatch_named_action(name: &str, window: &mut Window, cx: &mut App) -> Response {
-    use crate::actions::*;
-
-    let action: Option<Box<dyn gpui_kit::Action>> =
-        match name.to_ascii_lowercase().replace('_', "-").as_str() {
-            "step-forward" => Some(Box::new(StepForward)),
-            "step-back" => Some(Box::new(StepBack)),
-            "step-forward10" | "step-forward-10" => Some(Box::new(StepForward10)),
-            "step-back10" | "step-back-10" => Some(Box::new(StepBack10)),
-            "toggle-play" => Some(Box::new(TogglePlay)),
-            "play-current-line" => Some(Box::new(PlayCurrentLine)),
-            "open-file" => Some(Box::new(OpenFile)),
-            "open-subtitles" => Some(Box::new(OpenSubtitles)),
-            "open-settings" => Some(Box::new(OpenSettings)),
-            "save" | "save-subtitles" => Some(Box::new(SaveSubtitles)),
-            "save-as" | "save-subtitles-as" => Some(Box::new(SaveSubtitlesAs)),
-            "export" | "export-subtitles" => Some(Box::new(ExportSubtitles)),
-            "insert-line-before" => Some(Box::new(InsertLineBefore)),
-            "insert-line-after" => Some(Box::new(InsertLineAfter)),
-            "delete" | "delete-lines" => Some(Box::new(DeleteLines)),
-            "move-lines-up" => Some(Box::new(MoveLinesUp)),
-            "move-lines-down" => Some(Box::new(MoveLinesDown)),
-            "copy" | "copy-lines" => Some(Box::new(CopyLines)),
-            "cut" | "cut-lines" => Some(Box::new(CutLines)),
-            "paste" | "paste-lines" => Some(Box::new(PasteLines)),
-            "select-all" | "select-all-cues" => Some(Box::new(SelectAllCues)),
-            "select-previous-row" => Some(Box::new(SelectPreviousRow)),
-            "select-next-row" => Some(Box::new(SelectNextRow)),
-            "dismiss-row-menu" => Some(Box::new(DismissRowMenu)),
-            _ => None,
-        };
-
-    match action {
-        Some(action) => {
-            window.dispatch_action(action, cx);
-            Response::empty()
-        }
-        None => Response::error(format!("unknown action {name:?}")),
-    }
 }
 
 #[cfg(test)]
@@ -624,6 +621,19 @@ mod tests {
         assert!(
             matches!(command, Command::Screenshot { path } if path.as_path() == std::path::Path::new("target/a.png"))
         );
+    }
+
+    #[test]
+    fn parses_custom_commands() {
+        let command: Command =
+            serde_json::from_str(r#"{"cmd":"custom","name":"load-cue","args":{"id":7}}"#).unwrap();
+        match command {
+            Command::Custom { name, args } => {
+                assert_eq!(name, "load-cue");
+                assert_eq!(args["id"], 7);
+            }
+            _ => panic!("wrong variant"),
+        }
     }
 
     #[test]

@@ -257,6 +257,7 @@ dependencies = [
  "anyhow",
  "base64",
  "encoding_rs",
+ "gpui-automation",
  "gpui-kit",
  "gpui_video",
  "image",
@@ -2338,6 +2339,16 @@ dependencies = [
  "presser",
  "thiserror 2.0.21",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "gpui-automation"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

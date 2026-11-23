@@ -158,7 +158,7 @@ fn main() {
             .expect("opening the editor window");
         #[cfg(all(feature = "automation", debug_assertions))]
         if automation {
-            editor::automation::start(editor_window.into(), cx);
+            editor::automation_hooks::start(editor_window.into(), cx);
         }
         #[cfg(not(all(feature = "automation", debug_assertions)))]
         let _ = editor_window;

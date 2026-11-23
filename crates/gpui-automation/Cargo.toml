@@ -1,0 +1,20 @@
+[package]
+name = "gpui-automation"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "Debug-only stdin/stdout automation bridge for GPUI Fast apps"
+
+[lints]
+workspace = true
+
+[features]
+default = ["screenshot"]
+# Enables GPUI's test-support APIs for render_to_image and element snapshots.
+screenshot = ["gpui-kit/test-support"]
+
+[dependencies]
+gpui-kit.workspace = true
+image = "0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

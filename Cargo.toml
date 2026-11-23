@@ -5,8 +5,8 @@ edition.workspace = true
 
 [features]
 # Debug harness: lets a parent process drive the UI over stdin/stdout and
-# capture frames. Enables GPUI's test-support APIs for render_to_image.
-automation = ["gpui-kit/test-support"]
+# capture frames. The bridge crate enables GPUI's test-support APIs.
+automation = ["dep:gpui-automation"]
 
 [dependencies]
 anyhow.workspace = true
@@ -14,6 +14,7 @@ anyhow.workspace = true
 # `gpui-fast` feature selects GPUI Fast as the engine; without it the kit uses
 # upstream GPUI, which has no composition API.
 gpui-kit.workspace = true
+gpui-automation = { path = "crates/gpui-automation", optional = true }
 gpui_video = { path = "crates/gpui_video", features = ["subtitles"] }
 libass_render = { path = "crates/libass_render" }
 # libass renders the subtitle overlay; the FFI module hands GPUI an `image::Frame`.
@@ -36,7 +37,12 @@ tempfile = "3"
 
 [workspace]
 resolver = "2"
-members = ["crates/gpui_video", "crates/kit_playground", "crates/libass_render"]
+members = [
+    "crates/gpui-automation",
+    "crates/gpui_video",
+    "crates/kit_playground",
+    "crates/libass_render",
+]
 
 [workspace.package]
 edition = "2024"
