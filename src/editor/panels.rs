@@ -9,26 +9,6 @@ use crate::theme::*;
 
 use super::{Editor, vector_clip::VectorMode, visual_tool::VisualTool};
 
-/// The views the side panel above the cue controls can show. Both are
-/// placeholders until the waveform and dictionary widgets exist.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SidePanelTab {
-    #[default]
-    Waveform,
-    Dictionary,
-}
-
-impl SidePanelTab {
-    pub(super) const ALL: [Self; 2] = [Self::Waveform, Self::Dictionary];
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Waveform => "Waveform",
-            Self::Dictionary => "Dictionary",
-        }
-    }
-}
-
 /// An empty horizontal toolbar strip: placeholder boxes stand in for buttons.
 pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl IntoElement {
     div()
@@ -187,85 +167,40 @@ impl Editor {
         cx.notify();
     }
 
-    /// The tabbed side panel above the cue controls. It takes all the space
-    /// the column has left, so the cue controls and editor stay docked.
-    pub(super) fn side_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The timeline placeholder above the cue controls. The waveform and
+    /// subtitle blocks will replace this body later.
+    pub(super) fn timeline_placeholder(&self) -> impl IntoElement {
         div()
             .w_full()
-            .flex_1()
-            .min_h(px(0.))
+            .h(px(TIMELINE_PANEL_H))
+            .flex_none()
             .flex()
             .flex_col()
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
-            .child(self.side_tabs(cx))
-            .child(self.side_panel_content())
-    }
-
-    fn side_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = div()
-            .h(px(24.))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER));
-
-        for tab in SidePanelTab::ALL {
-            let active = self.side_tab == tab;
-            row = row.child(
+            .child(
                 div()
-                    .id(tab.label())
-                    .h_full()
-                    .px_3()
+                    .h(px(24.))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .border_b_2()
-                    .border_color(rgb(if active { ACCENT } else { PANEL }))
-                    .bg(rgb(if active { PANEL_HI } else { PANEL }))
+                    .px_3()
                     .text_xs()
-                    .text_color(rgb(if active { TEXT } else { TEXT_DIM }))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(PANEL_HI)).text_color(rgb(TEXT)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            this.set_side_tab(tab, cx)
-                        }),
-                    )
-                    .child(tab.label()),
-            );
-        }
-
-        row
-    }
-
-    fn side_panel_content(&self) -> impl IntoElement {
-        let text = match self.side_tab {
-            SidePanelTab::Waveform => "Waveform and subtitle blocks (placeholder)",
-            SidePanelTab::Dictionary => "Dictionary (placeholder)",
-        };
-
-        div()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_xs()
-            .text_color(rgb(TEXT_DIM))
-            .child(text)
-    }
-
-    pub(in crate::editor) fn set_side_tab(&mut self, tab: SidePanelTab, cx: &mut Context<Self>) {
-        if self.side_tab == tab {
-            return;
-        }
-        self.side_tab = tab;
-        cx.notify();
+                    .text_color(rgb(TEXT_DIM))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child("Timeline"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(TEXT_DIM))
+                    .child("Waveform and subtitle blocks (placeholder)"),
+            )
     }
 }

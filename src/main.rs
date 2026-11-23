@@ -1,5 +1,6 @@
 mod actions;
 mod ass;
+mod dictionary;
 mod editor;
 mod ocr;
 mod secrets;

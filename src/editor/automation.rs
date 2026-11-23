@@ -474,7 +474,13 @@ impl Editor {
                 "x": f32::from(bounds.origin.x),
                 "y": f32::from(bounds.origin.y),
             },
-            "side_tab": self.side_tab.label(),
+            "dictionary": if self.dictionary.is_some() {
+                "ready"
+            } else if self.dictionary_error.is_some() {
+                "error"
+            } else {
+                "loading"
+            },
             "cue_count": self.cues.len(),
             "selected": selected,
             "source": source,

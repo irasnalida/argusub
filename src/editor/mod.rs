@@ -1,12 +1,13 @@
 //! The subtitle editor window. Playback and the subtitle table are implemented;
-//! the side panel's waveform and dictionary tabs are still placeholders.
+//! the timeline panel is still a placeholder and the dictionary sits beside the
+//! cue table.
 //!
 //! `Editor` owns the playback state, the cue model and the root layout. The
 //! rest of the window lives in sibling modules:
 //!
 //! - `commands`: action handlers and playback commands.
 //! - `controls`: global timeline, transport bar and status bar.
-//! - `panels`: placeholder toolbars and the tabbed side panel.
+//! - `panels`: placeholder toolbars and the timeline panel.
 //! - `table`: the subtitle table.
 //! - `titlebar`: custom title bar and menus.
 //! - `video_pane`: fixed video size, the layout around it, and the visual
@@ -36,6 +37,7 @@ use crate::{
         self, AssStyleSet, ResampleSettings, SubtitleFormat, TextEncoding, rename_style_in_text,
         resample,
     },
+    dictionary,
     subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
@@ -53,6 +55,7 @@ mod commands;
 mod controls;
 mod cue_editor;
 mod cue_toolbar;
+mod dictionary_panel;
 mod export_dialog;
 mod ocr_tool;
 mod panels;
@@ -177,8 +180,12 @@ pub struct Editor {
     /// The vector clip tool's edit mode and current spline.
     pub(in crate::editor) vector_mode: vector_clip::VectorMode,
     pub(in crate::editor) vector_clip: Option<vector_clip::VectorClipState>,
-    /// Which view the side panel above the cue controls is showing.
-    pub(in crate::editor) side_tab: panels::SidePanelTab,
+    /// The CC-CEDICT dictionary, loaded in the background at startup.
+    pub(in crate::editor) dictionary: Option<Arc<dictionary::Dictionary>>,
+    /// Why the dictionary could not be loaded, if it failed.
+    pub(in crate::editor) dictionary_error: Option<String>,
+    /// A dictionary load is already running.
+    dictionary_loading: bool,
     /// The OCR crop box currently being dragged.
     pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
     /// Where the video sits in window coordinates, recorded by its overlay.
@@ -360,7 +367,7 @@ impl Editor {
         let blank = ass::AssScript::new_file(384, 288);
         let blank_script = Arc::new(blank.render(&[], false));
 
-        Self {
+        let mut editor = Self {
             focus: cx.focus_handle(),
             table_focus: cx.focus_handle(),
             main_window: window.window_handle(),
@@ -402,7 +409,9 @@ impl Editor {
             visual_clip: None,
             vector_mode: vector_clip::VectorMode::default(),
             vector_clip: None,
-            side_tab: panels::SidePanelTab::default(),
+            dictionary: None,
+            dictionary_error: None,
+            dictionary_loading: false,
             ocr_drag: None,
             visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
@@ -422,7 +431,9 @@ impl Editor {
             ass_generated: true,
             ass_builder: Some(blank),
             ass_play_res: (384, 288),
-        }
+        };
+        editor.ensure_dictionary(cx);
+        editor
     }
 
     /// The cue the editor and the selection operations are anchored on.
@@ -1025,14 +1036,43 @@ impl Render for Editor {
                             .overflow_hidden()
                             .border_l_1()
                             .border_color(rgb(BORDER))
-                            .child(self.side_panel(cx))
+                            .child(self.timeline_placeholder())
                             // The editor stays docked at the bottom of the pane,
                             // directly above the table.
+                            .child(div().flex_1().min_h(px(0.)))
                             .child(self.cue_controls(cx))
                             .child(self.cue_editor_panel()),
                     ),
             )
-            .child(self.cue_table(layout.table_h, cx))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(layout.table_h))
+                    .flex_none()
+                    .flex()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(self.cue_table(layout.table_h, cx)),
+                    )
+                    .child(
+                        div()
+                            .w(px(DICTIONARY_W))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .bg(rgb(PANEL))
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(rgb(BORDER))
+                            .child(self.dictionary_panel()),
+                    ),
+            )
             .child(self.status_bar());
 
         if self.row_menu.is_some() {
