@@ -47,6 +47,8 @@ use style_manager::StyleManagerWindow;
 
 use properties::PropertiesWindow;
 
+#[cfg(all(feature = "automation", debug_assertions))]
+pub(crate) mod automation;
 mod commands;
 mod controls;
 mod cue_editor;

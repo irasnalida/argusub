@@ -22,7 +22,36 @@ const WIDTH: f32 = 1280.;
 const HEIGHT: f32 = 820.;
 
 fn main() {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut path = None;
+    let mut automation = false;
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--automation" {
+            automation = true;
+        } else if path.is_none() {
+            path = Some(PathBuf::from(arg));
+        }
+    }
+    // The flag is inert unless the debug harness was compiled in.
+    let automation = cfg!(all(feature = "automation", debug_assertions))
+        && (automation || std::env::var_os("ARGUSUB_AUTOMATION").is_some());
+    let bounds_override = std::env::var("ARGUSUB_WINDOW_BOUNDS").ok().and_then(|raw| {
+        let values: Vec<f32> = raw
+            .split(',')
+            .map(str::trim)
+            .map(str::parse::<f32>)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        (values.len() == 4).then(|| Bounds {
+            origin: Point {
+                x: px(values[0]),
+                y: px(values[1]),
+            },
+            size: Size {
+                width: px(values[2]),
+                height: px(values[3]),
+            },
+        })
+    });
     trace::trace!("argusub {} (debug trace on)", env!("CARGO_PKG_VERSION"));
 
     gpui_kit::application().run(move |cx: &mut App| {
@@ -67,30 +96,36 @@ fn main() {
             KeyBinding::new("space", NoAction, Some("Input")),
         ]);
 
-        let mut width = WIDTH;
-        let mut height = HEIGHT;
-        let mut origin = Point {
-            x: px(0.),
-            y: px(0.),
-        };
-        if let Some(display) = cx.primary_display() {
-            let visible = display.visible_bounds();
-            let available_width = (f32::from(visible.size.width) - 8.0).max(900.0);
-            let available_height = (f32::from(visible.size.height) - 8.0).max(560.0);
-            width = width.min(available_width);
-            height = height.min(available_height);
-            origin = Point {
-                x: visible.origin.x + px((f32::from(visible.size.width) - width) / 2.0),
-                y: visible.origin.y + px((f32::from(visible.size.height) - height) / 2.0),
+        let bounds = bounds_override.unwrap_or_else(|| {
+            let mut width = WIDTH;
+            let mut height = HEIGHT;
+            let mut origin = Point {
+                x: px(0.),
+                y: px(0.),
             };
-        }
-        let bounds = Bounds {
-            origin,
-            size: Size {
-                width: px(width),
-                height: px(height),
-            },
-        };
+            if let Some(display) = cx.primary_display() {
+                let visible = display.visible_bounds();
+                let available_width = (f32::from(visible.size.width) - 8.0).max(900.0);
+                let available_height = (f32::from(visible.size.height) - 8.0).max(560.0);
+                width = width.min(available_width);
+                height = height.min(available_height);
+                origin = Point {
+                    x: visible.origin.x + px((f32::from(visible.size.width) - width) / 2.0),
+                    y: visible.origin.y + px((f32::from(visible.size.height) - height) / 2.0),
+                };
+            }
+            Bounds {
+                origin,
+                size: Size {
+                    width: px(width),
+                    height: px(height),
+                },
+            }
+        });
+        let focus = std::env::var("ARGUSUB_WINDOW_FOCUS")
+            .ok()
+            .map(|value| !(value == "0" || value.eq_ignore_ascii_case("false")))
+            .unwrap_or(!automation);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -99,7 +134,7 @@ fn main() {
                 ..Default::default()
             }),
             show: true,
-            focus: true,
+            focus,
             is_resizable: true,
             window_min_size: Some(Size {
                 width: px(900.),
@@ -109,16 +144,25 @@ fn main() {
             ..Default::default()
         };
 
-        cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| Editor::new(window, cx));
-            if let Some(path) = path.clone() {
-                view.update(cx, |editor, cx| editor.open(path, window, cx));
-            }
-            let handle = view.read(cx).focus_handle(cx);
-            window.focus(&handle, cx);
-            view
-        })
-        .expect("opening the editor window");
-        cx.activate(true);
+        let editor_window = cx
+            .open_window(options, move |window, cx| {
+                let view = cx.new(|cx| Editor::new(window, cx));
+                if let Some(path) = path.clone() {
+                    view.update(cx, |editor, cx| editor.open(path, window, cx));
+                }
+                let handle = view.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+                view
+            })
+            .expect("opening the editor window");
+        #[cfg(all(feature = "automation", debug_assertions))]
+        if automation {
+            editor::automation::start(editor_window.into(), cx);
+        }
+        #[cfg(not(all(feature = "automation", debug_assertions)))]
+        let _ = editor_window;
+        if !automation {
+            cx.activate(true);
+        }
     });
 }

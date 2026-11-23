@@ -3,6 +3,11 @@ name = "argusub"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+# Debug harness: lets a parent process drive the UI over stdin/stdout and
+# capture frames. Enables GPUI's test-support APIs for render_to_image.
+automation = ["gpui-kit/test-support"]
+
 [dependencies]
 anyhow.workspace = true
 # One dependency for GPUI, its platform layer and the base widgets. The
