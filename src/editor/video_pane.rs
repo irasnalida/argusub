@@ -342,7 +342,7 @@ impl Editor {
         let now = self.current_ms();
         self.cues
             .iter()
-            .filter(|cue| is_displayed(cue, now))
+            .filter(|cue| is_displayed(cue, now) && !cue.translation.is_empty())
             .map(|cue| {
                 let geometry = LineGeometry::read(cue, script, &styles);
                 VisualLine {
@@ -1458,8 +1458,12 @@ impl Editor {
     fn visual_active_cue(&self) -> Option<&Cue> {
         let now = self.current_ms();
         self.anchor_cue()
-            .filter(|cue| is_displayed(cue, now))
-            .or_else(|| active_cue(&self.cues, now).and_then(|index| self.cues.get(index)))
+            .filter(|cue| is_displayed(cue, now) && !cue.translation.is_empty())
+            .or_else(|| {
+                active_cue(&self.cues, now)
+                    .and_then(|index| self.cues.get(index))
+                    .filter(|cue| !cue.translation.is_empty())
+            })
     }
 }
 

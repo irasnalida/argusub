@@ -23,7 +23,7 @@ use std::{
 
 use anyhow::Context as _;
 
-use gpui_kit::base::input::EditorState;
+use gpui_kit::base::input::{EditorState, InputEvent};
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
     Render, SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
@@ -114,13 +114,14 @@ pub struct Editor {
     pub(super) cues: Vec<Cue>,
     pub(super) selected_ids: BTreeSet<u64>,
     pub(super) anchor_id: Option<u64>,
-    /// The cue text editor under the timeline.
-    pub(super) cue_editor: Entity<EditorState>,
-    /// Which cue text the editor shows.
-    pub(super) cue_editor_field: CueField,
-    /// Cue and field currently loaded into the editor.
-    cue_editor_loaded: Option<(u64, CueField)>,
-    _cue_editor_events: Subscription,
+    /// The source editor under the timeline.
+    pub(super) cue_source_editor: Entity<EditorState>,
+    /// The translation editor under the timeline. Formatting tools target this.
+    pub(super) cue_translation_editor: Entity<EditorState>,
+    /// The cue currently loaded into both editors.
+    cue_editor_loaded: Option<u64>,
+    _cue_source_editor_events: Subscription,
+    _cue_translation_editor_events: Subscription,
     open_menu: Option<usize>,
     /// The Resample Resolution dialog, while it is open.
     properties_window: Option<WindowHandle<PropertiesWindow>>,
@@ -222,18 +223,39 @@ impl Focusable for Editor {
 
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let cue_editor = cx.new(|cx| {
+        let cue_source_editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
                 .folding(false)
                 .soft_wrap(true)
-                .placeholder("Select a cue to edit")
+                .placeholder("Source text")
         });
-        cue_editor.update(cx, |state, cx| {
+        cue_source_editor.update(cx, |state, cx| {
             state.set_editor_style(cue_editor::cue_editor_style());
             state.set_readonly(true, cx);
         });
-        let _cue_editor_events = cx.subscribe(&cue_editor, Self::on_cue_editor_event);
+        let _cue_source_editor_events = cx
+            .subscribe(&cue_source_editor, |this, _, event: &InputEvent, cx| {
+                this.on_cue_editor_event(CueField::Source, event, cx)
+            });
+
+        let cue_translation_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(false)
+                .folding(false)
+                .soft_wrap(true)
+                .placeholder("Translation")
+        });
+        cue_translation_editor.update(cx, |state, cx| {
+            state.set_editor_style(cue_editor::cue_editor_style());
+            state.set_readonly(true, cx);
+        });
+        let _cue_translation_editor_events = cx.subscribe(
+            &cue_translation_editor,
+            |this, _, event: &InputEvent, cx| {
+                this.on_cue_editor_event(CueField::Translation, event, cx)
+            },
+        );
 
         let cue_style_dropdown = cx.new(|cx| Dropdown::new(Arc::new(Vec::new()), None, cx));
         cx.subscribe(
@@ -343,10 +365,11 @@ impl Editor {
             cues: Vec::new(),
             selected_ids: BTreeSet::new(),
             anchor_id: None,
-            cue_editor,
-            cue_editor_field: CueField::Source,
+            cue_source_editor,
+            cue_translation_editor,
             cue_editor_loaded: None,
-            _cue_editor_events,
+            _cue_source_editor_events,
+            _cue_translation_editor_events,
             open_menu: None,
             properties_window: None,
             style_manager_window: None,
@@ -957,7 +980,6 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_select_previous_row))
             .on_action(cx.listener(Self::on_select_next_row))
             .on_action(cx.listener(Self::on_dismiss_row_menu))
-            .on_action(cx.listener(Self::on_toggle_cue_field))
             .relative()
             .size_full()
             .flex()

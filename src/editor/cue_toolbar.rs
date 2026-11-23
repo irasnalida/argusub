@@ -657,7 +657,7 @@ impl Editor {
         }
         let active = self.override_state(cx).enabled(style);
         let (text, range) = {
-            let state = self.cue_editor.read(cx);
+            let state = self.cue_translation_editor.read(cx);
             (state.value().to_string(), state.selected_range())
         };
         let (new_text, new_range) = toggle_tags(&text, range.clone(), style, active);
@@ -685,7 +685,7 @@ impl Editor {
             return;
         }
 
-        let range = self.cue_editor.read(cx).selected_range();
+        let range = self.cue_translation_editor.read(cx).selected_range();
         let color = self.override_state_at(range.start, cx).color(field);
         let hex = cx.new(|cx| TextInput::new(color.to_ass(), window, cx).framed(false));
         let hex_events = cx.subscribe(&hex, move |this, _, _: &TextChanged, cx| {
@@ -767,7 +767,7 @@ impl Editor {
             return;
         }
         let (open, close) = color_override_tags(field, color, base);
-        let text = self.cue_editor.read(cx).value().to_string();
+        let text = self.cue_translation_editor.read(cx).value().to_string();
         let (new_text, new_range) = insert_tags(&text, popup.range.clone(), &open, &close);
         trace!(
             "format: colour {} {} at {}..{}",
@@ -887,20 +887,13 @@ impl Editor {
     }
 
     fn override_state(&self, cx: &App) -> OverrideState {
-        let offset = self.cue_editor.read(cx).selected_range().start;
+        let offset = self.cue_translation_editor.read(cx).selected_range().start;
         self.override_state_at(offset, cx)
     }
 
     fn override_state_at(&self, offset: usize, cx: &App) -> OverrideState {
         let mut state = OverrideState::new(self.anchor_style().as_ref());
-        // The source editor already shows the prefix; the translation editor
-        // does not, so its state starts from the line's leading overrides.
-        if self.cue_editor_field == CueField::Translation
-            && let Some(cue) = self.anchor_cue()
-        {
-            state.apply(&cue.prefix);
-        }
-        let text = self.cue_editor.read(cx).value();
+        let text = self.cue_translation_editor.read(cx).value();
         state.apply_before(&text, offset);
         state
     }
@@ -915,7 +908,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let editor_text = text.clone();
-        self.cue_editor.update(cx, |state, cx| {
+        self.cue_translation_editor.update(cx, |state, cx| {
             state.set_value(editor_text, window, cx);
             state.set_selected_range(range, cx);
             state.focus(window, cx);
@@ -928,7 +921,7 @@ impl Editor {
         let Some(anchor) = self.anchor_id else {
             return;
         };
-        let field = self.cue_editor_field;
+        let field = CueField::Translation;
         let changed = {
             let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
                 return;

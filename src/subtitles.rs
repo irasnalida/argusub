@@ -25,13 +25,6 @@ impl CueField {
             Self::Translation => "Translation",
         }
     }
-
-    pub fn toggled(self) -> Self {
-        match self {
-            Self::Source => Self::Translation,
-            Self::Translation => Self::Source,
-        }
-    }
 }
 
 /// Which text a writer should put into a subtitle file.
@@ -69,12 +62,12 @@ pub struct Cue {
     pub id: u64,
     pub start_ms: u64,
     pub end_ms: u64,
-    /// Plain text, without ASS override blocks.
+    /// Plain source text, without ASS override blocks.
     pub text: String,
+    /// Displayed translation, including its own leading `{...}` blocks.
     pub translation: String,
     pub style: String,
-    /// Leading `{...}` override blocks, shared by every format. SRT cues get
-    /// them when a visual tool positions them.
+    /// Leading `{...}` override blocks for the source text.
     pub prefix: String,
     /// ASS event data; `None` for cues parsed from SRT.
     pub ass: Option<AssCueMeta>,
@@ -151,28 +144,30 @@ impl Cue {
         self.source_text()
     }
 
-    /// Text a writer should emit for `choice`.
+    /// Text to put in an ASS event for `choice`, including each field's leading
+    /// override blocks.
     ///
-    /// `Translation` falls back to the source for untranslated cues. `Both`
-    /// joins the two with [`BILINGUAL_SEPARATOR`] and collapses to the source
-    /// when there is no translation yet.
-    pub fn text_for(&self, choice: TextChoice) -> Cow<'_, str> {
+    /// The source prefix is only used when the source is written. A translation
+    /// carries its own leading overrides, which is where the visual tools and
+    /// inline formatting write.
+    pub fn event_text(&self, choice: TextChoice) -> Cow<'_, str> {
+        let source = || format!("{}{}", self.prefix, self.source_text());
         match choice {
-            TextChoice::Source => Cow::Borrowed(self.source_text()),
+            TextChoice::Source => Cow::Owned(source()),
             TextChoice::Translation => {
                 if self.translation.is_empty() {
-                    Cow::Borrowed(self.source_text())
+                    Cow::Owned(source())
                 } else {
                     Cow::Borrowed(&self.translation)
                 }
             }
             TextChoice::Both => {
                 if self.translation.is_empty() {
-                    Cow::Borrowed(self.source_text())
+                    Cow::Owned(source())
                 } else {
                     Cow::Owned(format!(
                         "{}{}{}",
-                        self.source_text(),
+                        source(),
                         BILINGUAL_SEPARATOR,
                         self.translation
                     ))
@@ -459,9 +454,6 @@ mod tests {
         assert_eq!(cue.prefix, "{\\pos(1,2)}");
         assert_eq!(cue.text, "Hello!");
         assert_eq!(cue.editor_text(CueField::Source), "{\\pos(1,2)}Hello!");
-
-        assert_eq!(CueField::Source.toggled(), CueField::Translation);
-        assert_eq!(CueField::Translation.toggled(), CueField::Source);
     }
 
     #[test]
@@ -517,16 +509,16 @@ mod tests {
     }
 
     #[test]
-    fn text_for_picks_source_translation_or_both() {
+    fn event_text_picks_source_translation_or_both() {
         let mut cue = Cue::new(1, 0, 1_000, "Hello");
         cue.translation = "Hola".to_string();
 
-        assert_eq!(cue.text_for(TextChoice::Source), "Hello");
-        assert_eq!(cue.text_for(TextChoice::Translation), "Hola");
-        assert_eq!(cue.text_for(TextChoice::Both), "Hello<tr>Hola");
+        assert_eq!(cue.event_text(TextChoice::Source), "Hello");
+        assert_eq!(cue.event_text(TextChoice::Translation), "Hola");
+        assert_eq!(cue.event_text(TextChoice::Both), "Hello<tr>Hola");
 
         cue.translation.clear();
-        assert_eq!(cue.text_for(TextChoice::Translation), "Hello");
-        assert_eq!(cue.text_for(TextChoice::Both), "Hello");
+        assert_eq!(cue.event_text(TextChoice::Translation), "Hello");
+        assert_eq!(cue.event_text(TextChoice::Both), "Hello");
     }
 }

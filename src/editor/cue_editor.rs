@@ -1,14 +1,13 @@
-//! The cue text editor under the timeline.
+//! The stacked source and translation editors under the timeline.
 //!
-//! One editor edits the anchor cue, switching between its source and translation
-//! with Ctrl+E. Every keystroke republishes the events visible at the current
-//! frame, so the overlay follows along without re-parsing the whole track.
+//! Both editors edit the anchor cue and commit on every keystroke. The inline
+//! formatting tools above them write override tags into the translation.
 
 use gpui_kit::base::input::{Editor as TextEditor, EditorState, InputEditorStyle, InputEvent};
 use gpui_kit::{Context, Entity, IntoElement, Window, div, prelude::*, px, relative, rgb, rgba};
 
 use crate::{
-    actions::ToggleCueField,
+    subtitles::CueField,
     theme::*,
     trace::{excerpt, trace},
 };
@@ -31,9 +30,6 @@ pub(super) fn cue_editor_style() -> InputEditorStyle {
 
 impl Editor {
     pub(super) fn cue_editor_panel(&self) -> impl IntoElement {
-        let enabled = self.anchor_id.is_some();
-        let field = self.cue_editor_field;
-
         div()
             .w_full()
             .h(px(CUE_EDITOR_H))
@@ -44,65 +40,61 @@ impl Editor {
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .h(px(CUE_EDITOR_HEADER_H))
-                    .w_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(6.))
-                    .text_xs()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child(
-                        div()
-                            .text_color(rgb(if enabled { ACCENT } else { TEXT_DIM }))
-                            .child(field.label()),
-                    )
-                    .child(div().text_color(rgb(TEXT_DIM)).child("Ctrl+E")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .py_1()
-                    .font_family(UI_FONT)
-                    .text_size(px(14.))
-                    // The base editor shapes text with the ambient style; line
-                    // height has to come from this wrapper, not `EditorState`.
-                    .line_height(relative(1.5))
-                    .child(TextEditor::new(&self.cue_editor)),
-            )
+            .child(self.cue_editor_section(&self.cue_source_editor))
+            .child(div().h(px(1.)).w_full().flex_none().bg(rgb(BORDER)))
+            .child(self.cue_editor_section(&self.cue_translation_editor))
     }
 
-    /// Points the editor at the anchor cue without emitting a change event.
+    fn cue_editor_section(&self, editor: &Entity<EditorState>) -> impl IntoElement {
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .py_1()
+            .font_family(UI_FONT)
+            .text_size(px(14.))
+            // The base editor shapes text with the ambient style; line height
+            // has to come from this wrapper, not `EditorState`.
+            .line_height(relative(1.5))
+            .child(TextEditor::new(editor))
+    }
+
+    /// Points both editors at the anchor cue without emitting change events.
     pub(super) fn load_cue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.anchor_id.map(|id| (id, self.cue_editor_field));
-        let text = self
-            .anchor_cue()
-            .map(|cue| cue.editor_text(self.cue_editor_field))
-            .unwrap_or_default();
+        let key = self.anchor_id;
+        let (source, translation) = match self.anchor_cue() {
+            Some(cue) => (
+                cue.editor_text(CueField::Source),
+                cue.editor_text(CueField::Translation),
+            ),
+            None => (String::new(), String::new()),
+        };
         let readonly = key.is_none();
-        let unchanged =
-            self.cue_editor_loaded == key && self.cue_editor.read(cx).value().as_ref() == text;
+        let source_unchanged = self.cue_editor_loaded == key
+            && self.cue_source_editor.read(cx).value().as_ref() == source;
+        let translation_unchanged = self.cue_editor_loaded == key
+            && self.cue_translation_editor.read(cx).value().as_ref() == translation;
 
         self.cue_editor_loaded = key;
-        self.cue_editor.update(cx, |state, cx| {
+        self.cue_source_editor.update(cx, |state, cx| {
             state.set_readonly(readonly, cx);
-            if !unchanged {
-                state.set_value(text, window, cx);
+            if !source_unchanged {
+                state.set_value(source, window, cx);
+            }
+        });
+        self.cue_translation_editor.update(cx, |state, cx| {
+            state.set_readonly(readonly, cx);
+            if !translation_unchanged {
+                state.set_value(translation, window, cx);
             }
         });
     }
 
     pub(super) fn on_cue_editor_event(
         &mut self,
-        _: Entity<EditorState>,
+        field: CueField,
         event: &InputEvent,
         cx: &mut Context<Self>,
     ) {
@@ -112,8 +104,11 @@ impl Editor {
         let Some(anchor) = self.anchor_id else {
             return;
         };
-        let field = self.cue_editor_field;
-        let text = self.cue_editor.read(cx).value().to_string();
+        let editor = match field {
+            CueField::Source => &self.cue_source_editor,
+            CueField::Translation => &self.cue_translation_editor,
+        };
+        let text = editor.read(cx).value().to_string();
         let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
             return;
         };
@@ -128,14 +123,9 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn on_toggle_cue_field(
-        &mut self,
-        _: &ToggleCueField,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.cue_editor_field = self.cue_editor_field.toggled();
-        self.load_cue_editor(window, cx);
-        cx.notify();
+    /// Focuses the source editor, used after inserting a new line.
+    pub(super) fn focus_source_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cue_source_editor
+            .update(cx, |state, cx| state.focus(window, cx));
     }
 }

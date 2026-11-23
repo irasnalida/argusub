@@ -777,9 +777,9 @@ mod tests {
             start_ms: 0,
             end_ms: 1_000,
             text: "plain".to_string(),
-            translation: String::new(),
+            translation: prefix.to_string(),
             style: DEFAULT_STYLE_NAME.to_string(),
-            prefix: prefix.to_string(),
+            prefix: String::new(),
             ass: None,
         }
     }
@@ -901,17 +901,17 @@ mod tests {
         let spline = rectangle();
         let mut normal = cue("");
         save(&mut normal, &spline, 1, &script, (640.0, 360.0));
-        assert_eq!(normal.prefix, "{\\clip(m 0 0 l 10 0 10 10 0 10)}");
+        assert_eq!(normal.translation, "{\\clip(m 0 0 l 10 0 10 10 0 10)}");
 
         let mut inverse = cue("{\\iclip(0,0,1,1)}");
         save(&mut inverse, &spline, 2, &script, (640.0, 360.0));
-        assert_eq!(inverse.prefix, "{\\iclip(2,m 0 0 l 20 0 20 20 0 20)}");
+        assert_eq!(inverse.translation, "{\\iclip(2,m 0 0 l 20 0 20 20 0 20)}");
     }
 
     #[test]
     fn clearing_removes_both_clip_tags() {
         let mut cue = cue("{\\clip(1,2,3,4)\\i1}");
         clear(&mut cue);
-        assert_eq!(cue.prefix, "{\\i1}");
+        assert_eq!(cue.translation, "{\\i1}");
     }
 }

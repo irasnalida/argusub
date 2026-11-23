@@ -26,7 +26,6 @@ actions!(
         SelectAllCues,
         SelectPreviousRow,
         SelectNextRow,
-        DismissRowMenu,
-        ToggleCueField
+        DismissRowMenu
     ]
 );

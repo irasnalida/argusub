@@ -443,14 +443,10 @@ impl AssScript {
     }
 
     fn render_event_text_with(&self, cue: &Cue, text: TextChoice) -> String {
-        let text = cue
-            .text_for(text)
+        cue.event_text(text)
             .replace("\r\n", "\n")
             .replace('\r', "\n")
-            .replace('\n', "\\N");
-        // The leading override blocks are part of the event, not the editable
-        // text, so an edited cue keeps them.
-        format!("{}{text}", cue.prefix)
+            .replace('\n', "\\N")
     }
 
     fn finish(&self, mut out: String, include_tail: bool) -> String {
@@ -849,9 +845,10 @@ fontname: test.ttf\n";
         assert_eq!(cues[0].translation, "Hola, mundo");
         assert_eq!(cues[0].prefix, "{\\i1}");
 
-        // The overlay keeps showing the translation.
+        // The overlay keeps showing the translation, without inheriting the
+        // source's leading override blocks.
         let visible = script.render(&cues, false);
-        assert!(visible.contains("{\\i1}Hola, mundo"));
+        assert!(visible.contains("Hola, mundo"));
         assert!(!visible.contains("Hello, world"));
     }
 

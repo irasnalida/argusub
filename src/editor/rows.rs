@@ -52,8 +52,7 @@ impl Editor {
     }
 
     fn focus_cue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cue_editor
-            .update(cx, |state, cx| state.focus(window, cx));
+        self.focus_source_editor(window, cx);
     }
 
     fn focus_table(&self, window: &mut Window, cx: &mut Context<Self>) {

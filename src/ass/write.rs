@@ -369,7 +369,7 @@ fn srt_compatible(cue: &Cue) -> bool {
     if !cue.style.is_empty() && !cue.style.eq_ignore_ascii_case(DEFAULT_STYLE_NAME) {
         return false;
     }
-    let text = format!("{}{}", cue.prefix, cue.text_for(TextChoice::Both));
+    let text = cue.event_text(TextChoice::Both);
     overrides_supported(&text)
 }
 
@@ -405,7 +405,7 @@ fn render_srt(cues: &[Cue], choice: TextChoice) -> String {
         .map(|cue| ExportCue {
             start_ms: cue.start_ms,
             end_ms: cue.end_ms,
-            text: format!("{}{}", cue.prefix, cue.text_for(choice)),
+            text: cue.event_text(choice).into_owned(),
         })
         .collect();
     events.sort_by_key(|event| event.start_ms);
@@ -795,8 +795,9 @@ mod tests {
 
         let text = render_srt(&[first], TextChoice::Translation);
         assert!(text.starts_with("1\n00:00:00,000 --> 00:00:01,000\n"));
-        // Aegisub closes open tags in its fixed b/i/s/u order at end of line.
-        assert!(text.contains("<b><u>Hola</b></u>"));
+        // The source prefix is not applied to the translation.
+        assert!(text.contains("<u>Hola</u>"));
+        assert!(!text.contains("<b>"));
         assert!(!text.contains("Hello"));
 
         let both = render_srt(&[cue(1, 0, 1_000, "Hello<tr>Hola")], TextChoice::Both);

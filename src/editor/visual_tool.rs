@@ -395,9 +395,10 @@ pub(super) fn clip_argument(cue: &Cue) -> Option<(String, bool)> {
     Some((value.to_string(), inverse))
 }
 
-/// Removes tags from the cue's first override block.
+/// Removes tags from the translation's first override block.
 pub(super) fn remove_overrides(cue: &mut Cue, names: &[&str]) {
-    let prefix = cue.prefix.trim_start();
+    let (prefix, body) = crate::subtitles::split_ass_prefix(&cue.translation);
+    let prefix = prefix.trim_start();
     let Some(close) = prefix.strip_prefix('{').and_then(|rest| rest.find('}')) else {
         return;
     };
@@ -418,12 +419,13 @@ pub(super) fn remove_overrides(cue: &mut Cue, names: &[&str]) {
         rest = &token[end..];
     }
     rebuilt.push_str(rest);
-    cue.prefix = format!("{{{rebuilt}}}{}", &prefix[1 + close + 1..]);
+    let prefix = format!("{{{rebuilt}}}{}", &prefix[1 + close + 1..]);
+    cue.translation = format!("{prefix}{body}");
 }
 
 /// Whether this line already uses an inverse clip.
 pub(super) fn has_iclip(cue: &Cue) -> bool {
-    cue.prefix.contains("\\iclip") || cue.source_text().contains("\\iclip")
+    cue.translation.contains("\\iclip")
 }
 
 /// Writes a rectangular clip to `cue`, preserving its `\clip`/`\iclip` mode.
@@ -664,10 +666,7 @@ fn has_position(text: &str) -> bool {
 }
 
 fn override_text(cue: &Cue) -> String {
-    let mut text = String::with_capacity(cue.prefix.len() + cue.source_text().len());
-    text.push_str(&cue.prefix);
-    text.push_str(cue.source_text());
-    text
+    cue.translation.clone()
 }
 
 /// The line's default anchor from its alignment and margins.
@@ -882,7 +881,8 @@ fn parse_i32(value: &str) -> i32 {
     value.trim().parse().unwrap_or(0)
 }
 
-/// Rewrites a tag in the cue's first override block, adding it when absent.
+/// Rewrites a tag in the translation's first override block, adding it when
+/// absent.
 ///
 /// `\pos` and `\move` replace each other, as in Aegisub's `SetOverride`.
 pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
@@ -896,9 +896,10 @@ pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
         _ => None,
     };
 
-    let prefix = cue.prefix.trim_start();
+    let (prefix, body) = crate::subtitles::split_ass_prefix(&cue.translation);
+    let prefix = prefix.trim_start();
     let Some(close) = prefix.strip_prefix('{').and_then(|rest| rest.find('}')) else {
-        cue.prefix = format!("{{{tag}{value}}}{}", cue.prefix);
+        cue.translation = format!("{{{tag}{value}}}{body}");
         return;
     };
 
@@ -924,7 +925,8 @@ pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
     rebuilt.push_str(tag);
     rebuilt.push_str(value);
 
-    cue.prefix = format!("{{{rebuilt}}}{}", &prefix[1 + close + 1..]);
+    let prefix = format!("{{{rebuilt}}}{}", &prefix[1 + close + 1..]);
+    cue.translation = format!("{prefix}{body}");
 }
 
 /// Applies Aegisub's standard-mode double click to one line.
@@ -1059,7 +1061,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1_000,
             text: text.to_string(),
-            translation: String::new(),
+            translation: text.to_string(),
             style: "Default".to_string(),
             prefix: String::new(),
             ass: None,
@@ -1105,7 +1107,7 @@ mod tests {
         // The generated Default style is bottom-centre with a 15 px margin.
         assert_eq!(geometry.start, Point::new(320.0, 345.0));
 
-        cue.prefix = "{\\an9}".to_string();
+        cue.translation = "{\\an9}".to_string();
         let geometry = LineGeometry::read(&cue, &script(), &styles());
         assert_eq!(geometry.start, Point::new(630.0, 15.0));
     }
@@ -1121,29 +1123,29 @@ mod tests {
     fn set_override_replaces_pos_and_move() {
         let mut cue = cue("plain");
         set_override(&mut cue, "\\pos", "(10,20)");
-        assert_eq!(cue.prefix, "{\\pos(10,20)}");
+        assert_eq!(cue.translation, "{\\pos(10,20)}plain");
 
         set_override(&mut cue, "\\pos", "(30,40)");
-        assert_eq!(cue.prefix, "{\\pos(30,40)}");
+        assert_eq!(cue.translation, "{\\pos(30,40)}plain");
 
         set_override(&mut cue, "\\move", "(1,2,3,4)");
-        assert_eq!(cue.prefix, "{\\move(1,2,3,4)}");
+        assert_eq!(cue.translation, "{\\move(1,2,3,4)}plain");
     }
 
     #[test]
     fn set_override_keeps_other_tags() {
         let mut cue = cue("plain");
-        cue.prefix = "{\\an8\\i1}".to_string();
+        cue.translation = "{\\an8\\i1}".to_string();
         set_override(&mut cue, "\\pos", "(10,20)");
-        assert_eq!(cue.prefix, "{\\an8\\i1\\pos(10,20)}");
+        assert_eq!(cue.translation, "{\\an8\\i1\\pos(10,20)}");
     }
 
     #[test]
     fn double_click_shifts_move_and_origin() {
         let mut cue = cue("plain");
-        cue.prefix = "{\\move(10,20,30,40,100,200)\\org(5,6)}".to_string();
+        cue.translation = "{\\move(10,20,30,40,100,200)\\org(5,6)}".to_string();
         shift_line(&mut cue, &script(), &styles(), Point::new(2.0, -3.0), false);
-        assert_eq!(cue.prefix, "{\\move(12,17,32,37,100,200)\\org(7,3)}");
+        assert_eq!(cue.translation, "{\\move(12,17,32,37,100,200)\\org(7,3)}");
     }
 
     #[test]
@@ -1152,9 +1154,9 @@ mod tests {
         let default = LineGeometry::read(&cue, &script(), &styles()).start;
         shift_line(&mut cue, &script(), &styles(), Point::new(10.0, 20.0), true);
         assert_eq!(
-            cue.prefix,
+            cue.translation,
             format!(
-                "{{\\pos({},{})}}",
+                "{{\\pos({},{})}}plain",
                 format_coord(default.x + 10.0),
                 format_coord(default.y + 20.0)
             )
@@ -1164,8 +1166,8 @@ mod tests {
     #[test]
     fn drag_end_keeps_move_start_and_times() {
         let mut cue = cue("plain");
-        cue.prefix = "{\\move(10,20,30,40,100,200)}".to_string();
-        let geometry = LineGeometry::from_text(&cue.prefix);
+        cue.translation = "{\\move(10,20,30,40,100,200)}".to_string();
+        let geometry = LineGeometry::from_text(&cue.translation);
         set_feature_position(
             &mut cue,
             FeatureKind::End,
@@ -1173,7 +1175,7 @@ mod tests {
             Point::new(90.5, 80.5),
             true,
         );
-        assert_eq!(cue.prefix, "{\\move(10,20,90.5,80.5,100,200)}");
+        assert_eq!(cue.translation, "{\\move(10,20,90.5,80.5,100,200)}");
     }
 
     #[test]
@@ -1186,7 +1188,7 @@ mod tests {
             Point::new(12.0, 34.0),
             false,
         );
-        assert_eq!(cue.prefix, "{\\pos(12,34)}");
+        assert_eq!(cue.translation, "{\\pos(12,34)}plain");
     }
 
     #[test]
@@ -1249,7 +1251,7 @@ mod tests {
     #[test]
     fn reads_rotation_scale_and_shear_tags() {
         let mut cue = cue("plain");
-        cue.prefix = "{\\frx15\\fry-30\\frz45\\fscx150\\fscy75\\fax0.2\\fay0.1}".to_string();
+        cue.translation = "{\\frx15\\fry-30\\frz45\\fscx150\\fscy75\\fax0.2\\fay0.1}".to_string();
         let transform = LineTransform::read(&cue, &styles());
         assert_eq!(transform.rotation, (15.0, -30.0, 45.0));
         assert_eq!(transform.scale, Point::new(150.0, 75.0));
@@ -1259,7 +1261,7 @@ mod tests {
     #[test]
     fn legacy_fr_is_the_z_rotation() {
         let mut cue = cue("plain");
-        cue.prefix = "{\\fr30}".to_string();
+        cue.translation = "{\\fr30}".to_string();
         assert_eq!(LineTransform::read(&cue, &styles()).rotation.2, 30.0);
     }
 
@@ -1347,9 +1349,9 @@ mod tests {
     #[test]
     fn frz_replaces_the_legacy_fr_tag() {
         let mut cue = cue("plain");
-        cue.prefix = "{\\fr45\\i1}".to_string();
+        cue.translation = "{\\fr45\\i1}".to_string();
         set_override(&mut cue, "\\frz", "30");
-        assert_eq!(cue.prefix, "{\\i1\\frz30}");
+        assert_eq!(cue.translation, "{\\i1\\frz30}");
     }
 
     #[test]
@@ -1435,14 +1437,14 @@ mod tests {
         assert!(!clip.inverse);
 
         let mut cue_clip = cue("plain");
-        cue_clip.prefix = "{\\clip(10,20,30,40)}".to_string();
+        cue_clip.translation = "{\\clip(10,20,30,40)}plain".to_string();
         let clip = LineClip::read(&cue_clip, (640, 360));
         assert_eq!(clip.rect.min, Point::new(10.0, 20.0));
         assert_eq!(clip.rect.max, Point::new(30.0, 40.0));
         assert!(!clip.inverse);
 
         let mut cue_iclip = cue("plain");
-        cue_iclip.prefix = "{\\iclip(10,20,30,40)}".to_string();
+        cue_iclip.translation = "{\\iclip(10,20,30,40)}plain".to_string();
         let clip = LineClip::read(&cue_iclip, (640, 360));
         assert_eq!(clip.rect.min, Point::new(10.0, 20.0));
         assert!(clip.inverse);
@@ -1455,15 +1457,15 @@ mod tests {
             &mut normal,
             Rect::new(Point::new(1.0, 2.0), Point::new(3.0, 4.0)),
         );
-        assert_eq!(normal.prefix, "{\\clip(1,2,3,4)}");
+        assert_eq!(normal.translation, "{\\clip(1,2,3,4)}plain");
 
         let mut inverse = cue("plain");
-        inverse.prefix = "{\\iclip(0,0,10,10)}".to_string();
+        inverse.translation = "{\\iclip(0,0,10,10)}plain".to_string();
         set_clip(
             &mut inverse,
             Rect::new(Point::new(1.0, 2.0), Point::new(3.0, 4.0)),
         );
-        assert_eq!(inverse.prefix, "{\\iclip(1,2,3,4)}");
+        assert_eq!(inverse.translation, "{\\iclip(1,2,3,4)}plain");
     }
 
     #[test]

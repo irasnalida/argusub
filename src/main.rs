@@ -48,10 +48,6 @@ fn main() {
                 SaveSubtitlesAs,
                 Some("SubtitleEditor > Input"),
             ),
-            // Registered after the base editor's own bindings so it outranks the
-            // editor's `ctrl-e` -> MoveEnd at the same depth.
-            KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor")),
-            KeyBinding::new("ctrl-e", ToggleCueField, Some("SubtitleEditor > Input")),
             // Row shortcuts are scoped to the cue table, so the cue editor
             // keeps its own copy/paste/delete/undo bindings.
             KeyBinding::new("delete", DeleteLines, Some("CueTable")),
