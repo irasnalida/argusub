@@ -1,12 +1,12 @@
 //! The subtitle editor window. Playback and the subtitle table are implemented;
-//! the timeline panel is still a static placeholder.
+//! the side panel's waveform and dictionary tabs are still placeholders.
 //!
 //! `Editor` owns the playback state, the cue model and the root layout. The
 //! rest of the window lives in sibling modules:
 //!
 //! - `commands`: action handlers and playback commands.
 //! - `controls`: global timeline, transport bar and status bar.
-//! - `panels`: placeholder toolbars and the timeline panel.
+//! - `panels`: placeholder toolbars and the tabbed side panel.
 //! - `table`: the subtitle table.
 //! - `titlebar`: custom title bar and menus.
 //! - `video_pane`: fixed video size, the layout around it, and the visual
@@ -175,6 +175,8 @@ pub struct Editor {
     /// The vector clip tool's edit mode and current spline.
     pub(in crate::editor) vector_mode: vector_clip::VectorMode,
     pub(in crate::editor) vector_clip: Option<vector_clip::VectorClipState>,
+    /// Which view the side panel above the cue controls is showing.
+    pub(in crate::editor) side_tab: panels::SidePanelTab,
     /// The OCR crop box currently being dragged.
     pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
     /// Where the video sits in window coordinates, recorded by its overlay.
@@ -398,6 +400,7 @@ impl Editor {
             visual_clip: None,
             vector_mode: vector_clip::VectorMode::default(),
             vector_clip: None,
+            side_tab: panels::SidePanelTab::default(),
             ocr_drag: None,
             visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
@@ -1020,10 +1023,9 @@ impl Render for Editor {
                             .overflow_hidden()
                             .border_l_1()
                             .border_color(rgb(BORDER))
-                            .child(self.timeline_placeholder())
+                            .child(self.side_panel(cx))
                             // The editor stays docked at the bottom of the pane,
                             // directly above the table.
-                            .child(div().flex_1().min_h(px(0.)))
                             .child(self.cue_controls(cx))
                             .child(self.cue_editor_panel()),
                     ),
