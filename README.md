@@ -115,6 +115,8 @@ and share the dictionary data under the same license.
 
 ## Keyboard shortcuts
 
+The same reference is available in **File > Settings... > Shortcuts**.
+
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+O` | Open video |

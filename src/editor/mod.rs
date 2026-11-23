@@ -63,6 +63,7 @@ mod properties;
 mod rows;
 mod save;
 mod settings;
+mod shortcuts_catalog;
 mod style_editor;
 mod style_manager;
 mod table;

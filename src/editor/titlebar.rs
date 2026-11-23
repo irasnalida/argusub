@@ -2,7 +2,7 @@ use gpui_kit::{
     Context, IntoElement, MouseButton, MouseDownEvent, Window, deferred, div, prelude::*, px, rgb,
 };
 
-use super::Editor;
+use super::{Editor, shortcuts_catalog::*};
 use crate::{
     actions::*,
     theme::*,
@@ -28,23 +28,23 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 Item {
                     label: "Open Video...",
-                    shortcut: "Ctrl+O",
+                    shortcut: OPEN_VIDEO,
                     run: |editor, window, cx| editor.on_open_file(&OpenFile, window, cx),
                 },
                 Item {
                     label: "Open Subtitles...",
-                    shortcut: "Ctrl+Shift+O",
+                    shortcut: OPEN_SUBTITLES,
                     run: |editor, window, cx| editor.on_open_subtitles(&OpenSubtitles, window, cx),
                 },
                 Sep,
                 Item {
                     label: "Save Subtitles",
-                    shortcut: "Ctrl+S",
+                    shortcut: SAVE_SUBTITLES,
                     run: |editor, _, cx| editor.save_current(cx),
                 },
                 Item {
                     label: "Save Subtitles As...",
-                    shortcut: "Ctrl+Shift+S",
+                    shortcut: SAVE_SUBTITLES_AS,
                     run: |editor, _, cx| editor.save_as(cx),
                 },
                 Item {
@@ -55,13 +55,13 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Sep,
                 Item {
                     label: "Settings...",
-                    shortcut: "Ctrl+,",
+                    shortcut: OPEN_SETTINGS,
                     run: |editor, window, cx| editor.open_settings(window, cx),
                 },
                 Sep,
                 Item {
                     label: "Exit",
-                    shortcut: "Alt+F4",
+                    shortcut: EXIT,
                     run: |editor, window, cx| {
                         editor.request_action(super::unsaved::PendingAction::Exit, window, cx)
                     },
@@ -73,31 +73,31 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 Item {
                     label: "Copy Lines",
-                    shortcut: "Ctrl+C",
+                    shortcut: COPY,
                     run: |editor, window, cx| {
                         editor.copy_lines(window, cx);
                     },
                 },
                 Item {
                     label: "Cut Lines",
-                    shortcut: "Ctrl+X",
+                    shortcut: CUT,
                     run: |editor, window, cx| editor.cut_lines(window, cx),
                 },
                 Item {
                     label: "Paste Lines",
-                    shortcut: "Ctrl+V",
+                    shortcut: PASTE,
                     run: |editor, window, cx| editor.paste_lines(window, cx),
                 },
                 Sep,
                 Item {
                     label: "Delete Lines",
-                    shortcut: "Del",
+                    shortcut: DELETE,
                     run: |editor, window, cx| editor.delete_lines(window, cx),
                 },
                 Sep,
                 Item {
                     label: "Select All",
-                    shortcut: "Ctrl+A",
+                    shortcut: SELECT_ALL,
                     run: |editor, window, cx| editor.select_all_cues(window, cx),
                 },
             ],
@@ -118,12 +118,12 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Sep,
                 Item {
                     label: "Move Line Up",
-                    shortcut: "Alt+Up",
+                    shortcut: MOVE_UP,
                     run: |editor, window, cx| editor.move_lines(true, window, cx),
                 },
                 Item {
                     label: "Move Line Down",
-                    shortcut: "Alt+Down",
+                    shortcut: MOVE_DOWN,
                     run: |editor, window, cx| editor.move_lines(false, window, cx),
                 },
                 Sep,
@@ -144,7 +144,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 Item {
                     label: "Play / Pause",
-                    shortcut: "Space",
+                    shortcut: PLAY_PAUSE,
                     run: |editor, window, cx| editor.on_toggle_play(&TogglePlay, window, cx),
                 },
                 Item {
@@ -157,22 +157,22 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Sep,
                 Item {
                     label: "Step Back",
-                    shortcut: "Left",
+                    shortcut: STEP_BACK,
                     run: |editor, window, cx| editor.on_step_back(&StepBack, window, cx),
                 },
                 Item {
                     label: "Step Forward",
-                    shortcut: "Right",
+                    shortcut: STEP_FORWARD,
                     run: |editor, window, cx| editor.on_step_forward(&StepForward, window, cx),
                 },
                 Item {
                     label: "Back 10 Frames",
-                    shortcut: "Shift+Left",
+                    shortcut: STEP_BACK_10,
                     run: |editor, window, cx| editor.on_step_back10(&StepBack10, window, cx),
                 },
                 Item {
                     label: "Forward 10 Frames",
-                    shortcut: "Shift+Right",
+                    shortcut: STEP_FORWARD_10,
                     run: |editor, window, cx| editor.on_step_forward10(&StepForward10, window, cx),
                 },
             ],
