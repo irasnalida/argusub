@@ -1096,8 +1096,8 @@ fn dialogue_count(script: &str) -> usize {
 
 /// A subtitle file plus the ASS script libass should draw for it.
 struct LoadedSubtitles {
-    /// The first script handed to libass; ASS/SSA files arrive verbatim so
-    /// embedded fonts are extracted.
+    /// The first script handed to libass, built from the cue model so the
+    /// overlay and the table agree from the first frame.
     script: Arc<String>,
     /// Header and event format used to regenerate the script after edits.
     builder: ass::AssScript,
@@ -1107,8 +1107,8 @@ struct LoadedSubtitles {
 }
 
 /// Builds the ASS script libass draws from a subtitle file: SRT cues are
-/// converted to a generated script, while ASS/SSA files keep their own header
-/// and event fields so edits can be regenerated losslessly.
+/// converted to a generated script, while ASS/SSA files keep their own header,
+/// event fields and tail so edits can be regenerated losslessly.
 fn load_subtitles(path: &Path, video_size: (u32, u32)) -> anyhow::Result<LoadedSubtitles> {
     let (width, height) = if video_size.0 > 0 && video_size.1 > 0 {
         video_size
@@ -1137,13 +1137,54 @@ fn load_subtitles(path: &Path, video_size: (u32, u32)) -> anyhow::Result<LoadedS
         "ass" | "ssa" => {
             let text = ass::read_text(path)?;
             let (builder, cues) = ass::AssScript::parse(&text)?;
+            // Start from the cue model so bilingual `<tr>` projects draw the
+            // translation immediately. The tail keeps `[Fonts]`/`[Graphics]`
+            // for libass's embedded-font extraction.
+            let script = builder.render(&cues, true);
             Ok(LoadedSubtitles {
-                script: Arc::new(text),
+                script: Arc::new(script),
                 builder,
                 cues,
                 generated: false,
             })
         }
         other => anyhow::bail!("unsupported subtitle format: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BILINGUAL_ASS: &str = "\
+[Script Info]
+Title: Bilingual test
+ScriptType: v4.00+
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello<tr>Hola
+
+[Fonts]
+fontname: test.ttf
+";
+
+    #[test]
+    fn initial_ass_script_uses_the_translation_and_keeps_fonts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bilingual.ass");
+        std::fs::write(&path, BILINGUAL_ASS).unwrap();
+
+        let loaded = load_subtitles(&path, (0, 0)).unwrap();
+
+        assert!(loaded.script.contains("Hola"));
+        assert!(!loaded.script.contains("Hello"));
+        assert!(!loaded.script.contains("<tr>"));
+        // The first script still carries the tail so libass can extract fonts.
+        assert!(loaded.script.contains("[Fonts]"));
     }
 }
