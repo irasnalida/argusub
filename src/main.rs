@@ -67,6 +67,7 @@ fn main() {
             KeyBinding::new("space", TogglePlay, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-3", SetStartTime, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-4", SetEndTime, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-i", ShiftTimes, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-shift-o", OpenSubtitles, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-s", SaveSubtitles, Some("SubtitleEditor")),
@@ -83,6 +84,7 @@ fn main() {
             // Timing shortcuts should still work with the caret in the cue editor.
             KeyBinding::new("ctrl-3", SetStartTime, Some("SubtitleEditor > Input")),
             KeyBinding::new("ctrl-4", SetEndTime, Some("SubtitleEditor > Input")),
+            KeyBinding::new("ctrl-i", ShiftTimes, Some("SubtitleEditor > Input")),
             // Row shortcuts are scoped to the cue table, so the cue editor
             // keeps its own copy/paste/delete/undo bindings.
             KeyBinding::new("delete", DeleteLines, Some("CueTable")),
@@ -99,6 +101,7 @@ fn main() {
             KeyBinding::new("shift-down", SelectNextRow, Some("CueTable")),
             KeyBinding::new("ctrl-3", SetStartTime, Some("CueTable")),
             KeyBinding::new("ctrl-4", SetEndTime, Some("CueTable")),
+            KeyBinding::new("ctrl-i", ShiftTimes, Some("CueTable")),
             KeyBinding::new("escape", DismissRowMenu, Some("CueTable")),
             // Typing a space in the cue editor must not toggle playback.
             KeyBinding::new("space", NoAction, Some("Input")),

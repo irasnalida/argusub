@@ -17,6 +17,7 @@ actions!(
         SaveSubtitles,
         SaveSubtitlesAs,
         ExportSubtitles,
+        ShiftTimes,
         InsertLineBefore,
         InsertLineAfter,
         DeleteLines,

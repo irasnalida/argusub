@@ -13,7 +13,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 pub use libass_render::{AssRenderer, Rendered};
-pub use script::AssScript;
+pub use script::{AssScript, format_ass_ts};
 pub use write::{SubtitleFormat, TextEncoding, WriteOptions};
 
 #[allow(unused_imports)]

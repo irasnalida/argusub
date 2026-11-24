@@ -139,6 +139,12 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 },
                 Sep,
                 Item {
+                    label: "Shift Times...",
+                    shortcut: SHIFT_TIMES,
+                    run: |editor, window, cx| editor.open_shift_times(window, cx),
+                },
+                Sep,
+                Item {
                     label: "Resample Resolution...",
                     shortcut: "",
                     run: |editor, window, cx| editor.open_properties(window, cx),

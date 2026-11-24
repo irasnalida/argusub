@@ -22,7 +22,7 @@ const MIN_DURATION_MS: u64 = 100;
 
 impl Editor {
     /// The selected cue IDs, falling back to the anchor when nothing is selected.
-    fn selected_row_ids(&self) -> BTreeSet<u64> {
+    pub(super) fn selected_row_ids(&self) -> BTreeSet<u64> {
         if !self.selected_ids.is_empty() {
             self.selected_ids.clone()
         } else {

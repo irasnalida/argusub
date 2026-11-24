@@ -63,6 +63,7 @@ mod properties;
 mod rows;
 mod save;
 mod settings;
+mod shift_times;
 mod shortcuts_catalog;
 mod style_editor;
 mod style_manager;
@@ -139,6 +140,8 @@ pub struct Editor {
     pub(in crate::editor) settings_window: Option<WindowHandle<settings::SettingsWindow>>,
     /// The Export dialog, while it is open.
     export_window: Option<WindowHandle<export_dialog::ExportWindow>>,
+    /// The Shift Times dialog, while it is open.
+    shift_times_window: Option<WindowHandle<shift_times::ShiftTimesWindow>>,
     /// The unsaved-changes confirmation, while it is open.
     unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
     /// Position of the open cue-row context menu, in window coordinates.
@@ -317,6 +320,13 @@ impl Editor {
                     cx.notify();
                 }
                 if editor
+                    .shift_times_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.shift_times_window = None;
+                    cx.notify();
+                }
+                if editor
                     .unsaved_window
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
@@ -388,6 +398,7 @@ impl Editor {
             style_editor_window: None,
             settings_window: None,
             export_window: None,
+            shift_times_window: None,
             unsaved_window: None,
             row_menu: None,
             pending_unsaved: None,
@@ -987,6 +998,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_save_subtitles))
             .on_action(cx.listener(Self::on_save_subtitles_as))
             .on_action(cx.listener(Self::on_export_subtitles))
+            .on_action(cx.listener(Self::on_shift_times))
             .on_action(cx.listener(Self::on_insert_line_before))
             .on_action(cx.listener(Self::on_insert_line_after))
             .on_action(cx.listener(Self::on_delete_lines))

@@ -18,6 +18,7 @@ pub(super) const STEP_BACK_10: &str = "Shift+Left";
 pub(super) const STEP_FORWARD_10: &str = "Shift+Right";
 pub(super) const SET_START_TIME: &str = "Ctrl+3";
 pub(super) const SET_END_TIME: &str = "Ctrl+4";
+pub(super) const SHIFT_TIMES: &str = "Ctrl+I";
 
 pub(super) const SELECT_UP: &str = "Up";
 pub(super) const SELECT_DOWN: &str = "Down";
@@ -116,6 +117,10 @@ pub(super) const GROUPS: &[ShortcutGroup] = &[
             Shortcut {
                 action: "Set End Time",
                 keys: &[SET_END_TIME],
+            },
+            Shortcut {
+                action: "Shift Times...",
+                keys: &[SHIFT_TIMES],
             },
         ],
     },
