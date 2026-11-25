@@ -40,21 +40,31 @@ pub struct VideoSurface(Rc<Inner>);
 
 struct Inner {
     surface: WindowCompositionSurface,
-    playback: Playback,
+    /// Replaced in place by `reopen`, so every clone keeps pointing at the
+    /// current decoder session.
+    playback: RefCell<Playback>,
+}
+
+impl Inner {
+    fn shared(&self) -> Arc<Shared> {
+        self.playback.borrow().shared.clone()
+    }
 }
 
 /// One decoder session showing a file in a surface.
 struct Playback {
     shared: Arc<Shared>,
     commands: mpsc::Sender<Command>,
-    thread: RefCell<Option<JoinHandle<()>>>,
+    /// The decoder thread returns the renderer when it stops so the next file
+    /// can keep using the same swap chain.
+    thread: Option<JoinHandle<Renderer>>,
 }
 
 impl Playback {
     fn into_surface(self, surface: WindowCompositionSurface) -> VideoSurface {
         VideoSurface(Rc::new(Inner {
             surface,
-            playback: self,
+            playback: RefCell::new(self),
         }))
     }
 }
@@ -63,7 +73,7 @@ impl Drop for Playback {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         self.commands.send(Command::Stop).ok();
-        if let Some(thread) = self.thread.get_mut().take() {
+        if let Some(thread) = self.thread.take() {
             thread.join().ok();
         }
     }
@@ -93,7 +103,8 @@ impl VideoSurface {
         }
     }
 
-    /// Shows `path` in this surface instead, keeping its composition surface.
+    /// Shows `path` in this surface instead, keeping its composition surface
+    /// and swap chain.
     ///
     /// Opening each file into a new surface would be the obvious thing to do,
     /// but gpui-fast hides a removed native surface with
@@ -101,13 +112,53 @@ impl VideoSurface {
     /// `IDCompositionDevice::CreateVisual` does not implement
     /// `IDCompositionVisual3` on every system. `remove_surface` then fails
     /// before unlinking the surface and the previous video stays on screen.
-    /// Reusing the surface never asks for a removal, so nothing can linger.
     ///
-    /// The returned surface shares this one's composition surface and is an
-    /// independent player: dropping it stops this file, as usual.
+    /// Swapping the visual's content to a new swap chain is not reliable either
+    /// (some systems keep showing the first one), so the decoder thread hands
+    /// its renderer back and the next file presents new frames into the same
+    /// swap chain. The returned surface shares this one's playback.
     pub fn reopen(&self, path: impl Into<PathBuf>, autoplay: bool) -> Result<Self> {
-        let playback = Self::attach(&self.0.surface, path, autoplay)?;
-        Ok(playback.into_surface(self.0.surface.clone()))
+        let path = path.into();
+        let mut playback = self.0.playback.borrow_mut();
+        if playback.thread.is_none() {
+            return Err(anyhow!("the video thread is not running"));
+        }
+
+        playback.shared.stop.store(true, Ordering::Relaxed);
+        playback.commands.send(Command::Stop).ok();
+        let renderer = playback
+            .thread
+            .take()
+            .expect("checked above")
+            .join()
+            .map_err(|_| anyhow!("the video thread panicked"))?;
+
+        let size = match playback.shared.display_size() {
+            (0, 0) => INITIAL_SIZE,
+            size => size,
+        };
+        let shared = Arc::new(Shared::new(size));
+        let (commands, thread) = Self::spawn_session(path, renderer, shared.clone(), autoplay)?;
+        playback.shared = shared;
+        playback.commands = commands;
+        playback.thread = Some(thread);
+        Ok(VideoSurface(self.0.clone()))
+    }
+
+    /// Starts a decoder session and returns its command sender and thread. The
+    /// thread returns the renderer when it stops.
+    fn spawn_session(
+        path: PathBuf,
+        renderer: Renderer,
+        shared: Arc<Shared>,
+        autoplay: bool,
+    ) -> Result<(mpsc::Sender<Command>, JoinHandle<Renderer>)> {
+        let (commands, receiver) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("gpui_video".into())
+            .spawn(move || decoder::run(path, renderer, shared, receiver, autoplay))
+            .context("starting the video thread")?;
+        Ok((commands, thread))
     }
 
     /// Starts `path` in `surface`, replacing what its visual shows.
@@ -120,14 +171,7 @@ impl VideoSurface {
         let renderer = Renderer::new(INITIAL_SIZE.0, INITIAL_SIZE.1)?;
         let swap_chain = renderer.swap_chain().clone();
         let shared = Arc::new(Shared::new(INITIAL_SIZE));
-        let (commands, receiver) = mpsc::channel();
-        let thread = thread::Builder::new()
-            .name("gpui_video".into())
-            .spawn({
-                let shared = shared.clone();
-                move || decoder::run(path, renderer, shared, receiver, autoplay)
-            })
-            .context("starting the video thread")?;
+        let (commands, thread) = Self::spawn_session(path, renderer, shared.clone(), autoplay)?;
 
         let attached = (|| -> Result<()> {
             let platform_surface = surface.platform_surface()?;
@@ -153,17 +197,17 @@ impl VideoSurface {
         Ok(Playback {
             shared,
             commands,
-            thread: RefCell::new(Some(thread)),
+            thread: Some(thread),
         })
     }
 
     fn send(&self, command: Command) {
         // A disconnected session already stopped; there is nothing to report.
-        self.0.playback.commands.send(command).ok();
+        self.0.playback.borrow().commands.send(command).ok();
     }
 
     pub fn paused(&self) -> bool {
-        !self.0.playback.shared.playing.load(Ordering::Relaxed)
+        !self.0.shared().playing.load(Ordering::Relaxed)
     }
 
     pub fn play(&self) {
@@ -192,18 +236,15 @@ impl VideoSurface {
     /// again so edits show up immediately. `None` clears the subtitles.
     #[cfg(feature = "subtitles")]
     pub fn set_subtitles(&self, script: Option<Arc<String>>) {
-        *self.0.playback.shared.subtitles.lock() = script;
-        self.0
-            .playback
-            .shared
-            .subtitles_gen
-            .fetch_add(1, Ordering::Relaxed);
+        let shared = self.0.shared();
+        *shared.subtitles.lock() = script;
+        shared.subtitles_gen.fetch_add(1, Ordering::Relaxed);
         self.send(Command::SubtitlesChanged);
     }
 
     /// The output gain, between 0 and 1.
     pub fn volume(&self) -> f32 {
-        f32::from_bits(self.0.playback.shared.volume_bits.load(Ordering::Relaxed))
+        f32::from_bits(self.0.shared().volume_bits.load(Ordering::Relaxed))
     }
 
     /// Sets the output gain. This only scales the samples the sound card plays,
@@ -211,26 +252,21 @@ impl VideoSurface {
     pub fn set_volume(&self, volume: f32) {
         let volume = volume.clamp(0.0, 1.0);
         self.0
-            .playback
-            .shared
+            .shared()
             .volume_bits
             .store(volume.to_bits(), Ordering::Relaxed);
     }
 
     pub fn muted(&self) -> bool {
-        self.0.playback.shared.muted.load(Ordering::Relaxed)
+        self.0.shared().muted.load(Ordering::Relaxed)
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.0.playback.shared.muted.store(muted, Ordering::Relaxed);
+        self.0.shared().muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn toggle_mute(&self) {
-        self.0
-            .playback
-            .shared
-            .muted
-            .fetch_xor(true, Ordering::Relaxed);
+        self.0.shared().muted.fetch_xor(true, Ordering::Relaxed);
     }
 
     /// Whether playback starts over at the end.
@@ -255,38 +291,39 @@ impl VideoSurface {
 
     /// The position last presented, in microseconds.
     pub fn position_us(&self) -> i64 {
-        self.0.playback.shared.position_us.load(Ordering::Relaxed)
+        self.0.shared().position_us.load(Ordering::Relaxed)
     }
 
     /// The file's duration in microseconds, or a negative value if unknown.
     pub fn duration_us(&self) -> i64 {
-        self.0.playback.shared.duration_us.load(Ordering::Relaxed)
+        self.0.shared().duration_us.load(Ordering::Relaxed)
     }
 
     pub fn current_frame(&self) -> usize {
-        self.0.playback.shared.current_frame.load(Ordering::Relaxed)
+        self.0.shared().current_frame.load(Ordering::Relaxed)
     }
 
     pub fn frame_count(&self) -> usize {
-        self.0.playback.shared.frame_count.load(Ordering::Relaxed)
+        self.0.shared().frame_count.load(Ordering::Relaxed)
     }
 
     pub fn fps(&self) -> f64 {
-        f64::from_bits(self.0.playback.shared.fps_bits.load(Ordering::Relaxed))
+        f64::from_bits(self.0.shared().fps_bits.load(Ordering::Relaxed))
     }
 
     /// The encoded frame size, `(0, 0)` before the stream is parsed.
     pub fn video_size(&self) -> (u32, u32) {
+        let shared = self.0.shared();
         (
-            self.0.playback.shared.width.load(Ordering::Relaxed),
-            self.0.playback.shared.height.load(Ordering::Relaxed),
+            shared.width.load(Ordering::Relaxed),
+            shared.height.load(Ordering::Relaxed),
         )
     }
 
     /// How the source's frames are to be read, once the first frame has
     /// described them.
     pub fn color_info(&self) -> Option<decoder::ColorInfo> {
-        let shared = &self.0.playback.shared;
+        let shared = self.0.shared();
         shared
             .color_known
             .load(Ordering::Relaxed)
@@ -298,36 +335,37 @@ impl VideoSurface {
 
     /// The size software-cached frames are scaled to (device-fitted).
     pub fn scaled_size(&self) -> (u32, u32) {
+        let shared = self.0.shared();
         (
-            self.0.playback.shared.scaled_width.load(Ordering::Relaxed),
-            self.0.playback.shared.scaled_height.load(Ordering::Relaxed),
+            shared.scaled_width.load(Ordering::Relaxed),
+            shared.scaled_height.load(Ordering::Relaxed),
         )
     }
 
     pub fn cache_stats(&self) -> CacheStats {
-        self.0.playback.shared.cache_stats()
+        self.0.shared().cache_stats()
     }
 
     /// Whether frames are decoded by D3D11VA and converted on the GPU without
     /// a copy. `false` before the first frame and with software decoding.
     pub fn hardware_decoding(&self) -> bool {
-        self.0.playback.shared.hw_active.load(Ordering::Relaxed)
+        self.0.shared().hw_active.load(Ordering::Relaxed)
     }
 
     pub fn ended(&self) -> bool {
-        self.0.playback.shared.ended.load(Ordering::Relaxed)
+        self.0.shared().ended.load(Ordering::Relaxed)
     }
 
     /// Why playback stopped, if it failed.
     pub fn error(&self) -> Option<String> {
-        self.0.playback.shared.error.lock().clone()
+        self.0.shared().error.lock().clone()
     }
 
     /// Stops playback and removes the surface from `window`. Dropping the last
     /// clone stops the player too, but only this takes the surface out of the
     /// window's composition tree.
     pub fn close(&self, window: &Window) -> Result<()> {
-        self.0.playback.shared.stop.store(true, Ordering::Relaxed);
+        self.0.shared().stop.store(true, Ordering::Relaxed);
         self.send(Command::Stop);
         window
             .enable_window_composition()?
@@ -424,7 +462,7 @@ impl Element for VideoElement {
 
         // Keep presenting at the video's full (fixed) size even when clipped, so
         // shrinking the window cuts the video off instead of scaling it down.
-        self.surface.0.playback.shared.set_size(
+        self.surface.0.shared().set_size(
             device_bounds.size.width.0.max(1) as u32,
             device_bounds.size.height.0.max(1) as u32,
         );

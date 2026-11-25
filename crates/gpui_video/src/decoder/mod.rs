@@ -279,22 +279,24 @@ impl Control {
     }
 }
 
-/// Runs the playback session on the calling thread until the surface is dropped.
+/// Runs the playback session on the calling thread until the surface is dropped,
+/// then returns the renderer so the next file can reuse its swap chain.
 pub(crate) fn run(
     path: PathBuf,
-    renderer: Renderer,
+    mut renderer: Renderer,
     shared: Arc<Shared>,
     commands: Receiver<Command>,
     autoplay: bool,
-) {
+) -> Renderer {
     if let Err(error) = ffmpeg::init() {
         fail(&shared, format!("initializing FFmpeg: {error}"));
-        return;
+        return renderer;
     }
-    if let Err(error) = session(path, renderer, &shared, commands, autoplay) {
+    if let Err(error) = session(path, &mut renderer, &shared, commands, autoplay) {
         fail(&shared, format!("{error:#}"));
     }
     shared.playing.store(false, Ordering::Relaxed);
+    renderer
 }
 
 fn fail(shared: &Shared, message: String) {
@@ -304,7 +306,7 @@ fn fail(shared: &Shared, message: String) {
 
 fn session(
     path: PathBuf,
-    mut renderer: Renderer,
+    renderer: &mut Renderer,
     shared: &Arc<Shared>,
     commands: Receiver<Command>,
     autoplay: bool,
@@ -459,7 +461,7 @@ fn session(
                             None
                         }
                     };
-                    present_cached(&mut renderer, &cached, control.display_box, overlay)?;
+                    present_cached(renderer, &cached, control.display_box, overlay)?;
                     shared.position_us.store(cached.pts_us, Ordering::Relaxed);
                     shared
                         .current_frame
@@ -550,7 +552,7 @@ fn session(
                         };
                         present_decoded(
                             &mut presenter,
-                            &mut renderer,
+                            renderer,
                             &hw_decoder.frame,
                             control.display_box,
                             overlay,

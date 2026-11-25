@@ -490,7 +490,8 @@ impl Editor {
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Reusing the composition surface avoids `remove_surface`, which fails on
         // systems whose DirectComposition visuals do not implement
-        // `IDCompositionVisual3` and leaves the previous video on screen.
+        // `IDCompositionVisual3` and leaves the previous video on screen. The
+        // surface keeps its swap chain too; only the decoder session changes.
         let opened = match &self.player {
             Some(player) => player.reopen(&path, false),
             None => VideoSurface::open_paused(window, &path),
