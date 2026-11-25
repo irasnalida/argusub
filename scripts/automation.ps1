@@ -25,6 +25,7 @@
     Send-ArgusubCommand -Session $s -Command @{ cmd = 'click'; x = 400; y = 570 }
     Send-ArgusubCommand -Session $s -Command @{ cmd = 'type'; text = 'Hola' }
     Save-ArgusubScreenshot -Session $s -Path 'target\automation\shot.png'
+    Send-ArgusubDrop -Session $s -Paths 'target\automation\episode.ass'
     Stop-ArgusubAutomation -Session $s
 #>
 [CmdletBinding()]
@@ -123,6 +124,24 @@ function Save-ArgusubScreenshot {
         throw $response.error
     }
     return $response.result.path
+}
+
+function Send-ArgusubDrop {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Session,
+        [Parameter(Mandatory)] [string[]]$Paths,
+        [float]$X = 400,
+        [float]$Y = 300,
+        [int]$TimeoutMs = 10000
+    )
+
+    return Send-ArgusubCommand -Session $Session -Command @{
+        cmd   = 'drop'
+        paths = $Paths
+        x     = $X
+        y     = $Y
+    } -TimeoutMs $TimeoutMs
 }
 
 function Stop-ArgusubAutomation {

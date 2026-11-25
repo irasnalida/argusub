@@ -29,9 +29,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window,
-    px,
+    AnyView, AnyWindowHandle, App, ExternalPaths, FileDropEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, Window, px,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -221,6 +221,13 @@ enum Command {
         dy: f32,
         #[serde(default)]
         modifiers: Vec<Modifier>,
+    },
+    Drop {
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
     },
     Key {
         key: String,
@@ -465,6 +472,15 @@ fn run_command<H: Hooks>(
             );
             Response::empty()
         }
+        Command::Drop { paths, x, y } => {
+            let viewport = window.viewport_size();
+            let position = Point {
+                x: px(x.unwrap_or(f32::from(viewport.width) / 2.0)),
+                y: px(y.unwrap_or(f32::from(viewport.height) / 2.0)),
+            };
+            drop_files(paths, position, window, cx);
+            Response::empty()
+        }
         Command::Key { key } => match Keystroke::parse_with_os(&key, cx.platform_info().os) {
             Ok(keystroke) => {
                 window.dispatch_keystroke(keystroke, cx);
@@ -528,6 +544,28 @@ fn type_text(text: &str, window: &mut Window, cx: &mut App) -> Response {
 
 fn mouse_position(x: f32, y: f32) -> Point<Pixels> {
     Point { x: px(x), y: px(y) }
+}
+
+/// Injects the platform's external-file drag sequence, from entering the window
+/// to the drop itself. GPUI turns this into the same `on_drop` callback a native
+/// drop delivers.
+fn drop_files(paths: Vec<PathBuf>, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::FileDrop(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths.into_iter().collect()),
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+        cx,
+    );
+    window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Ended), cx);
 }
 
 fn mouse_move(

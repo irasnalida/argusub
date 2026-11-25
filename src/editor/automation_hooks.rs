@@ -135,6 +135,10 @@ impl Editor {
             "selected": selected,
             "source": source,
             "translation": translation,
+            "video": self.video_path.as_deref().map(|path| path.display().to_string()),
+            "subtitle": self.subtitle_path.as_deref().map(|path| path.display().to_string()),
+            "status": self.status.to_string(),
+            "modified": self.modified,
         })
     }
 }
