@@ -155,13 +155,10 @@ impl Editor {
         self.play_current_line(cx);
     }
 
-    pub(super) fn on_open_file(
-        &mut self,
-        _: &OpenFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_action(super::unsaved::PendingAction::OpenVideo, window, cx);
+    pub(super) fn on_open_file(&mut self, _: &OpenFile, _: &mut Window, cx: &mut Context<Self>) {
+        // Replacing the video no longer touches the subtitle, so this does not
+        // need the unsaved-changes prompt.
+        self.pick_video(cx);
     }
 
     /// Brings the main window forward so native dialogs attach to it rather
@@ -239,7 +236,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let dropped = paths.paths();
-        let Some((path, _)) = file_drop::first_supported(dropped) else {
+        let Some((path, kind)) = file_drop::first_supported(dropped) else {
             let name = dropped
                 .first()
                 .and_then(|path| path.file_name())
@@ -255,7 +252,9 @@ impl Editor {
 
         trace!("drop: {}", path.display());
         self.pending_drop = Some(path);
-        if self.modified {
+        // A video drop keeps the loaded subtitles; only a subtitle replaces the
+        // document and therefore needs the unsaved-changes prompt.
+        if kind == file_drop::FileKind::Subtitles && self.modified {
             self.prompt_unsaved(super::unsaved::PendingAction::OpenDropped, window, cx);
         } else {
             self.open_pending_drop(cx);

@@ -513,36 +513,25 @@ impl Editor {
                 self.vector_clip = None;
                 self.ocr_drag = None;
                 self.play_until_ms = None;
-                // Drop the old subtitle overlay; a sibling file may load a new one below.
-                self.ass_script = Arc::new(String::new());
+                // Keep the loaded subtitle, but the new surface has to be given
+                // its script on the next render.
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-                self.ass_generated = false;
-                self.ass_builder = None;
-                self.ass_play_res = (0, 0);
-                self.ass_full_text = None;
-                self.ass_last_visible_text = None;
-                self.ass_rendered_at = None;
-                self.ass_load_state = AssLoadState::Stale;
                 self.start_ui_ticker(cx);
 
-                // A new video starts without subtitles; a sibling file is loaded below.
-                self.cues.clear();
-                self.selected_ids.clear();
-                self.anchor_id = None;
-                self.subtitle_path = None;
-                self.subtitle_format = SubtitleFormat::Ass;
-                self.modified = false;
-
-                for ext in ["srt", "ass", "ssa"] {
-                    let sibling = path.with_extension(ext);
-                    if sibling.is_file() {
-                        self.open_subtitles(sibling, window, cx);
-                        break;
+                // A sibling subtitle is a convenience only when no document is
+                // open; opening a video never replaces the current subtitles.
+                if self.subtitle_path.is_none() && !self.modified && self.cues.is_empty() {
+                    for ext in ["srt", "ass", "ssa"] {
+                        let sibling = path.with_extension(ext);
+                        if sibling.is_file() {
+                            self.open_subtitles(sibling, window, cx);
+                            break;
+                        }
                     }
                 }
-                // Opening a video without a sibling subtitle still leaves the
-                // blank file Aegisub-style, so OCR and visual tools have a
-                // script and a Default style.
+                // Opening a video without subtitles still leaves the blank file
+                // Aegisub-style, so OCR and visual tools have a script and a
+                // Default style.
                 if self.ass_builder.is_none() {
                     let blank = ass::AssScript::new_file(384, 288);
                     self.ass_script = Arc::new(blank.render(&[], false));
