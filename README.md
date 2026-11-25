@@ -13,7 +13,8 @@ branches, and it is not yet a drop-in Aegisub replacement.
 - **Video playback** through FFmpeg with D3D11VA hardware decode, presented in a
   DirectComposition surface (`crates/gpui_video`).
 - **ASS/SSA and SRT** loading, editing, saving, and export, including SRT to ASS
-  conversion, encoding selection, and style catalogs.
+  conversion, encoding selection, and style catalogs. Videos and subtitles can
+  be dragged from Explorer onto the window to open them.
 - **Cue table** with source and translation columns, CPS, active-cue tracking,
   multi-selection, and row shortcuts.
 - **Two-pane cue editor**: source on top, translation below. Inline formatting

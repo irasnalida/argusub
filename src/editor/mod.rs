@@ -57,6 +57,7 @@ mod cue_editor;
 mod cue_toolbar;
 mod dictionary_panel;
 mod export_dialog;
+mod file_drop;
 mod ocr_tool;
 mod panels;
 mod properties;
@@ -148,6 +149,8 @@ pub struct Editor {
     pub(super) row_menu: Option<Point<Pixels>>,
     /// Choice made in the unsaved-changes dialog, run once that window is gone.
     pending_unsaved: Option<(unsaved::UnsavedChoice, unsaved::PendingAction)>,
+    /// File from the latest window drop, waiting for the unsaved prompt.
+    pending_drop: Option<PathBuf>,
     /// Path of the loaded subtitle file, if any.
     pub(super) subtitle_path: Option<PathBuf>,
     /// Writer format matching `subtitle_path`.
@@ -402,6 +405,7 @@ impl Editor {
             unsaved_window: None,
             row_menu: None,
             pending_unsaved: None,
+            pending_drop: None,
             subtitle_path: None,
             subtitle_format: SubtitleFormat::Ass,
             modified: false,
@@ -984,6 +988,7 @@ impl Render for Editor {
         let root = div()
             .key_context("SubtitleEditor")
             .track_focus(&self.focus)
+            .on_drop(cx.listener(Self::on_file_drop))
             .on_action(cx.listener(Self::on_step_forward))
             .on_action(cx.listener(Self::on_step_back))
             .on_action(cx.listener(Self::on_step_forward10))

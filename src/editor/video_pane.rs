@@ -475,6 +475,10 @@ impl Editor {
                 cx.listener(|this, _, _, cx| this.on_visual_up(cx)),
             )
             .on_mouse_exit(cx.listener(|this, _, _, cx| this.on_visual_exit(cx)))
+            // The native video surface blocks hit-testing on the base GPUI
+            // content below it, so the drop listener has to live on this
+            // deferred overlay as well as on the editor root.
+            .on_drop(cx.listener(Self::on_file_drop))
             .child(
                 canvas(
                     move |bounds, _, _| {

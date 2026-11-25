@@ -1,11 +1,13 @@
 //! Playback commands and the action handlers that invoke them.
 
-use gpui_kit::{Context, PathPromptOptions, ScrollDelta, ScrollEvent, Window};
+use std::path::PathBuf;
+
+use gpui_kit::{Context, ExternalPaths, PathPromptOptions, ScrollDelta, ScrollEvent, Window};
 
 use crate::actions::*;
 use crate::trace::trace;
 
-use super::{AssLoadState, Editor};
+use super::{AssLoadState, Editor, file_drop};
 
 impl Editor {
     /// Clicking the speaker: mute or restore, keeping the last level.
@@ -227,5 +229,62 @@ impl Editor {
             Err(error) => trace!("open subtitles: dialog channel closed: {error}"),
         })
         .detach();
+    }
+
+    /// Opens the first supported file dragged from the operating system.
+    pub(super) fn on_file_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dropped = paths.paths();
+        let Some((path, _)) = file_drop::first_supported(dropped) else {
+            let name = dropped
+                .first()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str());
+            trace!("drop: no supported file in {dropped:?}");
+            self.status = match name {
+                Some(name) => format!("Unsupported file: {name}").into(),
+                None => "Drop a video or subtitle (ASS/SSA/SRT) file".into(),
+            };
+            cx.notify();
+            return;
+        };
+
+        trace!("drop: {}", path.display());
+        self.pending_drop = Some(path);
+        if self.modified {
+            self.prompt_unsaved(super::unsaved::PendingAction::OpenDropped, window, cx);
+        } else {
+            self.open_pending_drop(cx);
+        }
+    }
+
+    /// Opens the file from the latest drop after the current update unwinds,
+    /// so a prompt or save can run first and no entity is re-entered.
+    pub(super) fn open_pending_drop(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.pending_drop.take() else {
+            return;
+        };
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = editor.update(cx, |editor, cx| editor.open_dropped(path, window, cx));
+            });
+        });
+    }
+
+    fn open_dropped(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match file_drop::classify(&path) {
+            file_drop::FileKind::Video => self.open(path, window, cx),
+            file_drop::FileKind::Subtitles => self.open_subtitles(path, window, cx),
+            file_drop::FileKind::Unsupported => {
+                self.status = format!("Unsupported file: {}", path.display()).into();
+                cx.notify();
+            }
+        }
     }
 }

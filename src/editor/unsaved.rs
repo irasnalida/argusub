@@ -19,6 +19,7 @@ const PANEL_H: f32 = 180.;
 pub(super) enum PendingAction {
     OpenVideo,
     OpenSubtitles,
+    OpenDropped,
     Exit,
 }
 
@@ -224,7 +225,9 @@ impl Editor {
         match choice {
             UnsavedChoice::Save => self.save_current_then(Some(action), cx),
             UnsavedChoice::Discard => self.run_action(action, cx),
-            UnsavedChoice::Cancel => {}
+            UnsavedChoice::Cancel => {
+                self.pending_drop = None;
+            }
         }
         cx.notify();
     }
@@ -233,9 +236,17 @@ impl Editor {
     /// content.
     pub(super) fn run_action(&mut self, action: PendingAction, cx: &mut Context<Self>) {
         match action {
-            PendingAction::OpenVideo => self.pick_video(cx),
-            PendingAction::OpenSubtitles => self.pick_subtitles(cx),
+            PendingAction::OpenVideo => {
+                self.pending_drop = None;
+                self.pick_video(cx);
+            }
+            PendingAction::OpenSubtitles => {
+                self.pending_drop = None;
+                self.pick_subtitles(cx);
+            }
+            PendingAction::OpenDropped => self.open_pending_drop(cx),
             PendingAction::Exit => {
+                self.pending_drop = None;
                 self.allow_close = true;
                 cx.quit();
             }
