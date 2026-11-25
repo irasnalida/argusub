@@ -113,12 +113,30 @@ function Save-ArgusubScreenshot {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] $Session,
-        [Parameter(Mandatory)] [string]$Path
+        [Parameter(Mandatory)] [string]$Path,
+        # Paste the current video frame into the video pane. Native surfaces are
+        # not part of GPUI's render_to_image, so a plain screenshot leaves the
+        # video area black.
+        [switch]$IncludeVideo,
+        # Frame timestamp for -IncludeVideo; defaults to the playhead.
+        [long]$TimeMs = -1
     )
 
-    $response = Send-ArgusubCommand -Session $Session -Command @{
-        cmd  = 'screenshot'
-        path = $Path
+    if ($IncludeVideo) {
+        $customArgs = @{ path = $Path }
+        if ($TimeMs -ge 0) {
+            $customArgs['time_ms'] = $TimeMs
+        }
+        $response = Send-ArgusubCommand -Session $Session -Command @{
+            cmd  = 'custom'
+            name = 'screenshot-combined'
+            args = $customArgs
+        }
+    } else {
+        $response = Send-ArgusubCommand -Session $Session -Command @{
+            cmd  = 'screenshot'
+            path = $Path
+        }
     }
     if (-not $response.ok) {
         throw $response.error

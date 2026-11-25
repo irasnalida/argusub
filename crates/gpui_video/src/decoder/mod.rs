@@ -66,6 +66,18 @@ pub struct CapturedFrame {
     pub bgra: Arc<Vec<u8>>,
 }
 
+impl CapturedFrame {
+    /// The frame as RGBA bytes in row-major order, for consumers that expect
+    /// the same layout as GPUI's `render_to_image`.
+    pub fn to_rgba(&self) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(self.bgra.len());
+        for pixel in self.bgra.chunks_exact(4) {
+            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+        rgba
+    }
+}
+
 /// Decodes the frame nearest to `at_ms` without touching the running player.
 pub fn capture_frame(path: &Path, at_ms: u64) -> Result<CapturedFrame> {
     let mut engine = SwCacheEngine::new(path, (0, 0))?;
@@ -694,6 +706,25 @@ fn colors_of(frame: &Video) -> Colors {
     Colors {
         matrix,
         full_range: frame.color_range() == Range::JPEG,
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn converts_bgra_to_rgba() {
+        let frame = CapturedFrame {
+            width: 2,
+            height: 1,
+            bgra: Arc::new(vec![
+                0, 0, 255, 255, // red (BGR)
+                255, 0, 0, 255, // blue
+            ]),
+        };
+
+        assert_eq!(frame.to_rgba(), vec![255, 0, 0, 255, 0, 0, 255, 255]);
     }
 }
 

@@ -167,6 +167,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 $s = Start-ArgusubAutomation -AppArguments 'D:\clips\episode.ass'
 Send-ArgusubCommand -Session $s -Command @{ cmd = 'click'; x = 400; y = 570 }
 Save-ArgusubScreenshot -Session $s -Path 'target\automation\shot.png'
+Save-ArgusubScreenshot -Session $s -Path 'target\automation\shot-video.png' -IncludeVideo
 Stop-ArgusubAutomation -Session $s
 ```
 
@@ -181,6 +182,15 @@ The `custom` command also accepts window-targeted commands for the separate
 dialog windows: `window-screenshot`, `window-click`, `window-key`,
 `window-scroll`, and `window-tree`. Each takes a `target` such as `settings`,
 `style-manager`, `export`, or a suffix of the window's root-type name.
+
+`screenshot-combined` (alias `combined-screenshot`) renders the GPUI scene and
+pastes the current video frame into the video pane, because the native video
+surface is not part of `render_to_image`. It takes `{path, time_ms?}`, only
+targets the main window, and keeps GPUI overlays such as the visual-tool
+handles and OCR crop on top. The frame is video-only: libass subtitles are
+composited into the native surface, not the decoded frame.
+`Save-ArgusubScreenshot -IncludeVideo` sends this command; `-TimeMs` selects a
+frame other than the playhead.
 
 Two environment variables help keep the window out of the way:
 
