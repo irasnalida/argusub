@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use crate::ass::AssScript;
 use crate::subtitles::Cue;
 
-use super::visual_tool::{self, Point};
+use super::vector_draw::{self, DrawingFrame, ShapePreset};
+use super::visual_tool::{self, Point, Rect};
 
 /// The vector clip edit modes from Aegisub's subtoolbar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -584,7 +585,7 @@ impl Spline {
                     stack.clear();
                 }
             } else if token.chars().count() == 1 {
-                command = token.chars().next().unwrap_or('m');
+                command = token.chars().next().unwrap_or('m').to_ascii_lowercase();
                 stack.clear();
             }
         }
@@ -607,48 +608,154 @@ pub(super) enum VectorInteraction {
         start: Point,
         initial: BTreeSet<usize>,
     },
-    /// Dragging one or more control points.
+    /// Dragging one or more control points. `start` is in display pixels.
     Points {
         start: Point,
         spline: Spline,
         points: Vec<(usize, u8, Point)>,
     },
-    /// Extending the last curve in Line or Bicubic mode.
-    NewCurve { mode: VectorMode },
+    /// Extending the last curve in Line or Bicubic mode. `origin` is the
+    /// display point the curve started from.
+    NewCurve { mode: VectorMode, origin: Point },
     /// Freehand drawing; `smooth` smooths on release.
-    Freehand { smooth: bool },
+    Freehand {
+        smooth: bool,
+        start: Point,
+        origin: Point,
+    },
+    /// Dragging a shape preset into a rectangle. `start` and `origin` are the
+    /// local and display drag origins.
+    Preset {
+        preset: ShapePreset,
+        start: Point,
+        origin: Point,
+    },
+}
+
+/// What a shape editor's spline belongs to. Clip splines are kept in display
+/// pixels like Aegisub's vector clip tool; drawings are kept in drawing-local
+/// script coordinates and mapped through `\pos`, `\an` and the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ShapeTarget {
+    Clip { inverse: bool },
+    Drawing { frame: DrawingFrame },
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct VectorClipState {
+pub(super) struct VectorShapeState {
     pub cue_id: u64,
     pub spline: Spline,
     pub raw_scale: i32,
-    pub inverse: bool,
+    pub target: ShapeTarget,
     pub selected: BTreeSet<usize>,
     pub interaction: Option<VectorInteraction>,
+    /// Playhead time the state was read at, for `\move` drawings.
+    pub read_ms: u64,
+    /// Translation text the state was read from, to notice editor edits.
+    pub text: String,
 }
 
-impl VectorClipState {
+impl VectorShapeState {
     pub(super) fn is_empty(&self) -> bool {
         self.spline.curves.is_empty()
+    }
+
+    /// The drawing's bounding box in local coordinates, for the guide box.
+    pub(super) fn local_bounds(&self) -> Option<Rect> {
+        if self.is_clip() {
+            return None;
+        }
+        let (min, max) = vector_draw::bounds(&self.spline)?;
+        Some(Rect { min, max })
+    }
+
+    pub(super) fn is_clip(&self) -> bool {
+        matches!(self.target, ShapeTarget::Clip { .. })
+    }
+
+    pub(super) fn is_inverse(&self) -> bool {
+        matches!(self.target, ShapeTarget::Clip { inverse: true })
+    }
+
+    pub(super) fn frame(&self) -> Option<&DrawingFrame> {
+        match &self.target {
+            ShapeTarget::Clip { .. } => None,
+            ShapeTarget::Drawing { frame } => Some(frame),
+        }
+    }
+
+    /// Maps a spline point to video-local display pixels.
+    pub(super) fn to_display(&self, point: Point) -> Point {
+        match self.frame() {
+            Some(frame) => frame.to_display(point, &self.spline),
+            None => point,
+        }
+    }
+
+    /// Maps a video-local display point to the spline's coordinate space.
+    pub(super) fn to_local(&self, point: Point) -> Point {
+        match self.frame() {
+            Some(frame) => frame.to_local(point, &self.spline),
+            None => point,
+        }
+    }
+
+    /// Maps a pointer delta in display pixels to the spline's space.
+    pub(super) fn local_delta(&self, delta: Point) -> Point {
+        match self.frame() {
+            Some(frame) => frame.local_delta(delta, &self.spline),
+            None => delta,
+        }
+    }
+
+    /// Display pixels per spline unit, used to scale hit thresholds.
+    pub(super) fn display_scale(&self) -> f32 {
+        match self.frame() {
+            Some(frame) => frame.local_pixels(&self.spline),
+            None => 1.0,
+        }
+    }
+
+    /// A copy of the spline in display pixels, for painting and hit-testing.
+    pub(super) fn display_spline(&self) -> Spline {
+        if self.is_clip() {
+            return self.spline.clone();
+        }
+        let map = |point: Point| self.to_display(point);
+        Spline {
+            curves: self
+                .spline
+                .curves
+                .iter()
+                .map(|curve| SplineCurve {
+                    kind: curve.kind,
+                    p1: map(curve.p1),
+                    p2: map(curve.p2),
+                    p3: map(curve.p3),
+                    p4: map(curve.p4),
+                })
+                .collect(),
+        }
     }
 }
 
 /// Reads a cue's rectangular or vector clip into display coordinates.
-pub(super) fn read(cue: &Cue, script: &AssScript, display: (f32, f32)) -> VectorClipState {
+pub(super) fn read(cue: &Cue, script: &AssScript, display: (f32, f32)) -> VectorShapeState {
     let play_res = script.play_res();
     let (value, inverse) = visual_tool::clip_argument(cue).unwrap_or_default();
     let value = value.trim().to_string();
+    let target = ShapeTarget::Clip { inverse };
 
     if value.is_empty() {
-        return VectorClipState {
+        return VectorShapeState {
             cue_id: cue.id,
             spline: Spline::default(),
             raw_scale: 1,
-            inverse,
+            target,
             selected: BTreeSet::new(),
             interaction: None,
+            read_ms: 0,
+            text: cue.translation.clone(),
         };
     }
 
@@ -658,7 +765,7 @@ pub(super) fn read(cue: &Cue, script: &AssScript, display: (f32, f32)) -> Vector
         let bottom_right = to_display(b);
         let top_right = Point::new(bottom_right.x, top_left.y);
         let bottom_left = Point::new(top_left.x, bottom_right.y);
-        return VectorClipState {
+        return VectorShapeState {
             cue_id: cue.id,
             spline: Spline {
                 curves: vec![
@@ -669,9 +776,11 @@ pub(super) fn read(cue: &Cue, script: &AssScript, display: (f32, f32)) -> Vector
                 ],
             },
             raw_scale: 1,
-            inverse,
+            target,
             selected: BTreeSet::new(),
             interaction: None,
+            read_ms: 0,
+            text: cue.translation.clone(),
         };
     }
 
@@ -680,13 +789,15 @@ pub(super) fn read(cue: &Cue, script: &AssScript, display: (f32, f32)) -> Vector
     let spline = Spline::decode(&path, |raw| {
         visual_tool::to_display(Point::new(raw.x / scale, raw.y / scale), play_res, display)
     });
-    VectorClipState {
+    VectorShapeState {
         cue_id: cue.id,
         spline,
         raw_scale,
-        inverse,
+        target,
         selected: BTreeSet::new(),
         interaction: None,
+        read_ms: 0,
+        text: cue.translation.clone(),
     }
 }
 
@@ -706,14 +817,14 @@ fn split_scale(value: &str) -> (i32, String) {
 /// Writes a vector clip to `cue`, preserving its `\clip`/`\iclip` mode.
 pub(super) fn save(
     cue: &mut Cue,
-    spline: &Spline,
-    raw_scale: i32,
+    state: &VectorShapeState,
     script: &AssScript,
     display: (f32, f32),
 ) {
     let play_res = script.play_res();
+    let raw_scale = state.raw_scale;
     let scale = (1u32 << (raw_scale.max(1) - 1) as u32) as f32;
-    let path = spline.encode(|point| {
+    let path = state.spline.encode(|point| {
         let point = visual_tool::to_script(point, play_res, display);
         Point::new(point.x * scale, point.y * scale)
     });
@@ -722,7 +833,7 @@ pub(super) fn save(
     } else {
         format!("({path})")
     };
-    let tag = if visual_tool::has_iclip(cue) {
+    let tag = if state.is_inverse() {
         "\\iclip"
     } else {
         "\\clip"
@@ -786,6 +897,19 @@ mod tests {
 
     fn rectangle() -> Spline {
         Spline::decode("m 0 0 l 10 0 10 10 0 10", |point| point)
+    }
+
+    fn clip_state(spline: Spline, raw_scale: i32, inverse: bool) -> VectorShapeState {
+        VectorShapeState {
+            cue_id: 1,
+            spline,
+            raw_scale,
+            target: ShapeTarget::Clip { inverse },
+            selected: BTreeSet::new(),
+            interaction: None,
+            read_ms: 0,
+            text: String::new(),
+        }
     }
 
     #[test]
@@ -870,7 +994,7 @@ mod tests {
         let script = script();
         let state = read(&cue("{\\clip(10,20,30,40)}"), &script, (640.0, 360.0));
         assert_eq!(state.raw_scale, 1);
-        assert!(!state.inverse);
+        assert!(!state.is_inverse());
         assert_eq!(state.spline.curves.len(), 4);
         assert_eq!(state.spline.curves[0].p1, Point::new(10.0, 20.0));
         assert_eq!(state.spline.curves[1].p2, Point::new(30.0, 20.0));
@@ -890,7 +1014,7 @@ mod tests {
             &script,
             (640.0, 360.0),
         );
-        assert!(state.inverse);
+        assert!(state.is_inverse());
         assert_eq!(state.raw_scale, 2);
         assert_eq!(state.spline.curves[1].p2, Point::new(320.0, 0.0));
     }
@@ -898,13 +1022,22 @@ mod tests {
     #[test]
     fn saves_vector_clips_with_the_lines_mode() {
         let script = script();
-        let spline = rectangle();
         let mut normal = cue("");
-        save(&mut normal, &spline, 1, &script, (640.0, 360.0));
+        save(
+            &mut normal,
+            &clip_state(rectangle(), 1, false),
+            &script,
+            (640.0, 360.0),
+        );
         assert_eq!(normal.translation, "{\\clip(m 0 0 l 10 0 10 10 0 10)}");
 
         let mut inverse = cue("{\\iclip(0,0,1,1)}");
-        save(&mut inverse, &spline, 2, &script, (640.0, 360.0));
+        save(
+            &mut inverse,
+            &clip_state(rectangle(), 2, true),
+            &script,
+            (640.0, 360.0),
+        );
         assert_eq!(inverse.translation, "{\\iclip(2,m 0 0 l 20 0 20 20 0 20)}");
     }
 

@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use crate::theme::*;
 
-use super::{Editor, vector_clip::VectorMode, visual_tool::VisualTool};
+use super::{Editor, vector_clip::VectorMode, vector_draw::ShapePreset, visual_tool::VisualTool};
 
 /// An empty horizontal toolbar strip: placeholder boxes stand in for buttons.
 pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl IntoElement {
@@ -94,7 +94,7 @@ impl Editor {
                 .into_any_element();
         }
 
-        if self.visual_tool != VisualTool::ClipVector {
+        if !self.visual_tool.is_shape_editor() {
             return placeholder_toolbar(
                 "top-toolbar",
                 &[40., 36., 36., 52., 36., 36., 64., 80., 48., 48.],
@@ -120,7 +120,7 @@ impl Editor {
                     .flex_none()
                     .text_xs()
                     .text_color(rgb(ACCENT))
-                    .child("Vector Clip"),
+                    .child(self.visual_tool.label()),
             );
 
         for mode in VectorMode::ALL {
@@ -153,6 +153,46 @@ impl Editor {
                     .child(mode.label()),
             );
         }
+
+        if self.visual_tool == VisualTool::Draw {
+            row = row.child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(BORDER)));
+            for preset in ShapePreset::ALL {
+                let active = self.drawing_preset == Some(preset);
+                row = row.child(
+                    div()
+                        .id(("drawing-preset", preset as usize))
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(if active { ACCENT } else { BORDER }))
+                        .bg(rgb(if active { 0x1e3a5f } else { PANEL_HI }))
+                        .text_xs()
+                        .text_color(rgb(if active { TEXT } else { TEXT_DIM }))
+                        .cursor_pointer()
+                        .hover(|style| style.border_color(rgb(ACCENT)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                this.set_drawing_preset(preset, cx)
+                            }),
+                        )
+                        .child(preset.label()),
+                );
+            }
+            row = row.child(
+                div()
+                    .ml_2()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(rgb(TEXT_DIM))
+                    .child("or drag a preset"),
+            );
+        }
+
         row.into_any_element()
     }
 
@@ -161,7 +201,21 @@ impl Editor {
             return;
         }
         self.vector_mode = mode;
-        if let Some(state) = &mut self.vector_clip {
+        self.drawing_preset = None;
+        if let Some(state) = &mut self.vector_shape {
+            state.interaction = None;
+        }
+        cx.notify();
+    }
+
+    /// Selects a preset for the next drag, or clears it when clicked again.
+    pub(super) fn set_drawing_preset(&mut self, preset: ShapePreset, cx: &mut Context<Self>) {
+        self.drawing_preset = if self.drawing_preset == Some(preset) {
+            None
+        } else {
+            Some(preset)
+        };
+        if let Some(state) = &mut self.vector_shape {
             state.interaction = None;
         }
         cx.notify();

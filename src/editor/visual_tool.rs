@@ -32,6 +32,8 @@ pub(super) enum VisualTool {
     Clip,
     /// Clip the line to an editable vector shape.
     ClipVector,
+    /// Draw an ASS `\p` vector drawing with the spline editor.
+    Draw,
     /// Draw a crop box and OCR it with Gemini.
     OcrCrop,
 }
@@ -46,12 +48,18 @@ impl VisualTool {
             Self::Scale => "Scale",
             Self::Clip => "Clip",
             Self::ClipVector => "Vector Clip",
+            Self::Draw => "Draw",
             Self::OcrCrop => "OCR Crop",
         }
     }
 
     pub(super) fn is_rotate(self) -> bool {
         matches!(self, Self::RotateZ | Self::RotateXY)
+    }
+
+    /// Whether the tool edits a spline with the shared vector editor.
+    pub(super) fn is_shape_editor(self) -> bool {
+        matches!(self, Self::ClipVector | Self::Draw)
     }
 }
 
@@ -726,6 +734,24 @@ fn read_alignment(text: &str) -> Option<i32> {
         return Some(parse_i32(value));
     }
     read_tag_value(text, "a").map(|value| ssa_to_ass(parse_i32(value)))
+}
+
+/// The line's effective numpad alignment, including the style default and any
+/// `\an` / `\a` override.
+pub(super) fn line_alignment(cue: &Cue, styles: &AssStyleSet) -> i32 {
+    let style = styles
+        .find(&cue.style)
+        .and_then(|index| styles.styles.get(index));
+    let mut align = style.map_or(2, |style| style.alignment());
+    if let Some(override_align) = read_alignment(&override_text(cue))
+        && (1..=9).contains(&override_align)
+    {
+        align = override_align;
+    }
+    if !(1..=9).contains(&align) {
+        align = 2;
+    }
+    align
 }
 
 /// SSA alignment values to the ASS (numpad) scheme.

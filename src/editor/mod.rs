@@ -12,11 +12,12 @@
 //! - `titlebar`: custom title bar and menus.
 //! - `video_pane`: fixed video size, the layout around it, and the visual
 //!   typesetting tools layered over the video.
-//! - `vector_clip`: the vector-clip spline model and editing operations.
+//! - `vector_clip`: the vector shape spline model and clip editing.
+//! - `vector_draw`: `\p` drawing text, presets and the drawing-to-screen frame.
 //! - `visual_tool`: the Aegisub standard/drag/rotate/scale/clip geometry.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -72,6 +73,7 @@ mod table;
 mod titlebar;
 mod unsaved;
 mod vector_clip;
+mod vector_draw;
 mod video_pane;
 mod visual_tool;
 
@@ -184,9 +186,15 @@ pub struct Editor {
     pub(in crate::editor) visual_hold: Option<visual_tool::VisualHold>,
     /// A clip rectangle drag in progress.
     pub(in crate::editor) visual_clip: Option<visual_tool::ClipDrag>,
-    /// The vector clip tool's edit mode and current spline.
+    /// The vector shape editor's mode and current spline, for Vector Clip and
+    /// Draw.
     pub(in crate::editor) vector_mode: vector_clip::VectorMode,
-    pub(in crate::editor) vector_clip: Option<vector_clip::VectorClipState>,
+    pub(in crate::editor) vector_shape: Option<vector_clip::VectorShapeState>,
+    /// The preset the drawing tool will stamp on the next drag.
+    pub(in crate::editor) drawing_preset: Option<vector_draw::ShapePreset>,
+    /// The box a drawing was first placed or edited in, in drawing-local
+    /// coordinates. Painted as a guide by the drawing tool.
+    pub(in crate::editor) drawing_guides: HashMap<u64, visual_tool::Rect>,
     /// The CC-CEDICT dictionary, loaded in the background at startup.
     pub(in crate::editor) dictionary: Option<Arc<dictionary::Dictionary>>,
     /// Why the dictionary could not be loaded, if it failed.
@@ -424,7 +432,9 @@ impl Editor {
             visual_hold: None,
             visual_clip: None,
             vector_mode: vector_clip::VectorMode::default(),
-            vector_clip: None,
+            vector_shape: None,
+            drawing_preset: None,
+            drawing_guides: HashMap::new(),
             dictionary: None,
             dictionary_error: None,
             dictionary_loading: false,
@@ -511,7 +521,9 @@ impl Editor {
                 self.visual_drag = None;
                 self.visual_hold = None;
                 self.visual_clip = None;
-                self.vector_clip = None;
+                self.vector_shape = None;
+                self.drawing_preset = None;
+                self.drawing_guides.clear();
                 self.ocr_drag = None;
                 self.play_until_ms = None;
                 // Keep the loaded subtitle, but the new surface has to be given
@@ -596,7 +608,9 @@ impl Editor {
                 self.visual_drag = None;
                 self.visual_hold = None;
                 self.visual_clip = None;
-                self.vector_clip = None;
+                self.vector_shape = None;
+                self.drawing_preset = None;
+                self.drawing_guides.clear();
                 self.ocr_drag = None;
                 self.ass_script = loaded.script;
                 self.ass_generated = loaded.generated;
@@ -958,7 +972,7 @@ impl Render for Editor {
         // Bring the video surface's subtitle script up to date before building
         // the tree; the video thread composites it into the frame itself.
         self.sync_ass();
-        self.sync_vector_clip();
+        self.sync_vector_shape();
         self.sync_cue_style_dropdown(cx);
 
         let controls = div()

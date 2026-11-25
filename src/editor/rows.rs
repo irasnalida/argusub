@@ -37,6 +37,13 @@ impl Editor {
             .or_else(|| active_cue(&self.cues, self.current_ms()))
     }
 
+    /// The cue the row commands act on: the anchor, else the line under the
+    /// playhead.
+    pub(super) fn active_row_cue(&self) -> Option<&Cue> {
+        self.active_row_index()
+            .and_then(|index| self.cues.get(index))
+    }
+
     fn select_rows(
         &mut self,
         ids: BTreeSet<u64>,
@@ -103,8 +110,54 @@ impl Editor {
         cx.notify();
     }
 
-    /// Deletes the selected rows. Deleting everything leaves one blank line so
-    /// the editor always has a target, matching Aegisub.
+    /// Duplicates the active line after itself and empties both text fields, so
+    /// the drawing tool has a fresh line for its shape. Timing, style and the
+    /// non-text event fields are kept.
+    pub(super) fn duplicate_line_for_drawing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = next_cue_id(&self.cues);
+        let (index, mut cue) = match self.active_row_index() {
+            Some(index) => (index + 1, self.cues[index].clone()),
+            None => {
+                let start = self.current_ms();
+                (
+                    self.cues.len(),
+                    Cue::new(id, start, clamped_end(&self.cues, start), ""),
+                )
+            }
+        };
+        cue.id = id;
+        cue.text.clear();
+        cue.translation.clear();
+        cue.prefix.clear();
+        if let Some(meta) = &mut cue.ass {
+            meta.body.clear();
+            meta.source_dirty = true;
+        }
+        if cue.style.is_empty() {
+            cue.style = DEFAULT_STYLE_NAME.to_string();
+        }
+        let start_ms = cue.start_ms;
+        self.cues.insert(index.min(self.cues.len()), cue);
+
+        // Put the playhead on the new line so the video and the drawing tools
+        // show it; the duplicate has the selected line's timing.
+        if let Some(player) = &self.player {
+            let frame = ((start_ms as f64 * player.fps()) / 1000.0).ceil() as usize;
+            player.seek_to_frame(frame);
+        }
+
+        trace!("row: created drawing line {id} at {index}");
+        self.refresh_ass_after_edit();
+        self.select_rows([id].into_iter().collect(), id, window, cx);
+        self.status = "Created a drawing line".into();
+        cx.notify();
+        id
+    }
+
     pub(super) fn delete_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.selected_row_ids();
         if ids.is_empty() {

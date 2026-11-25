@@ -21,6 +21,7 @@ use super::{
     Editor,
     ocr_tool::OcrDragState,
     vector_clip::{self, VectorInteraction, VectorMode},
+    vector_draw,
     visual_tool::{
         self, ClipDrag, ClipDragKind, DragState, FeatureKind, LineClip, LineGeometry,
         LineTransform, Projection, Rect, RotationGeometry, VisualHold, VisualLine, VisualTool,
@@ -64,12 +65,15 @@ struct VectorView {
     )>,
     selected: BTreeSet<usize>,
     inverse: bool,
+    is_clip: bool,
     mode: VectorMode,
     box_start: Option<visual_tool::Point>,
     spline_start: Option<visual_tool::Point>,
     spline_end: Option<visual_tool::Point>,
     insert_point: Option<visual_tool::Point>,
     highlight_path: Option<Vec<visual_tool::Point>>,
+    /// The original placement box, mapped to display pixels.
+    guide: Option<[visual_tool::Point; 4]>,
 }
 
 /// Aegisub's default video zoom (100%).
@@ -241,6 +245,7 @@ impl Editor {
             VisualTool::Scale,
             VisualTool::Clip,
             VisualTool::ClipVector,
+            VisualTool::Draw,
             VisualTool::OcrCrop,
         ];
         let enabled = self.player.is_some();
@@ -277,8 +282,8 @@ impl Editor {
                             .hover(|style| style.border_color(rgb(ACCENT)))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_visual_tool(tool, cx)
+                                cx.listener(move |this, _, window, cx| {
+                                    this.select_visual_tool(tool, window, cx)
                                 }),
                             )
                     })
@@ -304,7 +309,12 @@ impl Editor {
         strip
     }
 
-    pub(super) fn select_visual_tool(&mut self, tool: VisualTool, cx: &mut Context<Self>) {
+    pub(super) fn select_visual_tool(
+        &mut self,
+        tool: VisualTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.visual_tool == tool {
             return;
         }
@@ -314,10 +324,17 @@ impl Editor {
         self.visual_clip = None;
         self.ocr_drag = None;
         self.visual_hover = None;
-        if tool == VisualTool::ClipVector {
-            self.refresh_vector_clip();
+        self.vector_shape = None;
+        self.drawing_preset = None;
+        if tool == VisualTool::Draw {
+            // A drawing gets its own blank line: duplicate the active line
+            // after it, then clear both text fields on the copy.
+            if self.drawing_needs_line() {
+                self.duplicate_line_for_drawing(window, cx);
+            }
+            self.refresh_vector_shape();
             if self
-                .vector_clip
+                .vector_shape
                 .as_ref()
                 .is_none_or(|state| state.is_empty())
             {
@@ -325,11 +342,74 @@ impl Editor {
             } else {
                 self.vector_mode = vector_clip::VectorMode::Drag;
             }
-        } else {
-            self.vector_clip = None;
+        } else if tool == VisualTool::ClipVector {
+            self.refresh_vector_shape();
+            if self
+                .vector_shape
+                .as_ref()
+                .is_none_or(|state| state.is_empty())
+            {
+                self.vector_mode = vector_clip::VectorMode::Line;
+            } else {
+                self.vector_mode = vector_clip::VectorMode::Drag;
+            }
         }
         trace!("visual tool: {}", tool.label());
         cx.notify();
+    }
+
+    /// Whether the drawing tool must duplicate the active line before drawing.
+    /// Blank lines and lines that already hold a drawing are reused.
+    fn drawing_needs_line(&self) -> bool {
+        self.active_row_cue().is_none_or(|cue| {
+            let has_drawing = vector_draw::find_drawing(&cue.translation).is_some();
+            let blank = cue.source_text().trim().is_empty()
+                && cue.prefix.trim().is_empty()
+                && crate::subtitles::strip_ass_text(&cue.translation).is_empty();
+            !(blank || has_drawing)
+        })
+    }
+
+    /// Records a drawing's pre-edit box for the dashed guide. Existing boxes
+    /// are kept unless `replace` is set (presets deliberately replace them).
+    fn remember_drawing_guide(
+        &mut self,
+        cue_id: u64,
+        rect: Option<visual_tool::Rect>,
+        replace: bool,
+    ) {
+        let Some(rect) = rect else {
+            return;
+        };
+        if replace {
+            self.drawing_guides.insert(cue_id, rect);
+        } else {
+            self.drawing_guides.entry(cue_id).or_insert(rect);
+        }
+    }
+
+    /// The original box of the active cue's drawing, mapped to display pixels
+    /// for the Drag tool's overlay.
+    fn drawing_guide_view(&mut self, display: (f32, f32)) -> Option<[visual_tool::Point; 4]> {
+        let script = self.ass_builder.as_ref()?;
+        let styles = script.styles();
+        let cue = self.visual_active_cue()?;
+        let cue_id = cue.id;
+        let rect = *self.drawing_guides.get(&cue_id)?;
+        let state = vector_draw::read(cue, script, &styles, display, self.current_ms()).ok()?;
+        if state.local_bounds().is_none() {
+            self.drawing_guides.remove(&cue_id);
+            return None;
+        }
+        Some(
+            [
+                rect.min,
+                visual_tool::Point::new(rect.max.x, rect.min.y),
+                rect.max,
+                visual_tool::Point::new(rect.min.x, rect.max.y),
+            ]
+            .map(|point| state.to_display(point)),
+        )
     }
 
     /// The visible lines' handles, in video-local display pixels.
@@ -390,10 +470,14 @@ impl Editor {
         let clip = (tool == VisualTool::Clip)
             .then(|| self.visual_clip_view(display))
             .flatten();
-        let vector = (tool == VisualTool::ClipVector)
+        let vector = tool
+            .is_shape_editor()
             .then(|| self.vector_view(hover))
             .flatten();
         let crop = self.ocr_drag.map(|drag| (drag.start, drag.current));
+        let guide = (tool == VisualTool::Drag)
+            .then(|| self.drawing_guide_view(display))
+            .flatten();
         let active = match tool {
             VisualTool::Cross | VisualTool::Drag => {
                 hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer))
@@ -403,9 +487,11 @@ impl Editor {
                     .filter(|pointer| visual_tool::hit_origin(*pointer, view.origin))
                     .map(|_| (view.cue_id, FeatureKind::Origin))
             }),
-            VisualTool::Scale | VisualTool::Clip | VisualTool::ClipVector | VisualTool::OcrCrop => {
-                None
-            }
+            VisualTool::Scale
+            | VisualTool::Clip
+            | VisualTool::ClipVector
+            | VisualTool::Draw
+            | VisualTool::OcrCrop => None,
         };
 
         let readout = if matches!(tool, VisualTool::Cross | VisualTool::Drag) {
@@ -495,6 +581,7 @@ impl Editor {
                                 clip,
                                 vector,
                                 crop,
+                                guide,
                                 hover,
                                 active,
                             },
@@ -594,6 +681,24 @@ impl Editor {
             VisualTool::Scale => self.start_scale(local, cx),
             VisualTool::Clip => self.start_clip(local, cx),
             VisualTool::ClipVector => self.start_vector(local, event, cx),
+            VisualTool::Draw => {
+                // Selecting another line while Draw is active still gives the
+                // shape its own blank line on the first press.
+                if self.drawing_needs_line() {
+                    self.duplicate_line_for_drawing(window, cx);
+                    self.refresh_vector_shape();
+                }
+                if self.drawing_preset.is_none()
+                    && self.vector_mode == VectorMode::Drag
+                    && self
+                        .vector_shape
+                        .as_ref()
+                        .is_none_or(|state| state.is_empty())
+                {
+                    self.vector_mode = VectorMode::Line;
+                }
+                self.start_vector(local, event, cx);
+            }
             VisualTool::OcrCrop => self.start_ocr_drag(local, event, cx),
         }
     }
@@ -804,7 +909,7 @@ impl Editor {
         cx.notify();
     }
 
-    /// Press handling for the vector clip tool's eight modes.
+    /// Press handling for the two vector tools' eight modes and presets.
     fn start_vector(
         &mut self,
         local: visual_tool::Point,
@@ -813,15 +918,62 @@ impl Editor {
     ) {
         let ctrl = event.modifiers.control || event.modifiers.platform;
         let mode = self.vector_mode;
+        let is_draw = self.visual_tool == VisualTool::Draw;
+        let preset = if is_draw { self.drawing_preset } else { None };
+        let Some(mut state) = self.vector_shape.take() else {
+            return;
+        };
+
+        // A fresh drawing is anchored at the first click so its first point
+        // lands under the pointer instead of at the style's default position.
+        let needs_origin = is_draw
+            && state.spline.curves.is_empty()
+            && (preset.is_some()
+                || matches!(
+                    mode,
+                    VectorMode::Line
+                        | VectorMode::Bicubic
+                        | VectorMode::Freehand
+                        | VectorMode::FreehandSmooth
+                ));
+        let mut origin_changed = false;
+        if needs_origin {
+            let cue_id = state.cue_id;
+            let display = self.video_display_size;
+            if let (Some(display), Some(script)) = (display, self.ass_builder.as_ref()) {
+                let styles = script.styles();
+                let now = self.current_ms();
+                if let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == cue_id) {
+                    let frame = vector_draw::set_origin(cue, script, &styles, display, local, now);
+                    state.target = vector_clip::ShapeTarget::Drawing { frame };
+                    state.read_ms = now;
+                    state.text = cue.translation.clone();
+                    origin_changed = true;
+                }
+            }
+        }
+        let pointer = local;
+        let local = if needs_origin {
+            visual_tool::Point::default()
+        } else {
+            state.to_local(local)
+        };
+
         let mut commit = false;
-        {
-            let Some(state) = self.vector_clip.as_mut() else {
-                return;
-            };
+        if let Some(preset) = preset {
+            self.drawing_guides.remove(&state.cue_id);
+            state.selected.clear();
+            state.interaction = Some(VectorInteraction::Preset {
+                preset,
+                start: local,
+                origin: pointer,
+            });
+        } else {
             match mode {
                 VectorMode::Drag => {
-                    let features = state.spline.features();
-                    if let Some(index) = vector_hit_feature(&features, local) {
+                    let features = state.display_spline().features();
+                    if let Some(index) = vector_hit_feature(&features, pointer) {
+                        self.remember_drawing_guide(state.cue_id, state.local_bounds(), false);
                         if ctrl {
                             if !state.selected.remove(&index) {
                                 state.selected.insert(index);
@@ -830,14 +982,15 @@ impl Editor {
                             state.selected.clear();
                             state.selected.insert(index);
                         }
-                        let points = features
+                        let local_features = state.spline.features();
+                        let points = local_features
                             .iter()
                             .enumerate()
                             .filter(|(index, _)| state.selected.contains(index))
                             .map(|(_, feature)| (feature.curve, feature.point, feature.pos))
                             .collect();
                         state.interaction = Some(VectorInteraction::Points {
-                            start: local,
+                            start: pointer,
                             spline: state.spline.clone(),
                             points,
                         });
@@ -846,7 +999,7 @@ impl Editor {
                             state.selected.clear();
                         }
                         state.interaction = Some(VectorInteraction::Box {
-                            start: local,
+                            start: pointer,
                             initial: state.selected.clone(),
                         });
                     }
@@ -858,6 +1011,7 @@ impl Editor {
                             .curves
                             .push(vector_clip::SplineCurve::point(local));
                     } else if let Some(end) = state.spline.end() {
+                        self.remember_drawing_guide(state.cue_id, state.local_bounds(), false);
                         let curve = if mode == VectorMode::Line {
                             vector_clip::SplineCurve::line(end, local)
                         } else {
@@ -871,31 +1025,43 @@ impl Editor {
                         state.spline.curves.push(curve);
                     }
                     state.selected.clear();
-                    state.interaction = Some(VectorInteraction::NewCurve { mode });
+                    state.interaction = Some(VectorInteraction::NewCurve {
+                        mode,
+                        origin: pointer,
+                    });
                     commit = true;
                 }
                 VectorMode::Convert => {
+                    let before = state.local_bounds();
                     if state.spline.convert_at(local) {
+                        self.remember_drawing_guide(state.cue_id, before, false);
                         state.selected.clear();
                         commit = true;
                     }
                 }
                 VectorMode::Insert => {
+                    let before = state.local_bounds();
                     if state.spline.insert_at(local) {
+                        self.remember_drawing_guide(state.cue_id, before, false);
                         state.selected.clear();
                         commit = true;
                     }
                 }
                 VectorMode::Remove => {
                     let features = state.spline.features();
-                    if let Some(index) = vector_hit_feature(&features, local)
-                        && state.spline.remove_feature(features[index])
-                    {
-                        state.selected.clear();
-                        commit = true;
+                    if let Some(index) = vector_hit_feature(&features, local) {
+                        let before = state.local_bounds();
+                        if state.spline.remove_feature(features[index]) {
+                            self.remember_drawing_guide(state.cue_id, before, false);
+                            state.selected.clear();
+                            commit = true;
+                        }
                     }
                 }
                 VectorMode::Freehand | VectorMode::FreehandSmooth => {
+                    if !state.spline.curves.is_empty() {
+                        self.drawing_guides.remove(&state.cue_id);
+                    }
                     state.spline.curves.clear();
                     state
                         .spline
@@ -904,25 +1070,32 @@ impl Editor {
                     state.selected.clear();
                     state.interaction = Some(VectorInteraction::Freehand {
                         smooth: mode == VectorMode::FreehandSmooth,
+                        start: local,
+                        origin: pointer,
                     });
                     commit = true;
                 }
             }
         }
         trace!("visual tool: vector {:?} clicked", mode);
+        self.vector_shape = Some(state);
         if commit {
-            self.commit_vector_clip(cx);
+            self.commit_vector_shape(cx);
+        }
+        if origin_changed {
+            self.refresh_ass_after_visual_edit();
         }
         cx.notify();
     }
 
-    /// Continues a vector clip box, point drag, new curve or freehand stroke.
+    /// Continues a vector shape box, point drag, new curve, freehand stroke or
+    /// preset drag.
     fn update_vector(&mut self, pointer: visual_tool::Point, cx: &mut Context<Self>) {
-        let Some(mut state) = self.vector_clip.take() else {
+        let Some(mut state) = self.vector_shape.take() else {
             return;
         };
         let Some(interaction) = state.interaction.clone() else {
-            self.vector_clip = Some(state);
+            self.vector_shape = Some(state);
             return;
         };
         let mut commit = false;
@@ -930,7 +1103,7 @@ impl Editor {
         match interaction {
             VectorInteraction::Box { start, initial } => {
                 let rect = Rect::new(start, pointer);
-                let features = state.spline.features();
+                let features = state.display_spline().features();
                 let mut selected = initial;
                 for (index, feature) in features.iter().enumerate() {
                     if in_rect(feature.pos, rect) {
@@ -944,7 +1117,7 @@ impl Editor {
                 spline,
                 points,
             } => {
-                let delta = pointer - start;
+                let delta = state.local_delta(pointer - start);
                 let mut moved = spline;
                 for (curve, point, position) in points {
                     moved.move_point(curve, point, position + delta);
@@ -952,14 +1125,15 @@ impl Editor {
                 state.spline = moved;
                 commit = true;
             }
-            VectorInteraction::NewCurve { mode } => {
+            VectorInteraction::NewCurve { mode, origin } => {
                 let len = state.spline.curves.len();
                 if len > 0 {
                     let last = len - 1;
+                    let p1 = state.spline.curves[last].p1;
+                    let pointer = p1 + state.local_delta(pointer - origin);
                     match mode {
                         VectorMode::Line => state.spline.curves[last].p2 = pointer,
                         VectorMode::Bicubic => {
-                            let p1 = state.spline.curves[last].p1;
                             let length = distance(p1, pointer);
                             let direction = if len >= 2 {
                                 let previous = state.spline.curves[len - 2];
@@ -982,8 +1156,14 @@ impl Editor {
                     commit = true;
                 }
             }
-            VectorInteraction::Freehand { smooth } => {
-                let threshold = if smooth { 3600.0 } else { 900.0 };
+            VectorInteraction::Freehand {
+                smooth,
+                start,
+                origin,
+            } => {
+                let scale = state.display_scale();
+                let threshold = if smooth { 3600.0 } else { 900.0 } / (scale * scale);
+                let pointer = start + state.local_delta(pointer - origin);
                 let last = state.spline.end();
                 if last.is_none_or(|last| squared_distance(last, pointer) >= threshold) {
                     if let Some(last) = last {
@@ -995,11 +1175,22 @@ impl Editor {
                     commit = true;
                 }
             }
+            VectorInteraction::Preset {
+                preset,
+                start,
+                origin,
+            } => {
+                let end = start + state.local_delta(pointer - origin);
+                if distance(start, end) > 0.5 {
+                    state.spline = vector_draw::preset_spline(preset, start, end);
+                    commit = true;
+                }
+            }
         }
 
-        self.vector_clip = Some(state);
+        self.vector_shape = Some(state);
         if commit {
-            self.commit_vector_clip(cx);
+            self.commit_vector_shape(cx);
         }
         cx.notify();
     }
@@ -1007,17 +1198,17 @@ impl Editor {
     /// Ends a vector interaction, smoothing freehand strokes and returning to
     /// Drag mode as Aegisub does.
     fn finish_vector(&mut self, cx: &mut Context<Self>) {
-        let Some(mut state) = self.vector_clip.take() else {
+        let Some(mut state) = self.vector_shape.take() else {
             return;
         };
         let Some(interaction) = state.interaction.take() else {
-            self.vector_clip = Some(state);
+            self.vector_shape = Some(state);
             return;
         };
 
         let mut commit = false;
         match interaction {
-            VectorInteraction::Freehand { smooth } => {
+            VectorInteraction::Freehand { smooth, .. } => {
                 if smooth {
                     state.spline.smooth();
                 }
@@ -1025,12 +1216,21 @@ impl Editor {
                 state.selected.clear();
                 commit = true;
             }
+            VectorInteraction::Preset { .. } => {
+                self.vector_mode = VectorMode::Drag;
+                self.drawing_preset = None;
+                if !state.spline.curves.is_empty() {
+                    self.remember_drawing_guide(state.cue_id, state.local_bounds(), true);
+                    state.selected.clear();
+                    commit = true;
+                }
+            }
             VectorInteraction::Box { .. } => {}
             _ => commit = true,
         }
-        self.vector_clip = Some(state);
+        self.vector_shape = Some(state);
         if commit {
-            self.commit_vector_clip(cx);
+            self.commit_vector_shape(cx);
         }
         cx.notify();
     }
@@ -1072,7 +1272,7 @@ impl Editor {
     }
 
     fn vector_interaction_active(&self) -> bool {
-        self.vector_clip
+        self.vector_shape
             .as_ref()
             .is_some_and(|state| state.interaction.is_some())
     }
@@ -1341,44 +1541,85 @@ impl Editor {
         })
     }
 
-    /// Re-reads the active cue's vector clip into the editing state.
-    fn refresh_vector_clip(&mut self) {
+    /// Re-reads the active cue's vector clip or drawing into the editing state.
+    fn refresh_vector_shape(&mut self) {
         let Some(display) = self.video_display_size else {
-            self.vector_clip = None;
+            self.vector_shape = None;
             return;
         };
         let Some(script) = self.ass_builder.as_ref() else {
-            self.vector_clip = None;
+            self.vector_shape = None;
             return;
         };
         let Some(cue) = self.visual_active_cue() else {
-            self.vector_clip = None;
+            self.vector_shape = None;
             return;
         };
-        let state = vector_clip::read(cue, script, display);
-        self.vector_clip = Some(state);
+        if self.visual_tool == VisualTool::Draw {
+            let styles = script.styles();
+            match vector_draw::read(cue, script, &styles, display, self.current_ms()) {
+                Ok(state) => {
+                    if state.is_empty() {
+                        self.drawing_guides.remove(&state.cue_id);
+                    }
+                    self.vector_shape = Some(state);
+                }
+                Err(message) => {
+                    self.vector_shape = None;
+                    self.status = message.into();
+                }
+            }
+        } else {
+            self.vector_shape = Some(vector_clip::read(cue, script, display));
+        }
     }
 
-    /// Keeps the vector clip state in step with the active cue.
-    pub(super) fn sync_vector_clip(&mut self) {
-        if self.visual_tool != VisualTool::ClipVector {
+    /// Keeps the vector shape state in step with the active cue, editor edits
+    /// and, for a `\move` drawing, the playhead.
+    pub(super) fn sync_vector_shape(&mut self) {
+        let tool = self.visual_tool;
+        if !tool.is_shape_editor() {
             return;
         }
-        let active_id = self.visual_active_cue().map(|cue| cue.id);
-        match (active_id, self.vector_clip.as_ref()) {
-            (None, _) => self.vector_clip = None,
-            (Some(id), Some(state)) if state.cue_id == id => {}
-            (Some(_), _) => self.refresh_vector_clip(),
+        let now = self.current_ms();
+        let active = self.visual_active_cue();
+        let active_id = active.map(|cue| cue.id);
+        let text_changed = active.is_some_and(|cue| {
+            self.vector_shape.as_ref().is_some_and(|state| {
+                state.cue_id == cue.id
+                    && state.interaction.is_none()
+                    && state.text != cue.translation
+            })
+        });
+        let moved = tool == VisualTool::Draw
+            && active_id.is_some_and(|id| {
+                self.vector_shape
+                    .as_ref()
+                    .is_some_and(|state| state.cue_id == id && state.interaction.is_none())
+            })
+            && self
+                .vector_shape
+                .as_ref()
+                .is_some_and(|state| state.read_ms != now)
+            && self.ass_builder.as_ref().is_some_and(|script| {
+                self.visual_active_cue()
+                    .is_some_and(|cue| vector_draw::uses_move(cue, script, &script.styles()))
+            });
+        let refresh = moved || text_changed;
+        match (active_id, self.vector_shape.as_ref()) {
+            (None, _) => self.vector_shape = None,
+            (Some(id), Some(state)) if state.cue_id == id && !refresh => {}
+            (Some(_), _) => self.refresh_vector_shape(),
         }
     }
 
-    /// The vector clip state prepared for the overlay painter.
+    /// The vector shape state prepared for the overlay painter.
     fn vector_view(&self, hover: Option<visual_tool::Point>) -> Option<VectorView> {
-        let state = self.vector_clip.as_ref()?;
-        let paths = state.spline.paths();
-        let features = state.spline.features();
-        let bicubic_handles = state
-            .spline
+        let state = self.vector_shape.as_ref()?;
+        let display = state.display_spline();
+        let paths = display.paths();
+        let features = display.features();
+        let bicubic_handles = display
             .curves
             .iter()
             .filter(|curve| curve.kind == vector_clip::CurveType::Bicubic)
@@ -1391,58 +1632,97 @@ impl Editor {
         let mut insert_point = None;
         let mut highlight_path = None;
         if let Some(pointer) = hover
-            && let Some((curve, _, point)) = state.spline.closest(pointer)
+            && let Some((curve, _, point)) = state.spline.closest(state.to_local(pointer))
         {
+            let point = state.to_display(point);
             if self.vector_mode == VectorMode::Insert {
                 insert_point = Some(point);
             }
             if matches!(self.vector_mode, VectorMode::Convert | VectorMode::Insert)
                 && let Some(index) = curve
             {
-                highlight_path = state.spline.curves.get(index).map(|curve| curve.samples());
+                highlight_path = display.curves.get(index).map(|curve| curve.samples());
             }
         }
+        let guide = if state.is_clip() {
+            None
+        } else {
+            self.drawing_guides.get(&state.cue_id).map(|rect| {
+                [
+                    rect.min,
+                    visual_tool::Point::new(rect.max.x, rect.min.y),
+                    rect.max,
+                    visual_tool::Point::new(rect.min.x, rect.max.y),
+                ]
+                .map(|point| state.to_display(point))
+            })
+        };
         Some(VectorView {
             paths,
             features,
             bicubic_handles,
             selected: state.selected.clone(),
-            inverse: state.inverse,
+            inverse: state.is_inverse(),
+            is_clip: state.is_clip(),
             mode: self.vector_mode,
             box_start,
-            spline_start: state.spline.start(),
-            spline_end: state.spline.end(),
+            spline_start: display.start(),
+            spline_end: display.end(),
             insert_point,
             highlight_path,
+            guide,
         })
     }
 
     /// Writes the current spline to every selected cue, or removes the clip
-    /// when the last point was deleted.
-    fn commit_vector_clip(&mut self, cx: &mut Context<Self>) {
+    /// when the last point was deleted. Drawings belong to a single line.
+    fn commit_vector_shape(&mut self, cx: &mut Context<Self>) {
         let Some(script) = self.ass_builder.as_ref() else {
             return;
         };
         let Some(display) = self.video_display_size else {
             return;
         };
-        let Some(active) = self.visual_active_cue() else {
+        let Some(state) = self.vector_shape.as_ref() else {
             return;
         };
-        let targets = self.visual_target_ids(active.id);
-        let Some(state) = self.vector_clip.as_ref() else {
-            return;
-        };
+        let cue_id = state.cue_id;
         let empty = state.spline.curves.is_empty();
-        for cue in &mut self.cues {
-            if !targets.contains(&cue.id) {
-                continue;
+        if state.is_clip() {
+            let Some(active) = self.visual_active_cue() else {
+                return;
+            };
+            let targets = self.visual_target_ids(active.id);
+            for cue in &mut self.cues {
+                if !targets.contains(&cue.id) {
+                    continue;
+                }
+                if empty {
+                    vector_clip::clear(cue);
+                } else {
+                    vector_clip::save(cue, state, script, display);
+                }
             }
+        } else {
             if empty {
-                vector_clip::clear(cue);
-            } else {
-                vector_clip::save(cue, &state.spline, state.raw_scale, script, display);
+                self.drawing_guides.remove(&cue_id);
             }
+            if let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == cue_id) {
+                if empty {
+                    vector_draw::clear(cue);
+                } else {
+                    vector_draw::save(cue, state);
+                }
+            }
+        }
+        if let Some(text) = self
+            .cues
+            .iter()
+            .find(|cue| cue.id == cue_id)
+            .map(|cue| cue.translation.clone())
+            && let Some(state) = self.vector_shape.as_mut()
+        {
+            state.text = text;
         }
         self.refresh_ass_after_visual_edit();
         cx.notify();
@@ -1458,9 +1738,15 @@ impl Editor {
     }
 
     /// The line visual tools act on: the selected anchor while it is on screen,
-    /// else the line under the playhead.
+    /// else the line under the playhead. The drawing tool follows the anchor
+    /// even before its translation has any text.
     fn visual_active_cue(&self) -> Option<&Cue> {
         let now = self.current_ms();
+        if self.visual_tool == VisualTool::Draw
+            && let Some(cue) = self.anchor_cue()
+        {
+            return Some(cue);
+        }
         self.anchor_cue()
             .filter(|cue| is_displayed(cue, now) && !cue.translation.is_empty())
             .or_else(|| {
@@ -1538,6 +1824,7 @@ struct VisualPaint<'a> {
     clip: Option<ClipView>,
     vector: Option<VectorView>,
     crop: Option<(visual_tool::Point, visual_tool::Point)>,
+    guide: Option<[visual_tool::Point; 4]>,
     hover: Option<visual_tool::Point>,
     active: Option<(u64, FeatureKind)>,
 }
@@ -1552,6 +1839,7 @@ fn paint_visual(bounds: Bounds<Pixels>, paint: &VisualPaint, window: &mut Window
     let clip = paint.clip;
     let vector = paint.vector.as_ref();
     let crop = paint.crop;
+    let guide = paint.guide;
     let hover = paint.hover;
     let active = paint.active;
     match tool {
@@ -1589,6 +1877,9 @@ fn paint_visual(bounds: Bounds<Pixels>, paint: &VisualPaint, window: &mut Window
             ));
         }
         VisualTool::Drag => {
+            if let Some(guide) = guide {
+                paint_dashed_polyline(bounds, &guide, rgba(0x64b4ff70), window);
+            }
             for line in lines {
                 if let Some(end) = line.end {
                     paint_move_connector(bounds, line.start, end, window);
@@ -1625,6 +1916,11 @@ fn paint_visual(bounds: Bounds<Pixels>, paint: &VisualPaint, window: &mut Window
             }
         }
         VisualTool::ClipVector => {
+            if let Some(view) = vector {
+                paint_vector(bounds, view, hover, window);
+            }
+        }
+        VisualTool::Draw => {
             if let Some(view) = vector {
                 paint_vector(bounds, view, hover, window);
             }
@@ -2268,7 +2564,10 @@ fn paint_vector(
 ) {
     let shade = rgba(0x00000080);
     let has_path = view.paths.iter().any(|path| path.len() >= 3);
-    if has_path {
+    if let Some(guide) = &view.guide {
+        paint_dashed_polyline(bounds, guide, rgba(0x64b4ff70), window);
+    }
+    if view.is_clip && has_path {
         let mut mask = PathBuilder::fill().with_style(PathStyle::Fill(
             FillOptions::default().with_fill_rule(FillRule::NonZero),
         ));
@@ -2318,6 +2617,9 @@ fn paint_vector(
     }
 
     for path in &view.paths {
+        if !view.is_clip {
+            paint_polygon(bounds, path, rgba(0xbb000022), window);
+        }
         paint_polyline(bounds, path, true, rgba(0xbb000080), 2.0, window);
     }
 
@@ -2853,6 +3155,18 @@ fn paint_tool_icon(tool: VisualTool, bounds: Bounds<Pixels>, window: &mut Window
             path.line_to(point(cx + 4.0, cy + 7.0));
             path.line_to(point(cx - 5.0, cy + 5.0));
             path.close();
+        }
+        VisualTool::Draw => {
+            // A pen nib drawing a curve.
+            path.move_to(point(cx - 8.0, cy + 5.0));
+            path.line_to(point(cx - 3.0, cy - 6.0));
+            path.line_to(point(cx + 6.0, cy - 5.0));
+            path.line_to(point(cx + 8.0, cy + 3.0));
+            path.close();
+            path.move_to(point(cx - 3.0, cy - 6.0));
+            path.line_to(point(cx + 2.0, cy + 1.0));
+            path.move_to(point(cx - 7.0, cy + 8.0));
+            path.line_to(point(cx - 1.0, cy + 2.0));
         }
         VisualTool::OcrCrop => {
             // A dashed crop frame with text lines inside.

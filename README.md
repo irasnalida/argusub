@@ -19,8 +19,9 @@ branches, and it is not yet a drop-in Aegisub replacement.
   multi-selection, and row shortcuts.
 - **Two-pane cue editor**: source on top, translation below. Inline formatting
   and the visual typesetting tools target the translation.
-- **Visual typesetting**: drag, rotate, scale, rectangular clip, and vector clip
-  tools layered over the video.
+- **Visual typesetting**: drag, rotate, scale, rectangular clip, vector clip,
+  and a drawing tool for ASS `\p` shapes with presets and a faint guide box
+  showing the shape's original placement.
 - **Style Manager / Style Editor**, resample-resolution dialog, and an unsaved
   changes prompt.
 - **CC-CEDICT dictionary** beside the cue table. The selected cue is segmented
