@@ -4,8 +4,9 @@
 //! to update when a chord changes so the Shortcuts page and the menus cannot
 //! drift apart.
 
-pub(super) const OPEN_VIDEO: &str = "Ctrl+O";
-pub(super) const OPEN_SUBTITLES: &str = "Ctrl+Shift+O";
+pub(super) const NEW_SUBTITLES: &str = "Ctrl+N";
+pub(super) const OPEN_VIDEO: &str = "Ctrl+Shift+O";
+pub(super) const OPEN_SUBTITLES: &str = "Ctrl+O";
 pub(super) const SAVE_SUBTITLES: &str = "Ctrl+S";
 pub(super) const SAVE_SUBTITLES_AS: &str = "Ctrl+Shift+S";
 pub(super) const OPEN_SETTINGS: &str = "Ctrl+,";
@@ -50,6 +51,10 @@ pub(super) const GROUPS: &[ShortcutGroup] = &[
         title: "FILE",
         note: None,
         items: &[
+            Shortcut {
+                action: "New Subtitles",
+                keys: &[NEW_SUBTITLES],
+            },
             Shortcut {
                 action: "Open Video...",
                 keys: &[OPEN_VIDEO],

@@ -1,5 +1,5 @@
-//! Placeholder toolbars and panels: the strips stand in for widgets that are
-//! not implemented yet.
+//! The top toolbar and placeholder panels: tool-specific strips and the
+//! timeline stand in for widgets that are not implemented yet.
 
 use gpui_kit::{
     AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
@@ -9,49 +9,37 @@ use crate::theme::*;
 
 use super::{Editor, vector_clip::VectorMode, vector_draw::ShapePreset, visual_tool::VisualTool};
 
-/// An empty horizontal toolbar strip: placeholder boxes stand in for buttons.
-pub(super) fn placeholder_toolbar(id: &'static str, widths: &[f32]) -> impl IntoElement {
+/// A 1 px separator between the document buttons and the tool controls.
+fn toolbar_divider() -> impl IntoElement {
     div()
-        .id(id)
-        .h(px(TOOLBAR_H))
-        .w_full()
+        .w(px(1.))
+        .h(px(16.))
+        .mx_1()
         .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px_2()
-        .bg(rgb(PANEL))
-        .border_b_1()
-        .border_color(rgb(BORDER))
-        .children(widths.iter().map(|&width| {
-            div()
-                .w(px(width))
-                .h(px(18.))
-                .flex_none()
-                .rounded_sm()
-                .bg(rgb(PANEL_HI))
-                .border_1()
-                .border_color(rgb(BORDER))
-        }))
+        .bg(rgb(BORDER))
 }
 
 impl Editor {
-    /// The top strip: the vector clip edit modes or OCR hint while those tools
-    /// are active, otherwise the usual placeholder buttons.
+    /// The top strip: the document buttons first, then the vector clip edit
+    /// modes, drawing presets or OCR hint while those tools are active.
     pub(super) fn top_toolbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut row = div()
+            .id("top-toolbar")
+            .h(px(TOOLBAR_H))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px_2()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(self.file_toolbar(cx))
+            .child(toolbar_divider());
+
         if self.visual_tool == VisualTool::OcrCrop {
-            return div()
-                .id("top-toolbar")
-                .h(px(TOOLBAR_H))
-                .w_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .bg(rgb(PANEL))
-                .border_b_1()
-                .border_color(rgb(BORDER))
+            return row
                 .child(
                     div()
                         .flex_none()
@@ -95,33 +83,17 @@ impl Editor {
         }
 
         if !self.visual_tool.is_shape_editor() {
-            return placeholder_toolbar(
-                "top-toolbar",
-                &[40., 36., 36., 52., 36., 36., 64., 80., 48., 48.],
-            )
-            .into_any_element();
+            return row.into_any_element();
         }
 
-        let mut row = div()
-            .id("top-toolbar")
-            .h(px(TOOLBAR_H))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px_2()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .mr_2()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(rgb(ACCENT))
-                    .child(self.visual_tool.label()),
-            );
+        row = row.child(
+            div()
+                .mr_2()
+                .flex_none()
+                .text_xs()
+                .text_color(rgb(ACCENT))
+                .child(self.visual_tool.label()),
+        );
 
         for mode in VectorMode::ALL {
             if matches!(mode, VectorMode::Convert | VectorMode::Freehand) {

@@ -265,7 +265,7 @@ impl Editor {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(TEXT_DIM))
-                    .child("Open a video with Ctrl+O"),
+                    .child("Open a video with Ctrl+Shift+O"),
             );
         }
 

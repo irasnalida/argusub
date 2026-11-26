@@ -27,6 +27,11 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             "File",
             vec![
                 Item {
+                    label: "New Subtitles",
+                    shortcut: NEW_SUBTITLES,
+                    run: |editor, window, cx| editor.on_new_subtitles(&NewSubtitles, window, cx),
+                },
+                Item {
                     label: "Open Video...",
                     shortcut: OPEN_VIDEO,
                     run: |editor, window, cx| editor.on_open_file(&OpenFile, window, cx),

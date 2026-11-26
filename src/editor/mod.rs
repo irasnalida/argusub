@@ -59,6 +59,7 @@ mod cue_toolbar;
 mod dictionary_panel;
 mod export_dialog;
 mod file_drop;
+mod file_toolbar;
 mod ocr_tool;
 mod panels;
 mod properties;
@@ -414,7 +415,7 @@ impl Editor {
             table_focus: cx.focus_handle(),
             main_window: window.window_handle(),
             player: None,
-            status: "Press Ctrl+O to open a video".into(),
+            status: "Press Ctrl+Shift+O to open a video".into(),
             cues: Vec::new(),
             selected_ids: BTreeSet::new(),
             anchor_id: None,
@@ -657,6 +658,59 @@ impl Editor {
         self.load_cue_editor(window, cx);
         self.notify_style_manager(cx);
         cx.notify();
+    }
+
+    /// Replaces the document with a blank subtitle file sized for the current
+    /// video, keeping the video itself open.
+    pub(super) fn new_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (width, height) = self
+            .player
+            .as_ref()
+            .map(|player| player.video_size())
+            .filter(|&(width, height)| width > 0 && height > 0)
+            .unwrap_or((384, 288));
+        let blank = ass::AssScript::new_file(width, height);
+        trace!("new subtitles ({width}x{height})");
+
+        self.cues = Vec::new();
+        self.selected_ids.clear();
+        self.anchor_id = None;
+        self.subtitle_path = None;
+        self.subtitle_format = SubtitleFormat::Ass;
+        self.modified = false;
+        self.visual_drag = None;
+        self.visual_hold = None;
+        self.visual_clip = None;
+        self.vector_shape = None;
+        self.drawing_preset = None;
+        self.drawing_guides.clear();
+        self.ocr_drag = None;
+        self.ass_script = Arc::new(blank.render(&[], false));
+        self.ass_generated = true;
+        self.ass_builder = Some(blank);
+        self.ass_play_res = (width, height);
+        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        self.ass_full_text = None;
+        self.ass_last_visible_text = None;
+        self.ass_rendered_at = None;
+        self.ass_load_state = AssLoadState::Full;
+        self.status = "New subtitle file".into();
+        self.cue_editor_loaded = None;
+        self.load_cue_editor(window, cx);
+        self.notify_style_manager(cx);
+        cx.notify();
+    }
+
+    /// Runs the new-document reset after the current update unwinds, so the
+    /// unsaved prompt and a pending save can finish first.
+    pub(super) fn new_subtitles_now(&mut self, cx: &mut Context<Self>) {
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = editor.update(cx, |editor, cx| editor.new_subtitles(window, cx));
+            });
+        });
     }
 
     /// Publishes a script holding only the events visible at `time_ms`.
@@ -1027,6 +1081,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_play_current_line))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
+            .on_action(cx.listener(Self::on_new_subtitles))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_save_subtitles))
             .on_action(cx.listener(Self::on_save_subtitles_as))

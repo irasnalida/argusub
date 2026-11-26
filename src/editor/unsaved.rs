@@ -17,6 +17,7 @@ const PANEL_H: f32 = 180.;
 /// What to do once the user has resolved unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PendingAction {
+    NewSubtitles,
     OpenSubtitles,
     OpenDropped,
     Exit,
@@ -235,6 +236,10 @@ impl Editor {
     /// content.
     pub(super) fn run_action(&mut self, action: PendingAction, cx: &mut Context<Self>) {
         match action {
+            PendingAction::NewSubtitles => {
+                self.pending_drop = None;
+                self.new_subtitles_now(cx);
+            }
             PendingAction::OpenSubtitles => {
                 self.pending_drop = None;
                 self.pick_subtitles(cx);

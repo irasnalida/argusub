@@ -68,13 +68,15 @@ fn main() {
             KeyBinding::new("ctrl-3", SetStartTime, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-4", SetEndTime, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-i", ShiftTimes, Some("SubtitleEditor")),
-            KeyBinding::new("ctrl-o", OpenFile, Some("SubtitleEditor")),
-            KeyBinding::new("ctrl-shift-o", OpenSubtitles, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-n", NewSubtitles, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-o", OpenSubtitles, Some("SubtitleEditor")),
+            KeyBinding::new("ctrl-shift-o", OpenFile, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-s", SaveSubtitles, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-shift-s", SaveSubtitlesAs, Some("SubtitleEditor")),
             KeyBinding::new("ctrl-,", OpenSettings, Some("SubtitleEditor")),
-            // The cue editor has its own key context; saving must still work
-            // while the caret is in it.
+            // The cue editor has its own key context; file commands must still
+            // work while the caret is in it.
+            KeyBinding::new("ctrl-n", NewSubtitles, Some("SubtitleEditor > Input")),
             KeyBinding::new("ctrl-s", SaveSubtitles, Some("SubtitleEditor > Input")),
             KeyBinding::new(
                 "ctrl-shift-s",

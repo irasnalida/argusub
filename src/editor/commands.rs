@@ -192,6 +192,15 @@ impl Editor {
         .detach();
     }
 
+    pub(super) fn on_new_subtitles(
+        &mut self,
+        _: &NewSubtitles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_action(super::unsaved::PendingAction::NewSubtitles, window, cx);
+    }
+
     pub(super) fn on_open_subtitles(
         &mut self,
         _: &OpenSubtitles,

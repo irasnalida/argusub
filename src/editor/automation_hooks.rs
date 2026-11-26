@@ -472,6 +472,7 @@ fn dispatch_named_action(name: &str, window: &mut Window, cx: &mut App) -> bool 
             "set-end-time" | "set-end" => Some(Box::new(SetEndTime)),
             "open-file" => Some(Box::new(OpenFile)),
             "open-subtitles" => Some(Box::new(OpenSubtitles)),
+            "new" | "new-subtitles" => Some(Box::new(NewSubtitles)),
             "open-settings" => Some(Box::new(OpenSettings)),
             "save" | "save-subtitles" => Some(Box::new(SaveSubtitles)),
             "save-as" | "save-subtitles-as" => Some(Box::new(SaveSubtitlesAs)),

@@ -77,7 +77,7 @@ cargo build
 cargo run
 ```
 
-Open a video with `Ctrl+O`, or pass a file on the command line:
+Open a video with `Ctrl+Shift+O`, or pass a file on the command line:
 
 ```powershell
 cargo run -- "D:\clips\episode.mkv"
@@ -121,8 +121,9 @@ The same reference is available in **File > Settings... > Shortcuts**.
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+O` | Open video |
-| `Ctrl+Shift+O` | Open subtitles |
+| `Ctrl+N` | New subtitles |
+| `Ctrl+O` | Open subtitles |
+| `Ctrl+Shift+O` | Open video |
 | `Ctrl+S` | Save subtitles |
 | `Ctrl+Shift+S` | Save subtitles as |
 | `Ctrl+,` | Open settings |
