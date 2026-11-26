@@ -404,11 +404,13 @@ impl Editor {
             false
         });
 
-        // Aegisub always has a subtitle file open. Start with a blank one so
-        // visual tools and OCR have a script header and Default style even
-        // when the user only opens a video.
+        // Aegisub always has a subtitle file open. Start with a blank one and
+        // one empty line, so visual tools and OCR have a script header and
+        // Default style, and the cue editors are ready to type into.
         let blank = ass::AssScript::new_file(384, 288);
-        let blank_script = Arc::new(blank.render(&[], false));
+        let first_cue = rows::new_document_cue();
+        let first_id = first_cue.id;
+        let blank_script = Arc::new(blank.render(std::slice::from_ref(&first_cue), false));
 
         let mut editor = Self {
             focus: cx.focus_handle(),
@@ -416,9 +418,9 @@ impl Editor {
             main_window: window.window_handle(),
             player: None,
             status: "Press Ctrl+Shift+O to open a video".into(),
-            cues: Vec::new(),
-            selected_ids: BTreeSet::new(),
-            anchor_id: None,
+            cues: vec![first_cue],
+            selected_ids: [first_id].into_iter().collect(),
+            anchor_id: Some(first_id),
             cue_source_editor,
             cue_translation_editor,
             cue_editor_loaded: None,
@@ -480,6 +482,7 @@ impl Editor {
             ass_builder: Some(blank),
             ass_play_res: (384, 288),
         };
+        editor.load_cue_editor(window, cx);
         editor.ensure_dictionary(cx);
         editor
     }
@@ -555,7 +558,8 @@ impl Editor {
 
                 // A sibling subtitle is a convenience only when no document is
                 // open; opening a video never replaces the current subtitles.
-                if self.subtitle_path.is_none() && !self.modified && self.cues.is_empty() {
+                // The fresh document's blank line does not count as a document.
+                if self.subtitle_path.is_none() && !self.modified {
                     for ext in ["srt", "ass", "ssa"] {
                         let sibling = path.with_extension(ext);
                         if sibling.is_file() {
@@ -660,8 +664,8 @@ impl Editor {
         cx.notify();
     }
 
-    /// Replaces the document with a blank subtitle file sized for the current
-    /// video, keeping the video itself open.
+    /// Replaces the document with a blank subtitle file holding one empty line,
+    /// sized for the current video, keeping the video itself open.
     pub(super) fn new_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (width, height) = self
             .player
@@ -670,11 +674,13 @@ impl Editor {
             .filter(|&(width, height)| width > 0 && height > 0)
             .unwrap_or((384, 288));
         let blank = ass::AssScript::new_file(width, height);
+        let first_cue = rows::new_document_cue();
+        let first_id = first_cue.id;
         trace!("new subtitles ({width}x{height})");
 
-        self.cues = Vec::new();
-        self.selected_ids.clear();
-        self.anchor_id = None;
+        self.cues = vec![first_cue];
+        self.selected_ids = [first_id].into_iter().collect();
+        self.anchor_id = Some(first_id);
         self.subtitle_path = None;
         self.subtitle_format = SubtitleFormat::Ass;
         self.modified = false;
@@ -685,7 +691,7 @@ impl Editor {
         self.drawing_preset = None;
         self.drawing_guides.clear();
         self.ocr_drag = None;
-        self.ass_script = Arc::new(blank.render(&[], false));
+        self.ass_script = Arc::new(blank.render(&self.cues, false));
         self.ass_generated = true;
         self.ass_builder = Some(blank);
         self.ass_play_res = (width, height);
@@ -930,7 +936,7 @@ impl Editor {
             if size.0 > 0 && size.1 > 0 && size != self.ass_play_res {
                 trace!("script: rebuilt for {}x{}", size.0, size.1);
                 self.ass_play_res = size;
-                self.ass_builder = Some(if self.cues.is_empty() {
+                self.ass_builder = Some(if self.subtitle_path.is_none() && !self.modified {
                     // Aegisub's blank new file keeps its own Default style.
                     ass::AssScript::new_file(size.0, size.1)
                 } else {

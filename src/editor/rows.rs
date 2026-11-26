@@ -20,6 +20,12 @@ const DEFAULT_DURATION_MS: u64 = 2_000;
 /// Keep a new line visible even when it must overlap its neighbour.
 const MIN_DURATION_MS: u64 = 100;
 
+/// The single empty line a fresh document starts with, at 0:00 for two
+/// seconds.
+pub(super) fn new_document_cue() -> Cue {
+    Cue::new(1, 0, DEFAULT_DURATION_MS, "")
+}
+
 impl Editor {
     /// The selected cue IDs, falling back to the anchor when nothing is selected.
     pub(super) fn selected_row_ids(&self) -> BTreeSet<u64> {
@@ -724,6 +730,16 @@ mod tests {
 
     fn ids(values: &[u64]) -> BTreeSet<u64> {
         values.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_new_document_starts_with_one_empty_line() {
+        let cue = new_document_cue();
+        assert_eq!(cue.id, 1);
+        assert_eq!((cue.start_ms, cue.end_ms), (0, DEFAULT_DURATION_MS));
+        assert!(cue.text.is_empty());
+        assert!(cue.translation.is_empty());
+        assert_eq!(cue.style, DEFAULT_STYLE_NAME);
     }
 
     #[test]
