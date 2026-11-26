@@ -80,6 +80,13 @@ struct VectorView {
 const DEFAULT_VIDEO_ZOOM: f32 = 1.0;
 /// Aegisub's minimum video zoom (12.5%).
 const MIN_VIDEO_ZOOM: f32 = 0.125;
+/// Aegisub's zoom dropdown steps by 12.5%, from 12.5% to 300%.
+pub(super) const VIDEO_ZOOM_STEP: f32 = 0.125;
+/// The dropdown's number of zoom levels: 12.5%, 25%, ... 300%.
+pub(super) const VIDEO_ZOOM_LEVELS: usize = 24;
+/// The narrowest the video column gets. Its transport bar also has to fit the
+/// time, frame, offsets, volume and zoom controls.
+const MIN_VIDEO_PANE_W: f32 = 620.;
 
 /// Aegisub's default `Colour/Visual Tools/*` colours.
 const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
@@ -120,10 +127,43 @@ fn initial_zoom(view: Size<Pixels>, (source_w, source_h): (u32, u32)) -> f32 {
     zoom
 }
 
+/// The zoom the dropdown picks for `index` (0 is 12.5%, 23 is 300%).
+pub(super) fn zoom_at(index: usize) -> f32 {
+    ((index.min(VIDEO_ZOOM_LEVELS - 1) + 1) as f32 * VIDEO_ZOOM_STEP)
+        .clamp(MIN_VIDEO_ZOOM, VIDEO_ZOOM_LEVELS as f32 * VIDEO_ZOOM_STEP)
+}
+
+/// The dropdown entry nearest to `zoom`.
+pub(super) fn zoom_index(zoom: f32) -> usize {
+    (((zoom / VIDEO_ZOOM_STEP).round() as isize) - 1).clamp(0, VIDEO_ZOOM_LEVELS as isize - 1)
+        as usize
+}
+
+/// The video's display size at `zoom`, for the pane and the swap chain.
+pub(super) fn zoomed_size(source: (u32, u32), zoom: f32) -> Option<(f32, f32)> {
+    if source.0 == 0 || source.1 == 0 {
+        return None;
+    }
+    let zoom = zoom.clamp(MIN_VIDEO_ZOOM, VIDEO_ZOOM_LEVELS as f32 * VIDEO_ZOOM_STEP);
+    Some((
+        (source.0 as f32 * zoom).round(),
+        (source.1 as f32 * zoom).round(),
+    ))
+}
+
+/// The dropdown's labels, matching Aegisub's 12.5% steps.
+pub(super) fn zoom_labels() -> Vec<String> {
+    (0..VIDEO_ZOOM_LEVELS)
+        .map(|index| format!("{}%", zoom_at(index) * 100.0))
+        .collect()
+}
+
 /// Vertical layout for one frame.
 pub(super) struct VideoPaneLayout {
     /// Fixed display size of the video, or the available room before one loads.
     pub(super) video: (f32, f32),
+    /// Width of the video column, which also holds the transport bar.
+    pub(super) pane_w: f32,
     /// Height of the subtitle table: all the space left after the video and
     /// the controls have taken theirs.
     pub(super) table_h: f32,
@@ -135,6 +175,15 @@ impl VideoPaneLayout {
     pub(super) fn new(view: Size<Pixels>, fixed: Option<(f32, f32)>) -> Self {
         let (avail_w, avail_h) = available(view);
         let video = fixed.unwrap_or((avail_w, avail_h));
+
+        // The transport bar is as wide as the column and must keep its zoom
+        // control reachable, so the column has a minimum width even when the
+        // video is zoomed out. It never grows past the window: the native video
+        // surface is only clipped by the window's content mask, not by the
+        // column's `overflow_hidden`.
+        let pane_w = (TOOLBAR_W + video.0)
+            .max(MIN_VIDEO_PANE_W)
+            .min(f32::from(view.width));
 
         // The transport bar must stay visible. Prefer shrinking the table
         // (down to nothing) to keep the fixed-size video and the bar in the
@@ -149,6 +198,7 @@ impl VideoPaneLayout {
 
         Self {
             video,
+            pane_w,
             table_h,
             pin_bar,
         }
@@ -3249,6 +3299,41 @@ mod tests {
     #[test]
     fn missing_source_size_has_no_display_size() {
         assert_eq!(initial_display_size(view(1280., 820.), (0, 0)), None);
+    }
+
+    #[test]
+    fn zoom_levels_match_aegisub() {
+        assert_eq!(zoom_at(0), 0.125);
+        assert_eq!(zoom_at(7), 1.0);
+        assert_eq!(zoom_at(23), 3.0);
+        assert_eq!(zoom_at(99), 3.0);
+
+        assert_eq!(zoom_index(0.25), 1);
+        assert_eq!(zoom_index(1.0), 7);
+        assert_eq!(zoom_index(3.0), 23);
+        assert_eq!(zoom_index(4.0), 23);
+
+        assert_eq!(zoomed_size((1920, 816), 0.5), Some((960., 408.)));
+        assert_eq!(zoomed_size((0, 0), 0.5), None);
+
+        assert_eq!(zoom_labels().len(), VIDEO_ZOOM_LEVELS);
+        assert_eq!(zoom_labels()[0], "12.5%");
+        assert_eq!(zoom_labels()[23], "300%");
+    }
+
+    #[test]
+    fn the_pane_stays_wide_enough_for_the_transport_controls() {
+        // A quarter-sized video still leaves room for the zoom selector.
+        let layout = VideoPaneLayout::new(view(1280., 820.), Some((480., 204.)));
+        assert_eq!(layout.pane_w, MIN_VIDEO_PANE_W);
+
+        // The pane follows the video once it is wider than that minimum.
+        let layout = VideoPaneLayout::new(view(1280., 820.), Some((960., 408.)));
+        assert_eq!(layout.pane_w, 1000.);
+
+        // It never grows past the window.
+        let layout = VideoPaneLayout::new(view(900., 560.), Some((1920., 816.)));
+        assert_eq!(layout.pane_w, 900.);
     }
 
     #[test]

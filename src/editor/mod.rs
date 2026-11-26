@@ -42,7 +42,7 @@ use crate::{
     subtitles::{Cue, CueField, active_cue, parse_srt},
     theme::*,
     trace::trace,
-    ui::{Dropdown, DropdownChanged},
+    ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
 use cue_toolbar::CueColorPopup;
 use style_editor::StyleEditorWindow;
@@ -169,6 +169,8 @@ pub struct Editor {
     pub(super) cue_style_dropdown: Entity<Dropdown>,
     /// The style names last handed to the selector, so it only rebuilds on changes.
     pub(super) cue_style_names: Vec<String>,
+    /// The transport bar's video zoom selector.
+    pub(super) video_zoom_dropdown: Entity<Dropdown>,
     /// The inline colour picker, while it is open.
     pub(super) cue_color_popup: Option<CueColorPopup>,
     /// A style change rewrote cue text; reload the cue editor on the next render.
@@ -287,6 +289,24 @@ impl Editor {
         cx.subscribe(
             &cue_style_dropdown,
             |this, _, change: &DropdownChanged, cx| this.on_cue_style_changed(change, cx),
+        )
+        .detach();
+
+        let zoom_options = Arc::new(
+            video_pane::zoom_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
+        );
+        let video_zoom_dropdown = cx.new(|cx| Dropdown::new(zoom_options, None, cx));
+        cx.subscribe(
+            &video_zoom_dropdown,
+            |this, _, change: &DropdownChanged, cx| this.on_video_zoom_changed(change, cx),
+        )
+        .detach();
+        cx.subscribe(
+            &video_zoom_dropdown,
+            |this, _, event: &DropdownScrolled, cx| this.step_video_zoom(event.steps, cx),
         )
         .detach();
 
@@ -422,6 +442,7 @@ impl Editor {
             style_catalog: "Default".to_string(),
             cue_style_dropdown,
             cue_style_names: Vec::new(),
+            video_zoom_dropdown,
             cue_color_popup: None,
             cue_editor_stale: false,
             video_display_size: None,
@@ -968,6 +989,9 @@ impl Render for Editor {
                 video_pane::initial_display_size(viewport, player.video_size());
         }
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
+        // The zoom list needs about 240 px; open it upward when the table
+        // under the transport bar is shorter than that.
+        self.sync_video_zoom_dropdown(layout.table_h < 240.0, cx);
 
         // Bring the video surface's subtitle script up to date before building
         // the tree; the video thread composites it into the frame itself.
@@ -1038,7 +1062,7 @@ impl Render for Editor {
                     .overflow_hidden()
                     .child(
                         div()
-                            .w(px(TOOLBAR_W + layout.video.0))
+                            .w(px(layout.pane_w))
                             .h_full()
                             .flex_none()
                             .relative()

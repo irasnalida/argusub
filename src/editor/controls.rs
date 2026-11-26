@@ -7,9 +7,9 @@ use gpui_kit::{
 };
 use gpui_video::CacheStats;
 
-use crate::{actions::*, subtitles::active_cue, theme::*, trace::trace};
+use crate::{actions::*, subtitles::active_cue, theme::*, trace::trace, ui::DropdownChanged};
 
-use super::Editor;
+use super::{Editor, video_pane};
 
 /// The icon painted inside a transport button.
 #[derive(Clone, Copy, Debug)]
@@ -275,8 +275,75 @@ impl Editor {
                         cx.listener(|this, event: &ScrollEvent, _, cx| {
                             this.adjust_volume(event, cx)
                         }),
-                    )),
+                    ))
+                    .child(divider())
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .flex_none()
+                            .child(self.video_zoom_dropdown.clone()),
+                    ),
             )
+    }
+
+    /// The video zoom, derived from the pane size and the source's size.
+    fn video_zoom(&self) -> Option<f32> {
+        let (source_w, _) = self.player.as_ref()?.video_size();
+        let (display_w, _) = self.video_display_size?;
+        (source_w > 0).then_some(display_w / source_w as f32)
+    }
+
+    /// Applies a zoom choice from the transport dropdown.
+    pub(super) fn on_video_zoom_changed(
+        &mut self,
+        change: &DropdownChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = change.selected else {
+            return;
+        };
+        self.set_video_zoom(video_pane::zoom_at(index), cx);
+    }
+
+    /// Scrolling over the zoom selector steps it like Aegisub's wheel.
+    pub(super) fn step_video_zoom(&mut self, steps: f32, cx: &mut Context<Self>) {
+        // The open list scrolls itself; its wheel must not also zoom.
+        if self.video_zoom_dropdown.read(cx).is_open() {
+            return;
+        }
+        let Some(zoom) = self.video_zoom() else {
+            return;
+        };
+        let index = video_pane::zoom_index(zoom + steps * video_pane::VIDEO_ZOOM_STEP);
+        self.set_video_zoom(video_pane::zoom_at(index), cx);
+    }
+
+    fn set_video_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let Some((width, height)) = self.player.as_ref().map(|player| player.video_size()) else {
+            return;
+        };
+        let Some(size) = video_pane::zoomed_size((width, height), zoom) else {
+            return;
+        };
+        self.video_display_size = Some(size);
+        // The readout was recorded against the old pane size.
+        self.visual_hover = None;
+        trace!("video zoom: {}%", zoom * 100.0);
+        cx.notify();
+    }
+
+    /// Keeps the zoom selector in step with the current video and pane size.
+    pub(super) fn sync_video_zoom_dropdown(&mut self, menu_above: bool, cx: &mut Context<Self>) {
+        let selected = self.video_zoom().map(video_pane::zoom_index);
+        let enabled = self.player.as_ref().is_some_and(|player| {
+            let (width, height) = player.video_size();
+            width > 0 && height > 0
+        });
+        self.video_zoom_dropdown.update(cx, |dropdown, cx| {
+            dropdown.set_selected(selected, cx);
+            dropdown.set_enabled(enabled, cx);
+            dropdown.set_menu_above(menu_above, cx);
+        });
     }
 
     pub(super) fn status_bar(&self) -> impl IntoElement {

@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use gpui_kit::{
-    Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, Render, SharedString, Window,
-    deferred, div, prelude::*, px, rgb,
+    Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, Render, ScrollDelta,
+    ScrollEvent, SharedString, Window, deferred, div, prelude::*, px, rgb,
 };
 
 use crate::theme::{ACCENT, BG, BORDER, PANEL, PANEL_HI, TEXT, TEXT_DIM};
@@ -17,15 +17,25 @@ pub struct DropdownChanged {
     pub selected: Option<usize>,
 }
 
+/// A wheel notch over the dropdown's field, in notches (negative scrolls up).
+#[derive(Clone, Copy, Debug)]
+pub struct DropdownScrolled {
+    pub steps: f32,
+}
+
 pub struct Dropdown {
     id: u64,
     options: Arc<Vec<SharedString>>,
     selected: Option<usize>,
     open: bool,
     enabled: bool,
+    /// Opens the list above the field when there is no room below it.
+    menu_above: bool,
 }
 
 impl EventEmitter<DropdownChanged> for Dropdown {}
+
+impl EventEmitter<DropdownScrolled> for Dropdown {}
 
 impl Dropdown {
     pub fn new(
@@ -41,11 +51,17 @@ impl Dropdown {
             selected,
             open: false,
             enabled: true,
+            menu_above: false,
         }
     }
 
     pub fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// Whether the option list is showing.
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
     pub fn option(&self, index: usize) -> Option<SharedString> {
@@ -73,10 +89,17 @@ impl Dropdown {
         cx.notify();
     }
 
-    #[allow(dead_code)]
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.enabled != enabled {
             self.enabled = enabled;
+            cx.notify();
+        }
+    }
+
+    /// Opens the list above the field, for selectors near the window bottom.
+    pub fn set_menu_above(&mut self, above: bool, cx: &mut Context<Self>) {
+        if self.menu_above != above {
+            self.menu_above = above;
             cx.notify();
         }
     }
@@ -120,6 +143,20 @@ impl Render for Dropdown {
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.close(cx);
             }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if !this.enabled {
+                    return;
+                }
+                // Windows reports the "lines to scroll" setting as the delta,
+                // so one wheel notch is one event; trackpad deltas are pixels.
+                let steps = match event.delta {
+                    ScrollDelta::Pixels(delta) => f32::from(delta.y) / 50.0,
+                    ScrollDelta::Lines(delta) => delta.y.signum(),
+                };
+                if steps != 0.0 {
+                    cx.emit(DropdownScrolled { steps });
+                }
+            }))
             .child(
                 div()
                     .id(("dropdown-field", self.id as usize))
@@ -150,7 +187,7 @@ impl Render for Dropdown {
                                 }),
                             )
                     })
-                    .child(div().overflow_hidden().child(label))
+                    .child(div().overflow_hidden().whitespace_nowrap().child(label))
                     .child(div().text_color(rgb(TEXT_DIM)).child("▾")),
             );
 
@@ -158,7 +195,6 @@ impl Render for Dropdown {
             let mut menu = div()
                 .id(("dropdown-menu", self.id as usize))
                 .absolute()
-                .top(px(26.))
                 .left_0()
                 .right_0()
                 .max_h(px(240.))
@@ -170,6 +206,11 @@ impl Render for Dropdown {
                 .bg(rgb(PANEL))
                 .shadow_md()
                 .occlude();
+            if self.menu_above {
+                menu = menu.bottom(px(26.));
+            } else {
+                menu = menu.top(px(26.));
+            }
 
             for (index, option) in self.options.iter().enumerate() {
                 let selected = self.selected == Some(index);
