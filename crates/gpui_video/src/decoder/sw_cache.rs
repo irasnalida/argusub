@@ -6,10 +6,12 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use ffmpeg::{
-    Packet, Rational, codec, format::Pixel, frame::Video as VideoFrame, media::Type,
+    Packet, Rational, codec, ffi, format::Pixel, frame::Video as VideoFrame, media::Type,
     software::scaling,
 };
 use ffmpeg_next as ffmpeg;
+
+use crate::render::{Colors, Matrix};
 
 use super::{
     Shared,
@@ -34,6 +36,40 @@ pub struct CacheStats {
     pub frames: usize,
     pub bytes: usize,
     pub threads: usize,
+}
+
+/// The swscale matrix and input range for the same colour description the
+/// video processor gets for hardware frames.
+fn sws_colors(colors: Colors) -> (i32, i32) {
+    let matrix = match colors.matrix {
+        Matrix::Bt601 => ffi::SWS_CS_ITU601,
+        Matrix::Bt709 => ffi::SWS_CS_ITU709,
+        Matrix::Bt2020 => ffi::SWS_CS_BT2020,
+    };
+    (matrix, if colors.full_range { 1 } else { 0 })
+}
+
+/// Makes `scaler` read YCbCr `colors` exactly like the D3D11 video processor,
+/// so paused (cached) and playing (hardware) frames look the same. Without
+/// this swscale always assumes BT.601 limited range.
+fn apply_frame_colorspace(scaler: &mut scaling::Context, colors: Colors) {
+    let (matrix, source_range) = sws_colors(colors);
+    unsafe {
+        let coefficients = ffi::sws_getCoefficients(matrix);
+        let result = ffi::sws_setColorspaceDetails(
+            scaler.as_mut_ptr(),
+            coefficients,
+            source_range,
+            coefficients,
+            1,       // full-range RGB output
+            0,       // brightness
+            1 << 16, // contrast 1.0
+            1 << 16, // saturation 1.0
+        );
+        if result < 0 {
+            log::warn!("swscale rejected the video's colour space ({colors:?})");
+        }
+    }
 }
 
 pub struct SwCacheEngine {
@@ -367,7 +403,9 @@ impl SwCacheEngine {
             self.scaler = Some((format, src_w, src_h, ctx, VideoFrame::empty()));
         }
 
+        let colors = super::colors_of(&self.raw_frame);
         let (_, _, _, scaler, output) = self.scaler.as_mut().unwrap();
+        apply_frame_colorspace(scaler, colors);
         scaler
             .run(&self.raw_frame, output)
             .context("scaling software frame to BGRA")?;
@@ -420,5 +458,35 @@ impl SwCacheEngine {
         shared
             .cache_bytes
             .store(self.cache_bytes, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swscale_follows_the_video_processor_colors() {
+        assert_eq!(
+            sws_colors(Colors {
+                matrix: Matrix::Bt601,
+                full_range: false,
+            }),
+            (ffi::SWS_CS_ITU601, 0)
+        );
+        assert_eq!(
+            sws_colors(Colors {
+                matrix: Matrix::Bt709,
+                full_range: true,
+            }),
+            (ffi::SWS_CS_ITU709, 1)
+        );
+        assert_eq!(
+            sws_colors(Colors {
+                matrix: Matrix::Bt2020,
+                full_range: false,
+            }),
+            (ffi::SWS_CS_BT2020, 0)
+        );
     }
 }

@@ -694,7 +694,7 @@ impl FramePresenter {
     }
 }
 
-fn colors_of(frame: &Video) -> Colors {
+pub(super) fn colors_of(frame: &Video) -> Colors {
     let matrix = match frame.color_space() {
         Space::BT709 => Matrix::Bt709,
         Space::BT470BG | Space::SMPTE170M | Space::FCC | Space::SMPTE240M => Matrix::Bt601,
