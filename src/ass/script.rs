@@ -606,6 +606,59 @@ fn default_event_field(name: &str) -> &'static str {
     }
 }
 
+/// Writes one non-text `Dialogue` field of `cue`, addressed by its `Format:`
+/// column name.
+///
+/// Cues generated from SRT have no ASS metadata, so one is created with the
+/// defaults a regenerated event would use. That keeps values such as `Layer` or
+/// `MarginL` from being dropped when the script is rendered again. Returns
+/// whether the value actually changed; a field the format does not have is
+/// ignored.
+pub(crate) fn set_event_field(
+    cue: &mut Cue,
+    event_format: &[String],
+    name: &str,
+    value: &str,
+) -> bool {
+    let Some(index) = event_format
+        .iter()
+        .position(|field| field.eq_ignore_ascii_case(name))
+    else {
+        return false;
+    };
+    // A parsed cue's fields are only usable with the format they came from.
+    let stale = cue
+        .ass
+        .as_ref()
+        .is_none_or(|meta| meta.fields.len() != event_format.len());
+    if stale {
+        // Keep the original body so pasting a non-text field does not disturb
+        // inline override tags or translations.
+        let body = match &cue.ass {
+            Some(meta) => meta.body.clone(),
+            None => cue.text.clone(),
+        };
+        cue.ass = Some(AssCueMeta {
+            fields: event_format
+                .iter()
+                .map(|field| default_event_field(field).to_string())
+                .collect(),
+            body,
+            source_dirty: false,
+        });
+    }
+    let fields = &mut cue
+        .ass
+        .as_mut()
+        .expect("ASS metadata was just created")
+        .fields;
+    if fields[index] == value {
+        return false;
+    }
+    fields[index] = value.to_string();
+    true
+}
+
 /// `H:MM:SS.cc`, the timestamp form libass expects in `[Events]`.
 pub fn format_ass_ts(ms: u64) -> String {
     let h = ms / 3_600_000;

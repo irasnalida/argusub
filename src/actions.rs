@@ -27,6 +27,7 @@ actions!(
         CopyLines,
         CutLines,
         PasteLines,
+        PasteOver,
         SelectAllCues,
         SelectPreviousRow,
         SelectNextRow,

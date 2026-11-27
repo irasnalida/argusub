@@ -143,6 +143,7 @@ Cue table:
 | `Delete` / `Ctrl+Delete` | Delete selected rows |
 | `Alt+Up` / `Alt+Down` | Move selected rows |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste rows |
+| `Ctrl+Shift+V` | Paste Lines Over dialog |
 | `Ctrl+A` | Select all rows |
 | `Escape` | Dismiss the row menu |
 

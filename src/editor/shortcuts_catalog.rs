@@ -32,6 +32,7 @@ pub(super) const MOVE_DOWN: &str = "Alt+Down";
 pub(super) const COPY: &str = "Ctrl+C";
 pub(super) const CUT: &str = "Ctrl+X";
 pub(super) const PASTE: &str = "Ctrl+V";
+pub(super) const PASTE_OVER: &str = "Ctrl+Shift+V";
 pub(super) const SELECT_ALL: &str = "Ctrl+A";
 pub(super) const DISMISS_MENU: &str = "Esc";
 
@@ -168,6 +169,10 @@ pub(super) const GROUPS: &[ShortcutGroup] = &[
             Shortcut {
                 action: "Paste Lines",
                 keys: &[PASTE],
+            },
+            Shortcut {
+                action: "Paste Lines Over...",
+                keys: &[PASTE_OVER],
             },
             Shortcut {
                 action: "Select All",

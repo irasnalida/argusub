@@ -390,6 +390,16 @@ impl Editor {
                     this.paste_lines(window, cx);
                 }),
             ))
+            .child(context_item(
+                ("cue-menu-paste-over", 9),
+                "Paste Lines Over...",
+                "Ctrl+Shift+V",
+                true,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.open_paste_over(window, cx);
+                }),
+            ))
             .child(context_separator())
             .child(context_item(
                 ("cue-menu-delete", 7),

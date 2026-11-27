@@ -96,6 +96,7 @@ fn main() {
             KeyBinding::new("ctrl-c", CopyLines, Some("CueTable")),
             KeyBinding::new("ctrl-x", CutLines, Some("CueTable")),
             KeyBinding::new("ctrl-v", PasteLines, Some("CueTable")),
+            KeyBinding::new("ctrl-shift-v", PasteOver, Some("CueTable")),
             KeyBinding::new("ctrl-a", SelectAllCues, Some("CueTable")),
             KeyBinding::new("up", SelectPreviousRow, Some("CueTable")),
             KeyBinding::new("down", SelectNextRow, Some("CueTable")),

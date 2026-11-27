@@ -93,6 +93,11 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     shortcut: PASTE,
                     run: |editor, window, cx| editor.paste_lines(window, cx),
                 },
+                Item {
+                    label: "Paste Lines Over...",
+                    shortcut: PASTE_OVER,
+                    run: |editor, window, cx| editor.open_paste_over(window, cx),
+                },
                 Sep,
                 Item {
                     label: "Delete Lines",

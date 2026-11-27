@@ -62,6 +62,7 @@ mod file_drop;
 mod file_toolbar;
 mod ocr_tool;
 mod panels;
+mod paste_over;
 mod properties;
 mod rows;
 mod save;
@@ -146,6 +147,10 @@ pub struct Editor {
     export_window: Option<WindowHandle<export_dialog::ExportWindow>>,
     /// The Shift Times dialog, while it is open.
     shift_times_window: Option<WindowHandle<shift_times::ShiftTimesWindow>>,
+    /// The Paste Over dialog, while it is open.
+    paste_over_window: Option<WindowHandle<paste_over::PasteOverWindow>>,
+    /// Fields checked in the last Paste Over pass, kept for the session.
+    paste_over_fields: paste_over::FieldMask,
     /// The unsaved-changes confirmation, while it is open.
     unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
     /// Position of the open cue-row context menu, in window coordinates.
@@ -359,6 +364,13 @@ impl Editor {
                     cx.notify();
                 }
                 if editor
+                    .paste_over_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.paste_over_window = None;
+                    cx.notify();
+                }
+                if editor
                     .unsaved_window
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
@@ -433,6 +445,8 @@ impl Editor {
             settings_window: None,
             export_window: None,
             shift_times_window: None,
+            paste_over_window: None,
+            paste_over_fields: paste_over::default_fields(),
             unsaved_window: None,
             row_menu: None,
             pending_unsaved: None,
@@ -1101,6 +1115,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_copy_lines))
             .on_action(cx.listener(Self::on_cut_lines))
             .on_action(cx.listener(Self::on_paste_lines))
+            .on_action(cx.listener(Self::on_paste_over))
             .on_action(cx.listener(Self::on_select_all_cues))
             .on_action(cx.listener(Self::on_select_previous_row))
             .on_action(cx.listener(Self::on_select_next_row))

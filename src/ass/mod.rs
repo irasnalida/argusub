@@ -13,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 pub use libass_render::{AssRenderer, Rendered};
+pub(crate) use script::set_event_field;
 pub use script::{AssScript, format_ass_ts};
 pub use write::{SubtitleFormat, TextEncoding, WriteOptions};
 
