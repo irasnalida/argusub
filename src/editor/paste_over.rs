@@ -19,7 +19,7 @@ use crate::{
     subtitles::{Cue, parse_srt_time, split_ass_prefix, split_translation, strip_ass_text},
     theme::{BG, BORDER, PANEL, TEXT, TEXT_DIM, UI_FONT},
     trace::trace,
-    ui::{CaptionButtons, TitleAlignment, WindowTitleBar, checkbox, dialog_button, form_section},
+    ui::{CaptionButtons, TitleAlignment, WindowTitleBar, checkbox, dialog_button},
 };
 
 const PANEL_W: f32 = 380.;
@@ -404,20 +404,17 @@ impl Render for PasteOverWindow {
             ));
         }
 
-        let fields = form_section(
-            "Fields",
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_DIM))
-                        .child("Please select the fields that you want to paste over:"),
-                )
-                .child(list),
-        );
+        let fields = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_DIM))
+                    .child("Please select the fields that you want to paste over:"),
+            )
+            .child(list);
 
         let mut body = div()
             .id("paste-over-body")
@@ -440,9 +437,8 @@ impl Render for PasteOverWindow {
 
         let quick = div()
             .flex()
-            .justify_center()
             .gap_2()
-            .child(dialog_button(
+            .child(div().flex_1().min_w(px(0.)).child(dialog_button(
                 "paste-over-all",
                 "All".into(),
                 false,
@@ -451,8 +447,8 @@ impl Render for PasteOverWindow {
                     this.fields = [true; PasteField::COUNT];
                     cx.notify();
                 }),
-            ))
-            .child(dialog_button(
+            )))
+            .child(div().flex_1().min_w(px(0.)).child(dialog_button(
                 "paste-over-none",
                 "None".into(),
                 false,
@@ -461,8 +457,8 @@ impl Render for PasteOverWindow {
                     this.fields = [false; PasteField::COUNT];
                     cx.notify();
                 }),
-            ))
-            .child(dialog_button(
+            )))
+            .child(div().flex_1().min_w(px(0.)).child(dialog_button(
                 "paste-over-times",
                 "Times".into(),
                 false,
@@ -471,8 +467,8 @@ impl Render for PasteOverWindow {
                     this.fields = default_fields();
                     cx.notify();
                 }),
-            ))
-            .child(dialog_button(
+            )))
+            .child(div().flex_1().min_w(px(0.)).child(dialog_button(
                 "paste-over-text",
                 "Text".into(),
                 false,
@@ -481,7 +477,7 @@ impl Render for PasteOverWindow {
                     this.fields = text_fields();
                     cx.notify();
                 }),
-            ));
+            )));
 
         let actions = div()
             .flex()
