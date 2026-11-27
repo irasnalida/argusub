@@ -23,7 +23,7 @@ use crate::{
 };
 
 const PANEL_W: f32 = 380.;
-const PANEL_H: f32 = 480.;
+const PANEL_H: f32 = 512.;
 
 /// The columns of a standard ASS `Dialogue:` line, used when the clipboard line
 /// does not match the loaded file's own event format.
@@ -43,11 +43,12 @@ pub(super) enum PasteField {
     MarginRight = 6,
     MarginVertical = 7,
     Effect = 8,
-    Text = 9,
+    SourceText = 9,
+    TranslationText = 10,
 }
 
 impl PasteField {
-    pub(super) const COUNT: usize = 10;
+    pub(super) const COUNT: usize = 11;
 
     /// Every field, in the order the dialog lists them.
     pub(super) const ALL: [Self; Self::COUNT] = [
@@ -60,7 +61,8 @@ impl PasteField {
         Self::MarginRight,
         Self::MarginVertical,
         Self::Effect,
-        Self::Text,
+        Self::SourceText,
+        Self::TranslationText,
     ];
 
     /// The label shown in the dialog.
@@ -75,7 +77,8 @@ impl PasteField {
             Self::MarginRight => "Margin Right",
             Self::MarginVertical => "Margin Vertical",
             Self::Effect => "Effect",
-            Self::Text => "Text",
+            Self::SourceText => "Source Text",
+            Self::TranslationText => "Translation Text",
         }
     }
 
@@ -91,7 +94,7 @@ impl PasteField {
             Self::MarginRight => "MarginR",
             Self::MarginVertical => "MarginV",
             Self::Effect => "Effect",
-            Self::Text => "Text",
+            Self::SourceText | Self::TranslationText => "Text",
         }
     }
 
@@ -111,10 +114,34 @@ pub(super) fn default_fields() -> FieldMask {
     fields
 }
 
-fn text_only_fields() -> FieldMask {
+fn text_fields() -> FieldMask {
     let mut fields = [false; PasteField::COUNT];
-    fields[PasteField::Text.index()] = true;
+    fields[PasteField::SourceText.index()] = true;
+    fields[PasteField::TranslationText.index()] = true;
     fields
+}
+
+/// The `Text` column split into the parts argusub edits separately.
+#[derive(Clone, Debug, Default)]
+struct TextParts {
+    /// Leading `{...}` override blocks of the source text.
+    prefix: String,
+    /// Source body after the leading blocks; inline tags intact.
+    body: String,
+    /// Text after `BILINGUAL_SEPARATOR`.
+    translation: String,
+}
+
+impl TextParts {
+    fn split(raw: &str) -> Self {
+        let (prefix, rest) = split_ass_prefix(raw);
+        let (body, translation) = split_translation(&rest);
+        Self {
+            prefix,
+            body,
+            translation,
+        }
+    }
 }
 
 /// One line read from the clipboard. Values are keyed by lowercased `Format:`
@@ -122,9 +149,15 @@ fn text_only_fields() -> FieldMask {
 #[derive(Clone, Debug, Default)]
 pub(super) struct SourceLine {
     values: BTreeMap<String, String>,
+    text: TextParts,
 }
 
 impl SourceLine {
+    fn from_values(values: BTreeMap<String, String>) -> Self {
+        let text = TextParts::split(values.get("text").map(String::as_str).unwrap_or_default());
+        Self { values, text }
+    }
+
     fn get(&self, column: &str) -> Option<&str> {
         self.values
             .get(&column.to_ascii_lowercase())
@@ -142,7 +175,7 @@ fn parse_source_line(line: &str, event_format: &[String]) -> Option<SourceLine> 
     let Some(rest) = strip_prefix_ci(line, "Dialogue:") else {
         let mut values = BTreeMap::new();
         values.insert("text".to_string(), line.to_string());
-        return Some(SourceLine { values });
+        return Some(SourceLine::from_values(values));
     };
 
     let mut source = (!event_format.is_empty())
@@ -159,7 +192,7 @@ fn parse_source_line(line: &str, event_format: &[String]) -> Option<SourceLine> 
     if !source.as_ref().is_some_and(has_times) {
         source = parse_fields(rest, &STANDARD_FIELDS);
     }
-    source.filter(has_times).map(|values| SourceLine { values })
+    source.filter(has_times).map(SourceLine::from_values)
 }
 
 fn parse_fields(rest: &str, names: &[&str]) -> Option<BTreeMap<String, String>> {
@@ -257,10 +290,11 @@ fn apply_source(
         changed = true;
     }
 
-    if fields[PasteField::Text.index()]
-        && let Some(text) = source.get("text")
-    {
-        changed |= apply_text(cue, text);
+    if fields[PasteField::SourceText.index()] {
+        changed |= apply_source_text(cue, &source.text);
+    }
+    if fields[PasteField::TranslationText.index()] {
+        changed |= apply_translation(cue, &source.text.translation);
     }
 
     for field in [
@@ -282,36 +316,39 @@ fn apply_source(
     changed
 }
 
-/// Replaces a cue's text with a raw ASS event body, keeping leading override
-/// blocks, inline tags and the `<tr>` translation exactly as copied.
-fn apply_text(cue: &mut Cue, raw: &str) -> bool {
-    let (prefix, rest) = split_ass_prefix(raw);
-    let (body, translation) = split_translation(&rest);
+/// Replaces a cue's source text, keeping leading override blocks and inline
+/// tags exactly as copied. The translation is left alone.
+fn apply_source_text(cue: &mut Cue, text: &TextParts) -> bool {
     match &mut cue.ass {
         Some(meta) => {
-            let text = strip_ass_text(&body);
-            let changed = cue.prefix != prefix
-                || cue.text != text
-                || cue.translation != translation
-                || meta.body != body
+            let body = strip_ass_text(&text.body);
+            let changed = cue.prefix != text.prefix
+                || cue.text != body
+                || meta.body != text.body
                 || meta.source_dirty;
-            cue.prefix = prefix;
-            cue.text = text;
-            cue.translation = translation;
-            meta.body = body;
+            cue.prefix = text.prefix.clone();
+            cue.text = body;
+            meta.body = text.body.clone();
             meta.source_dirty = false;
             changed
         }
         None => {
             // SRT cues keep their converted inline tags in `text` itself.
-            let changed =
-                cue.prefix != prefix || cue.text != rest || cue.translation != translation;
-            cue.prefix = prefix;
-            cue.text = rest;
-            cue.translation = translation;
+            let changed = cue.prefix != text.prefix || cue.text != text.body;
+            cue.prefix = text.prefix.clone();
+            cue.text = text.body.clone();
             changed
         }
     }
+}
+
+/// Replaces a cue's translation. An empty copied translation clears it.
+fn apply_translation(cue: &mut Cue, translation: &str) -> bool {
+    if cue.translation == translation {
+        return false;
+    }
+    cue.translation = translation.to_string();
+    true
 }
 
 pub(super) struct PasteOverWindow {
@@ -441,7 +478,7 @@ impl Render for PasteOverWindow {
                 false,
                 false,
                 cx.listener(|this, _, _, cx| {
-                    this.fields = text_only_fields();
+                    this.fields = text_fields();
                     cx.notify();
                 }),
             ));
@@ -731,12 +768,13 @@ mod tests {
     }
 
     #[test]
-    fn applies_text_with_tags_and_translation() {
+    fn source_text_keeps_the_translation() {
         let source = line(
             "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\pos(1,2)}He{\\i1}llo<tr>Hola",
             &format(),
         );
         let mut cue = Cue::new(1, 0, 1_000, "Old");
+        cue.translation = "Keep me".into();
         cue.ass = Some(crate::subtitles::AssCueMeta {
             fields: vec![String::new(); 10],
             body: "Old".into(),
@@ -746,15 +784,79 @@ mod tests {
         assert!(apply_source(
             &mut cue,
             &source,
-            &mask(&[PasteField::Text]),
+            &mask(&[PasteField::SourceText]),
             &format()
         ));
         assert_eq!(cue.prefix, "{\\pos(1,2)}");
         assert_eq!(cue.text, "Hello");
-        assert_eq!(cue.translation, "Hola");
+        assert_eq!(cue.translation, "Keep me");
         let meta = cue.ass.as_ref().unwrap();
         assert_eq!(meta.body, "He{\\i1}llo");
         assert!(!meta.source_dirty);
+    }
+
+    #[test]
+    fn translation_text_keeps_the_source() {
+        let source = line(
+            "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\i1}Hello<tr>Hola",
+            &format(),
+        );
+        let mut cue = Cue::new(1, 0, 1_000, "Old");
+        cue.prefix = "{\\b1}".into();
+        cue.ass = Some(crate::subtitles::AssCueMeta {
+            fields: vec![String::new(); 10],
+            body: "Old".into(),
+            source_dirty: false,
+        });
+
+        assert!(apply_source(
+            &mut cue,
+            &source,
+            &mask(&[PasteField::TranslationText]),
+            &format()
+        ));
+        assert_eq!(cue.prefix, "{\\b1}");
+        assert_eq!(cue.text, "Old");
+        assert_eq!(cue.translation, "Hola");
+        assert_eq!(cue.ass.as_ref().unwrap().body, "Old");
+    }
+
+    #[test]
+    fn translation_text_can_be_cleared() {
+        let source = line(
+            "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hello",
+            &format(),
+        );
+        let mut cue = Cue::new(1, 0, 1_000, "Old");
+        cue.translation = "Hola".into();
+
+        assert!(apply_source(
+            &mut cue,
+            &source,
+            &mask(&[PasteField::TranslationText]),
+            &format()
+        ));
+        assert_eq!(cue.translation, "");
+        assert_eq!(cue.text, "Old");
+    }
+
+    #[test]
+    fn both_text_fields_replace_source_and_translation() {
+        let source = line(
+            "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,New<tr>Nuevo",
+            &format(),
+        );
+        let mut cue = Cue::new(1, 0, 1_000, "Old");
+        cue.translation = "Viejo".into();
+
+        assert!(apply_source(
+            &mut cue,
+            &source,
+            &mask(&[PasteField::SourceText, PasteField::TranslationText]),
+            &format()
+        ));
+        assert_eq!(cue.text, "New");
+        assert_eq!(cue.translation, "Nuevo");
     }
 
     #[test]
@@ -767,7 +869,7 @@ mod tests {
         assert!(apply_source(
             &mut cue,
             &source,
-            &mask(&[PasteField::Text]),
+            &mask(&[PasteField::SourceText]),
             &format()
         ));
         assert_eq!(cue.prefix, "{\\i1}");
@@ -839,7 +941,8 @@ mod tests {
         assert!(default_fields()[PasteField::StartTime.index()]);
         assert!(default_fields()[PasteField::EndTime.index()]);
         assert_eq!(default_fields().iter().filter(|on| **on).count(), 2);
-        assert!(text_only_fields()[PasteField::Text.index()]);
-        assert_eq!(text_only_fields().iter().filter(|on| **on).count(), 1);
+        assert!(text_fields()[PasteField::SourceText.index()]);
+        assert!(text_fields()[PasteField::TranslationText.index()]);
+        assert_eq!(text_fields().iter().filter(|on| **on).count(), 2);
     }
 }
