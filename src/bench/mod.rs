@@ -35,10 +35,17 @@ use std::time::Instant;
 #[repr(usize)]
 pub enum Stat {
     // Render passes.
+    WorkspaceRender,
+    WorkspaceRenderTime,
     EditorRender,
     EditorRenderTime,
+    PlaybackControlsRender,
+    PlaybackControlsRenderTime,
+    StatusRender,
+    StatusRenderTime,
     CueTableRender,
     CueTableRenderTime,
+    CueTableRowsTime,
     VisualLinesTime,
     CuesScanned,
     RowsRendered,
@@ -167,7 +174,10 @@ pub fn counters_json() -> serde_json::Value {
     use serde_json::json;
 
     json!({
+        "workspace_renders": count_of(Stat::WorkspaceRender),
         "editor_renders": count_of(Stat::EditorRender),
+        "playback_controls_renders": count_of(Stat::PlaybackControlsRender),
+        "status_renders": count_of(Stat::StatusRender),
         "cue_table_renders": count_of(Stat::CueTableRender),
         "rows_rendered": count_of(Stat::RowsRendered),
         "style_header_parses": count_of(Stat::StyleHeaderParse),
@@ -182,8 +192,12 @@ pub fn counters_json() -> serde_json::Value {
             "harness": count_of(Stat::HarnessNotify),
         },
         "timings_ms": {
+            "workspace_render": millis_of(Stat::WorkspaceRenderTime),
             "editor_render": millis_of(Stat::EditorRenderTime),
+            "playback_controls_render": millis_of(Stat::PlaybackControlsRenderTime),
+            "status_render": millis_of(Stat::StatusRenderTime),
             "cue_table_render": millis_of(Stat::CueTableRenderTime),
+            "cue_table_rows": millis_of(Stat::CueTableRowsTime),
             "visual_lines": millis_of(Stat::VisualLinesTime),
             "style_header_parse": millis_of(Stat::StyleHeaderParseTime),
             "dictionary_tokenize": millis_of(Stat::DictionaryTokenizeTime),

@@ -4,18 +4,109 @@
 //! in `crate::bench`; this module gives it the few pieces of `Editor` state that
 //! are private to the editor module.
 
-use gpui_kit::{Bounds, Pixels, Window, px};
+use gpui_kit::{Bounds, Context, Pixels, Window, px};
 use serde_json::{Value, json};
 
-use crate::editor::Editor;
+use crate::editor::{Editor, playhead::PlayheadState};
+use crate::subtitles::active_cue;
 
 impl Editor {
-    /// Whether the video has parsed far enough to play.
-    pub(crate) fn bench_ready(&self) -> bool {
+    /// Whether a video player is loaded.
+    pub(crate) fn bench_has_video(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// Whether background startup tasks (dictionary loading and, when expected,
+    /// video stream probing) have finished.
+    pub(crate) fn bench_ready(&self, expect_video: bool) -> bool {
+        if self.dictionary_loading {
+            return false;
+        }
+        if !expect_video {
+            return true;
+        }
         self.player.as_ref().is_some_and(|player| {
             let (width, height) = player.video_size();
             width > 0 && height > 0
         })
+    }
+
+    /// Freezes the background UI ticker and prepares the editor for a synthetic
+    /// frame loop (`idle`, `notify`, `playhead`, or `hover`).
+    pub(crate) fn bench_prepare_synthetic(&mut self, cx: &mut Context<Self>) {
+        self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
+        if let Some(player) = &self.player
+            && !player.paused()
+        {
+            player.pause();
+        }
+        self.sync_ass();
+        if self.video_display_size.is_none() && self.player.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Advances the playback clock by one synthetic frame using the same
+    /// invalidation path as the real UI ticker.
+    pub(crate) fn bench_step_playhead(&mut self, step: usize, cx: &mut Context<Self>) {
+        let fps = self
+            .player
+            .as_ref()
+            .map(|player| player.fps())
+            .filter(|&fps| fps > 0.0)
+            .unwrap_or(24.0);
+        let video_size = self
+            .player
+            .as_ref()
+            .map(|player| player.video_size())
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .unwrap_or_else(|| {
+                let (w, h) = self.ass_play_res;
+                if w > 0 && h > 0 { (w, h) } else { (1920, 1080) }
+            });
+        let scaled_size = self
+            .player
+            .as_ref()
+            .map(|player| player.scaled_size())
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .unwrap_or(video_size);
+        let frame_count = self
+            .player
+            .as_ref()
+            .map(|player| player.frame_count())
+            .filter(|&count| count > 0)
+            .unwrap_or_else(|| {
+                self.cues
+                    .last()
+                    .map(|cue| ((cue.end_ms as f64 * fps) / 1000.0).ceil() as usize)
+                    .unwrap_or(1440)
+                    .max(1440)
+            });
+        let frame = step % frame_count.max(1);
+        let position_ms = ((frame as f64 * 1000.0) / fps).round() as u64;
+        let state = PlayheadState {
+            frame,
+            frame_count,
+            position_ms,
+            paused: false,
+            ended: false,
+            video_size,
+            scaled_size,
+        };
+
+        crate::bench::count(crate::bench::Stat::PlaybackNotify);
+        self.playhead
+            .update(cx, |playhead, cx| playhead.set(state, cx));
+        let active = active_cue(&self.cues, state.position_ms);
+        self.active_cue
+            .update(cx, |active_cue, cx| active_cue.set(active, cx));
+        if self.overlay_follows_playhead() {
+            cx.notify();
+        }
+        {
+            let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
+            self.sync_ass();
+        }
     }
 
     /// Starts playback for the playback scenario. Returns false when there is
@@ -33,6 +124,22 @@ impl Editor {
         }
         player.play();
         true
+    }
+
+    /// Loops playback back to frame 0 if the video reached EOF during a long
+    /// benchmark run, or fails if the decoder reported an error.
+    pub(crate) fn bench_keep_playing(&self) -> Result<(), String> {
+        let Some(player) = &self.player else {
+            return Err("no video player".into());
+        };
+        if let Some(error) = player.error() {
+            return Err(format!("video playback error: {error}"));
+        }
+        if player.ended() {
+            player.seek_to_frame(0);
+            player.play();
+        }
+        Ok(())
     }
 
     /// The rendered video box, once the overlay has recorded it at prepaint.

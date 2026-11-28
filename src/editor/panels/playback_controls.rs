@@ -414,6 +414,9 @@ impl PlaybackControlsView {
 
 impl Render for PlaybackControlsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _bench = crate::bench::timer(crate::bench::Stat::PlaybackControlsRenderTime);
+        crate::bench::count(crate::bench::Stat::PlaybackControlsRender);
+
         let head = self.playhead.read(cx).state();
         let Some(editor) = self.editor.upgrade() else {
             return div();

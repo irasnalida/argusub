@@ -33,6 +33,9 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _bench = crate::bench::timer(crate::bench::Stat::WorkspaceRenderTime);
+        crate::bench::count(crate::bench::Stat::WorkspaceRender);
+
         let viewport = window.viewport_size();
         let slots = self.editor.read(cx).playback_slots(viewport);
         let controls = div()

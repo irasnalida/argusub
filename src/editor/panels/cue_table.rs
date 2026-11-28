@@ -89,6 +89,7 @@ impl Editor {
                 "cue-table",
                 self.cues.len(),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
+                    let _bench = crate::bench::timer(crate::bench::Stat::CueTableRowsTime);
                     crate::bench::add(crate::bench::Stat::RowsRendered, range.len() as u64);
                     let active = active_cue(&this.cues, this.current_ms());
                     range

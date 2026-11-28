@@ -6,10 +6,12 @@
 //!
 //! - `idle`: draw frames with no state changes. This is the floor: layout and
 //!   paint only.
-//! - `notify`: notify the root `Editor` before every draw, which is what the
-//!   playback ticker does today.
+//! - `notify`: notify `Editor` before every draw, measuring a full editor
+//!   invalidation on every frame (cue-boundary / edit storm).
+//! - `playhead`: advance the `Playhead` clock before every draw, measuring the
+//!   steady-state playback ticker path without waiting on real-time decode.
 //! - `hover`: move the pointer over the video and draw. This is the
-//!   pointer-rate path that currently notifies the root.
+//!   pointer-rate path over the video overlay.
 //! - `playback`: play the video and wait for the application's own frame loop,
 //!   so the ticker, subtitle overlay, and real decode cadence are included.
 //!
@@ -37,8 +39,10 @@ pub enum Scenario {
     /// Draw without changing anything.
     #[default]
     Idle,
-    /// Notify the root editor before every draw.
+    /// Notify the editor before every draw.
     Notify,
+    /// Advance the playback clock before every draw.
+    Playhead,
     /// Move the pointer over the video before every draw.
     Hover,
     /// Play the video and let the real frame loop drive the draws.
@@ -50,6 +54,7 @@ impl Scenario {
         match self {
             Self::Idle => "idle",
             Self::Notify => "notify",
+            Self::Playhead => "playhead",
             Self::Hover => "hover",
             Self::Playback => "playback",
         }
@@ -59,6 +64,7 @@ impl Scenario {
         match value.to_ascii_lowercase().as_str() {
             "idle" | "frame" | "frames" => Some(Self::Idle),
             "notify" | "root" | "notify-root" => Some(Self::Notify),
+            "playhead" | "tick" | "clock" => Some(Self::Playhead),
             "hover" | "mouse" | "pointer" => Some(Self::Hover),
             "playback" | "play" => Some(Self::Playback),
             _ => None,
@@ -214,7 +220,7 @@ fn parse_number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, Stri
 
 fn parse_scenario(value: &str) -> Result<Scenario, String> {
     Scenario::parse(value).ok_or_else(|| {
-        format!("--bench-scenario: {value:?} is not one of idle, notify, hover, playback")
+        format!("--bench-scenario: {value:?} is not one of idle, notify, playhead, hover, playback")
     })
 }
 
@@ -263,6 +269,10 @@ async fn run(
         .timer(Duration::from_millis(options.settle_ms))
         .await;
 
+    let expect_video = matches!(options.scenario, Scenario::Playback | Scenario::Hover)
+        || window.update(cx, |root, _, cx| root.editor().read(cx).bench_has_video())?;
+    wait_until_ready(window, expect_video, cx).await?;
+
     // Drawing must go through an untyped handle: a typed `update` already
     // leases the root view, and `Window::draw` renders that root again.
     let draw_window: AnyWindowHandle = window.into();
@@ -272,7 +282,10 @@ async fn run(
 
     match options.scenario {
         Scenario::Idle => {
-            warm_up(draw_window, options.warmup, cx)?;
+            prepare_synthetic(window, draw_window, cx)?;
+            for _ in 0..options.warmup {
+                draw(draw_window, cx)?;
+            }
             reset_counters(window, cx)?;
             run_started = Instant::now();
             for _ in 0..options.frames {
@@ -280,15 +293,29 @@ async fn run(
             }
         }
         Scenario::Notify => {
-            warm_up(draw_window, options.warmup, cx)?;
+            prepare_synthetic(window, draw_window, cx)?;
+            for _ in 0..options.warmup {
+                notify_root_and_draw(draw_window, cx)?;
+            }
             reset_counters(window, cx)?;
             run_started = Instant::now();
             for _ in 0..options.frames {
                 notify_root_and_draw(draw_window, cx)?;
             }
         }
+        Scenario::Playhead => {
+            prepare_synthetic(window, draw_window, cx)?;
+            for step in 0..options.warmup {
+                step_playhead_and_draw(draw_window, step + 1, cx)?;
+            }
+            reset_counters(window, cx)?;
+            run_started = Instant::now();
+            for frame in 0..options.frames {
+                step_playhead_and_draw(draw_window, options.warmup + frame + 1, cx)?;
+            }
+        }
         Scenario::Hover => {
-            warm_up(draw_window, options.warmup, cx)?;
+            prepare_synthetic(window, draw_window, cx)?;
             let bounds = window
                 .update(cx, |root, _, cx| {
                     let editor = root.editor();
@@ -298,32 +325,17 @@ async fn run(
             if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
                 bail!("the video box has no size; the window may not have drawn yet");
             }
+            let center = bounds.center();
+            for step in 0..options.warmup {
+                hover_and_draw(draw_window, center, step, cx)?;
+            }
             reset_counters(window, cx)?;
             run_started = Instant::now();
-            let center = bounds.center();
             for frame in 0..options.frames {
-                // A one-pixel wobble makes every move change the hover position;
-                // otherwise the second and later moves are deduplicated.
-                let offset = px(if frame % 2 == 0 { 0.0 } else { 1.0 });
-                let position = Point {
-                    x: center.x + offset,
-                    y: center.y + offset,
-                };
-                draw_window.update(cx, |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::MouseMove(MouseMoveEvent {
-                            position,
-                            pressed_button: None,
-                            modifiers: Modifiers::default(),
-                        }),
-                        cx,
-                    );
-                    window.draw(cx).clear(cx);
-                })?;
+                hover_and_draw(draw_window, center, options.warmup + frame, cx)?;
             }
         }
         Scenario::Playback => {
-            wait_until_ready(window, cx).await?;
             let started_playing = window.update(cx, |root, _, cx| {
                 let editor = root.editor();
                 editor.update(cx, |editor, _| editor.bench_play())
@@ -331,17 +343,36 @@ async fn run(
             if !started_playing {
                 bail!("the video did not become ready to play");
             }
-            // Let the decoder and the ticker reach their steady state before
-            // the counters start.
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
+
+            let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
+            if options.warmup > 0 {
+                reset_counters(window, cx)?;
+                loop {
+                    let frames = fetch_playback_frames(window, cx)?;
+                    if frames >= options.warmup as u64 {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(8))
+                        .await;
+                }
+            } else {
+                // Let the decoder and the ticker start advancing before the
+                // measured window begins.
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+            }
+
             reset_counters(window, cx)?;
             run_started = Instant::now();
 
-            let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
-            loop {
-                let frames = window.update(cx, |_, window, _| window.layout_stats().frames)?;
+            while !timed_out {
+                let frames = fetch_playback_frames(window, cx)?;
                 if frames >= options.frames as u64 {
                     break;
                 }
@@ -379,10 +410,16 @@ async fn run(
     Ok((report, timed_out))
 }
 
-fn warm_up(window: AnyWindowHandle, frames: usize, cx: &mut AsyncApp) -> Result<()> {
-    for _ in 0..frames {
-        draw(window, cx)?;
-    }
+fn prepare_synthetic(
+    window: WindowHandle<WorkspaceView>,
+    draw_window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    window.update(cx, |root, _, cx| {
+        let editor = root.editor();
+        editor.update(cx, |editor, cx| editor.bench_prepare_synthetic(cx));
+    })?;
+    draw(draw_window, cx)?;
     Ok(())
 }
 
@@ -408,6 +445,56 @@ fn notify_root_and_draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()
     Ok(())
 }
 
+fn step_playhead_and_draw(window: AnyWindowHandle, step: usize, cx: &mut AsyncApp) -> Result<()> {
+    window.update(cx, |root, _, cx| {
+        let Ok(root) = root.downcast::<WorkspaceView>() else {
+            return;
+        };
+        let editor = root.read(cx).editor();
+        editor.update(cx, |editor, cx| editor.bench_step_playhead(step, cx));
+    })?;
+    draw(window, cx)?;
+    Ok(())
+}
+
+fn hover_and_draw(
+    window: AnyWindowHandle,
+    center: Point<gpui_kit::Pixels>,
+    step: usize,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    // A one-pixel wobble makes every move change the hover position;
+    // otherwise the second and later moves are deduplicated.
+    let offset = px(if step.is_multiple_of(2) { 0.0 } else { 1.0 });
+    let position = Point {
+        x: center.x + offset,
+        y: center.y + offset,
+    };
+    window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+    })?;
+    Ok(())
+}
+
+fn fetch_playback_frames(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<u64> {
+    let result = window.update(cx, |root, window, cx| {
+        let editor = root.editor();
+        editor
+            .read(cx)
+            .bench_keep_playing()
+            .map(|()| window.layout_stats().frames)
+    })?;
+    result.map_err(|error| anyhow!(error))
+}
+
 fn reset_counters(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, _| {
         reset();
@@ -416,18 +503,26 @@ fn reset_counters(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Res
     Ok(())
 }
 
-async fn wait_until_ready(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
+async fn wait_until_ready(
+    window: WindowHandle<WorkspaceView>,
+    expect_video: bool,
+    cx: &mut AsyncApp,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let ready = window.update(cx, |root, _, cx| {
             let editor = root.editor();
-            editor.read(cx).bench_ready()
+            editor.read(cx).bench_ready(expect_video)
         })?;
         if ready {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            bail!("the video did not become ready within 10s");
+            if expect_video {
+                bail!("the video or dictionary did not become ready within 10s");
+            } else {
+                bail!("the dictionary did not finish loading within 10s");
+            }
         }
         cx.background_executor()
             .timer(Duration::from_millis(50))
@@ -549,6 +644,15 @@ mod tests {
         assert_eq!(cli.frames, 7);
         assert_eq!(cli.timeout_ms, 45_000);
         assert_eq!(cli.scenario, Some(Scenario::Hover));
+    }
+
+    #[test]
+    fn allows_playhead_without_a_video() {
+        let mut next = args(&["playhead"]);
+        let mut cli = Cli::default();
+        assert!(cli.parse("--bench-scenario", &mut next).unwrap());
+        let options = cli.into_options(false).unwrap();
+        assert_eq!(options.scenario, Scenario::Playhead);
     }
 
     #[test]

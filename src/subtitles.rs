@@ -319,7 +319,10 @@ pub fn parse_srt(input: &str) -> Vec<Cue> {
 
 /// Index of the cue that contains `ms`, if any.
 pub fn active_cue(cues: &[Cue], ms: u64) -> Option<usize> {
-    cues.iter().position(|c| ms >= c.start_ms && ms < c.end_ms)
+    let found = cues.iter().position(|c| ms >= c.start_ms && ms < c.end_ms);
+    let scanned = found.map_or(cues.len(), |index| index + 1);
+    crate::bench::add(crate::bench::Stat::CuesScanned, scanned as u64);
+    found
 }
 
 /// Splits leading `{...}` override blocks from the remaining ASS event text.

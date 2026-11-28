@@ -66,7 +66,9 @@ fn main() {
 
     #[cfg(feature = "bench")]
     let bench_options = if bench_cli.enabled {
-        let has_video = path.is_some();
+        let has_video = path
+            .as_deref()
+            .is_some_and(|path| !Editor::is_subtitle_path(path));
         match bench_cli.into_options(has_video) {
             Ok(options) => Some(options),
             Err(error) => {

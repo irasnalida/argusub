@@ -519,7 +519,10 @@ impl Editor {
     /// The cue the editor and the selection operations are anchored on.
     pub(super) fn anchor_cue(&self) -> Option<&Cue> {
         let id = self.anchor_id?;
-        self.cues.iter().find(|cue| cue.id == id)
+        let found = self.cues.iter().position(|cue| cue.id == id);
+        let scanned = found.map_or(self.cues.len(), |index| index + 1);
+        crate::bench::add(crate::bench::Stat::CuesScanned, scanned as u64);
+        found.and_then(|index| self.cues.get(index))
     }
 
     /// The clock views the workspace places outside the editor body.
@@ -580,7 +583,16 @@ impl Editor {
             .or_else(|| self.anchor_cue())
     }
 
+    /// Whether `path` has a subtitle file extension supported by the editor.
+    pub fn is_subtitle_path(path: &Path) -> bool {
+        io::file_drop::classify(path) == io::file_drop::FileKind::Subtitles
+    }
+
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::is_subtitle_path(&path) {
+            self.open_subtitles(path, window, cx);
+            return;
+        }
         // Reusing the composition surface avoids `remove_surface`, which fails on
         // systems whose DirectComposition visuals do not implement
         // `IDCompositionVisual3` and leaves the previous video on screen. The

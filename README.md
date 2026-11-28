@@ -132,8 +132,10 @@ If PowerShell blocks local scripts, run them with
 Scenarios:
 
 - `idle`: draw frames with no state changes. The layout/paint floor.
-- `notify`: notify the root `Editor` before every draw. This is what the
-  playback ticker does today.
+- `notify`: notify `Editor` before every draw, measuring a full editor
+  invalidation on every frame.
+- `playhead`: advance the playback clock before every draw, measuring the
+  steady-state playback ticker path without waiting on real-time video decode.
 - `hover`: move the pointer over the video before every draw.
 - `playback`: play the video and wait for the application's own frame loop.
   Requires a video; `playback` is the default when one is given, `notify`

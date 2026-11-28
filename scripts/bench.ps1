@@ -10,8 +10,8 @@ param(
     [Parameter(Position = 0)]
     [string] $Video = "",
 
-    [ValidateSet("idle", "notify", "hover", "playback")]
-    [string] $Scenario = "playback",
+    [ValidateSet("", "idle", "notify", "playhead", "hover", "playback")]
+    [string] $Scenario = "",
 
     [int] $Frames = 240,
     [int] $Warmup = 10,
@@ -30,8 +30,17 @@ try {
     if (-not $Tag) {
         $Tag = Get-Date -Format "yyyyMMdd-HHmmss"
     }
+    $resolvedScenario = if ($Scenario) {
+        $Scenario
+    }
+    elseif ($Video -and $Video -notmatch '\.(ass|ssa|srt)$') {
+        "playback"
+    }
+    else {
+        "notify"
+    }
     if (-not $Out) {
-        $Out = Join-Path "bench\runs" "$Tag-$Scenario.json"
+        $Out = Join-Path "bench\runs" "$Tag-$resolvedScenario.json"
     }
 
     $arguments = @("run")
@@ -40,8 +49,12 @@ try {
     }
     $arguments += @(
         "--features", "bench",
-        "--",
-        "--bench-scenario", $Scenario,
+        "--"
+    )
+    if ($Scenario) {
+        $arguments += @("--bench-scenario", $Scenario)
+    }
+    $arguments += @(
         "--bench-frames", "$Frames",
         "--bench-warmup", "$Warmup",
         "--bench-settle-ms", "$SettleMs",
