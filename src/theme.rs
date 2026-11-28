@@ -35,8 +35,6 @@ pub const STATUS_H: f32 = 25.;
 pub const GLOBAL_H: f32 = 10.;
 pub const TOOLBAR_H: f32 = 30.;
 pub const TOOLBAR_W: f32 = 40.;
-pub const TIMELINE_PANEL_H: f32 = 180.;
-pub const CUE_EDITOR_H: f32 = 220.;
 pub const DICTIONARY_W: f32 = 342.;
 
 pub fn cell(width: f32, text: impl Into<SharedString>) -> gpui_kit::Div {

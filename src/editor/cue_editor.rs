@@ -34,8 +34,8 @@ impl Editor {
         let bounds = self.cue_editor_bounds.clone();
         div()
             .w_full()
-            .h(px(CUE_EDITOR_H))
-            .flex_none()
+            .flex_1()
+            .min_h(px(0.))
             .flex()
             .flex_col()
             .overflow_hidden()

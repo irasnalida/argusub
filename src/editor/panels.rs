@@ -192,41 +192,4 @@ impl Editor {
         }
         cx.notify();
     }
-
-    /// The timeline placeholder above the cue controls. The waveform and
-    /// subtitle blocks will replace this body later.
-    pub(super) fn timeline_placeholder(&self) -> impl IntoElement {
-        div()
-            .w_full()
-            .h(px(TIMELINE_PANEL_H))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .h(px(24.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .text_xs()
-                    .text_color(rgb(TEXT_DIM))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child("Timeline"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(rgb(TEXT_DIM))
-                    .child("Waveform and subtitle blocks (placeholder)"),
-            )
-    }
 }
