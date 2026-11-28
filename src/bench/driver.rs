@@ -23,7 +23,8 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use gpui_kit::{
-    App, AsyncApp, LayoutStats, Modifiers, MouseMoveEvent, PlatformInput, Point, WindowHandle, px,
+    AnyWindowHandle, App, AsyncApp, LayoutStats, Modifiers, MouseMoveEvent, PlatformInput, Point,
+    WindowHandle, px,
 };
 use serde_json::{Value, json};
 
@@ -262,28 +263,32 @@ async fn run(
         .timer(Duration::from_millis(options.settle_ms))
         .await;
 
+    // Drawing must go through an untyped handle: a typed `update` already
+    // leases the root view, and `Window::draw` renders that root again.
+    let draw_window: AnyWindowHandle = window.into();
+
     let run_started;
     let mut timed_out = false;
 
     match options.scenario {
         Scenario::Idle => {
-            warm_up(window, options.warmup, cx)?;
+            warm_up(draw_window, options.warmup, cx)?;
             reset_counters(window, cx)?;
             run_started = Instant::now();
             for _ in 0..options.frames {
-                draw(window, cx)?;
+                draw(draw_window, cx)?;
             }
         }
         Scenario::Notify => {
-            warm_up(window, options.warmup, cx)?;
+            warm_up(draw_window, options.warmup, cx)?;
             reset_counters(window, cx)?;
             run_started = Instant::now();
             for _ in 0..options.frames {
-                notify_root_and_draw(window, cx)?;
+                notify_root_and_draw(draw_window, cx)?;
             }
         }
         Scenario::Hover => {
-            warm_up(window, options.warmup, cx)?;
+            warm_up(draw_window, options.warmup, cx)?;
             let bounds = window
                 .update(cx, |root, _, cx| {
                     let editor = root.editor();
@@ -304,7 +309,7 @@ async fn run(
                     x: center.x + offset,
                     y: center.y + offset,
                 };
-                window.update(cx, |_, window, cx| {
+                draw_window.update(cx, |_, window, cx| {
                     window.dispatch_event(
                         PlatformInput::MouseMove(MouseMoveEvent {
                             position,
@@ -374,29 +379,32 @@ async fn run(
     Ok((report, timed_out))
 }
 
-fn warm_up(window: WindowHandle<WorkspaceView>, frames: usize, cx: &mut AsyncApp) -> Result<()> {
+fn warm_up(window: AnyWindowHandle, frames: usize, cx: &mut AsyncApp) -> Result<()> {
     for _ in 0..frames {
         draw(window, cx)?;
     }
     Ok(())
 }
 
-fn draw(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
+fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, cx| {
         window.draw(cx).clear(cx);
     })?;
     Ok(())
 }
 
-fn notify_root_and_draw(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
-    window.update(cx, |root, window, cx| {
-        let editor = root.editor();
+fn notify_root_and_draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    window.update(cx, |root, _, cx| {
+        let Ok(root) = root.downcast::<WorkspaceView>() else {
+            return;
+        };
+        let editor = root.read(cx).editor();
         editor.update(cx, |_, cx| {
             count(Stat::HarnessNotify);
             cx.notify();
         });
-        window.draw(cx).clear(cx);
     })?;
+    draw(window, cx)?;
     Ok(())
 }
 
