@@ -72,7 +72,13 @@ impl Editor {
             return message("This cue has no Chinese text.".to_string(), false);
         }
 
-        let tokens = dictionary.tokenize(text);
+        let tokens = {
+            let _bench = crate::bench::timer(crate::bench::Stat::DictionaryTokenizeTime);
+            crate::bench::count(crate::bench::Stat::DictionaryTokenize);
+            let tokens = dictionary.tokenize(text);
+            crate::bench::add(crate::bench::Stat::DictionaryTokens, tokens.len() as u64);
+            tokens
+        };
         let mut list = div()
             .id("dictionary-tokens")
             .flex_1()

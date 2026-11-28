@@ -1,5 +1,6 @@
 mod actions;
 mod ass;
+mod bench;
 mod dictionary;
 mod editor;
 mod ocr;
@@ -25,16 +26,60 @@ const HEIGHT: f32 = 820.;
 fn main() {
     let mut path = None;
     let mut automation = false;
-    for arg in std::env::args_os().skip(1) {
-        if arg == "--automation" {
+    #[cfg(feature = "bench")]
+    let mut bench_cli = bench::Cli::default();
+
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+
+        #[cfg(feature = "bench")]
+        match bench_cli.parse(&text, &mut args) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("argusub: {error}");
+                std::process::exit(2);
+            }
+        }
+
+        if text == "--automation" {
             automation = true;
+        } else if text.starts_with("--bench") {
+            eprintln!("argusub: benchmark flags require a build with --features bench");
+            std::process::exit(2);
+        } else if text.starts_with("--") {
+            eprintln!("argusub: unknown option {text:?}");
+            std::process::exit(2);
         } else if path.is_none() {
-            path = Some(PathBuf::from(arg));
+            path = Some(PathBuf::from(&arg));
+        } else {
+            eprintln!("argusub: only one file may be opened from the command line");
+            std::process::exit(2);
         }
     }
+
     // The flag is inert unless the debug harness was compiled in.
     let automation = cfg!(all(feature = "automation", debug_assertions))
         && (automation || std::env::var_os("ARGUSUB_AUTOMATION").is_some());
+
+    #[cfg(feature = "bench")]
+    let bench_options = if bench_cli.enabled {
+        let has_video = path.is_some();
+        match bench_cli.into_options(has_video) {
+            Ok(options) => Some(options),
+            Err(error) => {
+                eprintln!("argusub: {error}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(feature = "bench")]
+    let bench_enabled = bench_options.is_some();
+    #[cfg(not(feature = "bench"))]
+    let bench_enabled = false;
     let bounds_override = std::env::var("ARGUSUB_WINDOW_BOUNDS").ok().and_then(|raw| {
         let values: Vec<f32> = raw
             .split(',')
@@ -139,7 +184,7 @@ fn main() {
         let focus = std::env::var("ARGUSUB_WINDOW_FOCUS")
             .ok()
             .map(|value| !(value == "0" || value.eq_ignore_ascii_case("false")))
-            .unwrap_or(!automation);
+            .unwrap_or(!automation && !bench_enabled);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -169,13 +214,17 @@ fn main() {
                 view
             })
             .expect("opening the editor window");
+        #[cfg(feature = "bench")]
+        if let Some(options) = bench_options {
+            bench::start(editor_window, options, cx);
+        }
         #[cfg(all(feature = "automation", debug_assertions))]
-        if automation {
+        if automation && !bench_enabled {
             editor::automation_hooks::start(editor_window.into(), cx);
         }
         #[cfg(not(all(feature = "automation", debug_assertions)))]
         let _ = editor_window;
-        if !automation {
+        if !automation && !bench_enabled {
             cx.activate(true);
         }
     });

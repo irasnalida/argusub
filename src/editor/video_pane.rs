@@ -464,9 +464,11 @@ impl Editor {
 
     /// The visible lines' handles, in video-local display pixels.
     fn visual_lines(&self, display: (f32, f32)) -> Vec<VisualLine> {
+        let _bench = crate::bench::timer(crate::bench::Stat::VisualLinesTime);
         let Some(script) = &self.ass_builder else {
             return Vec::new();
         };
+        crate::bench::add(crate::bench::Stat::CuesScanned, self.cues.len() as u64);
         let styles = script.styles();
         let play_res = script.play_res();
         let now = self.current_ms();
@@ -698,6 +700,7 @@ impl Editor {
         } else if self.visual_drag.is_some() {
             self.update_visual_drag(local, event.modifiers, cx);
         } else if changed {
+            crate::bench::count(crate::bench::Stat::HoverNotify);
             cx.notify();
         }
     }

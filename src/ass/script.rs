@@ -216,6 +216,8 @@ impl AssScript {
 
     /// The script's styles, parsed from the `[V4+ Styles]` block.
     pub fn styles(&self) -> AssStyleSet {
+        let _bench = crate::bench::timer(crate::bench::Stat::StyleHeaderParseTime);
+        crate::bench::count(crate::bench::Stat::StyleHeaderParse);
         AssStyleSet::from_header(&self.header)
     }
 

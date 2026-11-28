@@ -96,6 +96,56 @@ cargo clippy --all-targets
 cargo fmt -- --check
 ```
 
+## Render benchmarks
+
+`--features bench` exposes GPUI Fast's `Window::layout_stats` API and compiles
+in counters around the render path. It is a test-support build: use it for
+relative comparisons, not for shipping.
+
+```powershell
+# Real playback: ticker, subtitle overlay and decoder cadence included.
+cargo run --release --features bench -- .\episode.mkv `
+    --bench-scenario playback --bench-frames 240
+```
+
+Or use the wrapper, which stores the report under `target\bench\`:
+
+```powershell
+.\scripts\bench.ps1 -Video .\episode.mkv -Scenario playback -Frames 240
+```
+
+Scenarios:
+
+- `idle`: draw frames with no state changes. The layout/paint floor.
+- `notify`: notify the root `Editor` before every draw. This is what the
+  playback ticker does today.
+- `hover`: move the pointer over the video before every draw.
+- `playback`: play the video and wait for the application's own frame loop.
+  Requires a video; `playback` is the default when one is given, `notify`
+  otherwise.
+
+The report is JSON on stdout and in `--bench-out <path>`. The fields to compare
+between branches:
+
+- `layout.views_built_per_frame` / `views_reused_per_frame`: how much of the
+  view tree was rebuilt. A playhead-only change should build only the views
+  that read the playhead.
+- `layout.lines_shaped`, `layout.nodes_created`, `layout.style_writes`:
+  inline element work and layout churn, including `uniform_list` rows.
+- `layout.build_ms_per_frame`, `prepaint_ms_per_frame`, `paint_ms_per_frame`:
+  where the frame went.
+- `counters.editor_renders`: how often the root view ran.
+- `counters.style_header_parses`, `counters.dictionary_tokenizations`,
+  `counters.cues_scanned`, `counters.rows_rendered`: work that should happen
+  on change, not per frame.
+- `counters.timings_ms`: wall time spent in the render-time syncs and in the
+  derived-work paths.
+
+Use the same video, window size, subtitle file and scenario when comparing
+runs. Warm-up is excluded from the report counters, but the first frames after
+opening a video still differ from steady playback, so run each scenario a few
+times.
+
 ## CC-CEDICT dictionary
 
 The dictionary data is not bundled. Download CC-CEDICT from

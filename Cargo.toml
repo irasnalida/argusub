@@ -7,6 +7,9 @@ edition.workspace = true
 # Debug harness: lets a parent process drive the UI over stdin/stdout and
 # capture frames. The bridge crate enables GPUI's test-support APIs.
 automation = ["dep:gpui-automation"]
+# Render benchmarks: exposes gpui-fast's `Window::layout_stats` and compiles in
+# the counters in `src/bench`. Run with `--bench-scenario ...`; see the README.
+bench = ["gpui-kit/test-support"]
 
 [dependencies]
 anyhow.workspace = true

@@ -53,6 +53,8 @@ use properties::PropertiesWindow;
 mod ass_highlight;
 #[cfg(all(feature = "automation", debug_assertions))]
 pub(crate) mod automation_hooks;
+#[cfg(feature = "bench")]
+mod bench_support;
 mod commands;
 mod controls;
 mod cue_context_menu;
@@ -774,6 +776,7 @@ impl Editor {
             "libass: visible @{time_ms}ms ({} events)",
             dialogue_count(&text)
         );
+        crate::bench::count(crate::bench::Stat::AssPublish);
         let text = Arc::new(text);
         self.ass_script = text.clone();
         self.ass_last_visible_text = Some(text);
@@ -800,6 +803,7 @@ impl Editor {
             "libass: full @{time_ms}ms ({} events)",
             dialogue_count(&full)
         );
+        crate::bench::count(crate::bench::Stat::AssPublish);
 
         self.ass_last_visible_text =
             Some(Arc::new(builder.render_visible(&self.cues, time_ms, false)));
@@ -1045,6 +1049,7 @@ impl Editor {
                     let snapshot = PlaybackSnapshot::of(player);
                     if last != Some(snapshot) {
                         last = Some(snapshot);
+                        crate::bench::count(crate::bench::Stat::PlaybackNotify);
                         cx.notify();
                     }
                     true
@@ -1060,6 +1065,9 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _bench_render = crate::bench::timer(crate::bench::Stat::EditorRenderTime);
+        crate::bench::count(crate::bench::Stat::EditorRender);
+
         // A style rename may have rewritten the cue under the editor, which has
         // no window of its own to reload from in the change handler.
         if self.cue_editor_stale {
@@ -1083,13 +1091,25 @@ impl Render for Editor {
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
         // The zoom list needs about 240 px; open it upward when the table
         // under the transport bar is shorter than that.
-        self.sync_video_zoom_dropdown(layout.table_h < 240.0, cx);
+        {
+            let _bench = crate::bench::timer(crate::bench::Stat::SyncVideoZoomTime);
+            self.sync_video_zoom_dropdown(layout.table_h < 240.0, cx);
+        }
 
         // Bring the video surface's subtitle script up to date before building
         // the tree; the video thread composites it into the frame itself.
-        self.sync_ass();
-        self.sync_vector_shape();
-        self.sync_cue_style_dropdown(cx);
+        {
+            let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
+            self.sync_ass();
+        }
+        {
+            let _bench = crate::bench::timer(crate::bench::Stat::SyncVectorShapeTime);
+            self.sync_vector_shape();
+        }
+        {
+            let _bench = crate::bench::timer(crate::bench::Stat::SyncCueStyleTime);
+            self.sync_cue_style_dropdown(cx);
+        }
 
         let controls = div()
             .w_full()

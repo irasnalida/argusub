@@ -33,6 +33,9 @@ const ROW_FONT_SIZE: f32 = 14.;
 
 impl Editor {
     pub(super) fn cue_table(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let _bench = crate::bench::timer(crate::bench::Stat::CueTableRenderTime);
+        crate::bench::count(crate::bench::Stat::CueTableRender);
+
         let header = div()
             .id("cue-header")
             .on_mouse_down(
@@ -82,6 +85,7 @@ impl Editor {
                 "cue-table",
                 self.cues.len(),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
+                    crate::bench::add(crate::bench::Stat::RowsRendered, range.len() as u64);
                     let active = active_cue(&this.cues, this.current_ms());
                     range
                         .map(|index| {
