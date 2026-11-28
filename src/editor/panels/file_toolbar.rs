@@ -27,7 +27,7 @@ enum FileIcon {
 
 impl Editor {
     /// The document buttons shown ahead of the tool-specific toolbar content.
-    pub(super) fn file_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::editor) fn file_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .items_center()

@@ -214,7 +214,11 @@ impl Editor {
         format!("argusub — {name}{modified}")
     }
 
-    pub(super) fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::editor) fn titlebar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let open = self.open_menu;
 
         let mut menu_row = div().flex().items_center().h_full();

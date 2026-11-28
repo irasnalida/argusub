@@ -14,9 +14,13 @@ use crate::{
 
 use super::Editor;
 
+pub(in crate::editor) mod context_menu;
+pub(in crate::editor) mod highlight;
+pub(in crate::editor) mod toolbar;
+
 /// The editor colours. Base never projects a style on its own, so its fallback
 /// would paint the text and selection in the light theme's colours.
-pub(super) fn cue_editor_style() -> InputEditorStyle {
+pub(in crate::editor) fn cue_editor_style() -> InputEditorStyle {
     InputEditorStyle {
         foreground: rgb(TEXT).into(),
         muted_foreground: rgb(TEXT_DIM).into(),
@@ -24,13 +28,13 @@ pub(super) fn cue_editor_style() -> InputEditorStyle {
         border: rgb(BORDER).into(),
         selection: rgba(0x3b82f659).into(),
         caret: rgb(TEXT).into(),
-        highlight_styles: super::ass_highlight::resolver(),
+        highlight_styles: highlight::resolver(),
         ..Default::default()
     }
 }
 
 impl Editor {
-    pub(super) fn cue_editor_panel(&self) -> impl IntoElement {
+    pub(in crate::editor) fn cue_editor_panel(&self) -> impl IntoElement {
         let bounds = self.cue_editor_bounds.clone();
         div()
             .w_full()
@@ -69,7 +73,7 @@ impl Editor {
     }
 
     /// The editor for one cue field.
-    pub(super) fn cue_editor(&self, field: CueField) -> &Entity<EditorState> {
+    pub(in crate::editor) fn cue_editor(&self, field: CueField) -> &Entity<EditorState> {
         match field {
             CueField::Source => &self.cue_source_editor,
             CueField::Translation => &self.cue_translation_editor,
@@ -77,7 +81,11 @@ impl Editor {
     }
 
     /// Points both editors at the anchor cue without emitting change events.
-    pub(super) fn load_cue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn load_cue_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_cue_menu(cx);
         let key = self.anchor_id;
         let (source, translation) = match self.anchor_cue() {
@@ -108,7 +116,7 @@ impl Editor {
         });
     }
 
-    pub(super) fn on_cue_editor_event(
+    pub(in crate::editor) fn on_cue_editor_event(
         &mut self,
         field: CueField,
         event: &InputEvent,
@@ -135,7 +143,7 @@ impl Editor {
     }
 
     /// Writes one field back to the anchor cue and refreshes the overlay.
-    pub(super) fn commit_cue_field(&mut self, field: CueField, text: String) {
+    pub(in crate::editor) fn commit_cue_field(&mut self, field: CueField, text: String) {
         let Some(anchor) = self.anchor_id else {
             return;
         };
@@ -156,7 +164,11 @@ impl Editor {
     }
 
     /// Focuses the source editor, used after inserting a new line.
-    pub(super) fn focus_source_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn focus_source_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cue_source_editor
             .update(cx, |state, cx| state.focus(window, cx));
     }

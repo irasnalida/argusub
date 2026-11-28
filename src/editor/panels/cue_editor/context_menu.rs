@@ -1,4 +1,4 @@
-﻿//! The cue editor's right-click tag menu.
+//! The cue editor's right-click tag menu.
 //!
 //! Insertion is caret-based: the tag joins the override block under the caret,
 //! or a new block is created there. Parameter defaults are selected after
@@ -28,14 +28,18 @@ const MENU_W: f32 = 344.;
 const MENU_GAP: f32 = 4.;
 
 /// The open tag menu and what the right-click selected.
-pub(super) struct CueEditorMenu {
+pub(in crate::editor) struct CueEditorMenu {
     field: CueField,
     position: Point<Pixels>,
     range: Range<usize>,
 }
 
 /// Installs the right-click handler on one cue editor.
-pub(super) fn install(state: &mut EditorState, editor: WeakEntity<Editor>, field: CueField) {
+pub(in crate::editor) fn install(
+    state: &mut EditorState,
+    editor: WeakEntity<Editor>,
+    field: CueField,
+) {
     state.on_context_menu(Rc::new(
         move |_menu, _capabilities, position, window, cx| {
             let Some(editor) = editor.upgrade() else {
@@ -81,7 +85,7 @@ impl Editor {
     }
 
     /// Clears the menu without moving keyboard focus.
-    pub(super) fn dismiss_cue_menu(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn dismiss_cue_menu(&mut self, cx: &mut Context<Self>) {
         let Some(menu) = self.cue_menu.take() else {
             return;
         };
@@ -150,7 +154,7 @@ impl Editor {
     }
 
     /// The tag menu, positioned at the last right-click.
-    pub(super) fn cue_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::editor) fn cue_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(menu) = &self.cue_menu else {
             return div().into_any_element();
         };

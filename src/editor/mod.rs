@@ -51,34 +51,25 @@ use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
 use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
+use panels::cue_editor::{
+    self, context_menu as cue_context_menu, highlight as ass_highlight, toolbar as cue_toolbar,
+};
+use panels::{controls, dictionary as dictionary_panel, video_pane};
 use playhead::{ActiveCue, Playhead, PlayheadState};
 
-mod ass_highlight;
 #[cfg(all(feature = "automation", debug_assertions))]
 pub(crate) mod automation_hooks;
 #[cfg(feature = "bench")]
 mod bench_support;
 mod commands;
-mod controls;
-mod cue_context_menu;
-mod cue_editor;
-
-mod cue_toolbar;
 mod dialogs;
-mod dictionary_panel;
 mod file_drop;
-mod file_toolbar;
-
 mod panels;
 mod playhead;
 mod rows;
 mod save;
 mod shortcuts_catalog;
-mod table;
-mod titlebar;
 mod tools;
-
-mod video_pane;
 
 /// Which event set libass holds, mirroring Aegisub's single-frame state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

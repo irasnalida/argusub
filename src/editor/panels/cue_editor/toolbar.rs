@@ -1,4 +1,4 @@
-﻿//! The styling controls above the cue editor: inline toggles, the cue's style,
+//! The styling controls above the cue editor: inline toggles, the cue's style,
 //! and the Edit button that opens the style editor.
 //!
 //! Inline controls write ASS override tags into the cue text, the same way
@@ -35,7 +35,7 @@ const ROW_H: f32 = 28.;
 
 /// The inline toggles, in toolbar order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InlineStyle {
+pub(in crate::editor) enum InlineStyle {
     Bold,
     Italic,
     Underline,
@@ -71,7 +71,7 @@ struct StyleBase {
 
 /// The effective inline state at a byte offset in the cue text.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OverrideState {
+pub(in crate::editor) struct OverrideState {
     base: StyleBase,
     flags: [bool; 4],
     /// Primary, secondary, outline and shadow, alpha included.
@@ -81,7 +81,7 @@ pub(super) struct OverrideState {
 }
 
 impl OverrideState {
-    pub(super) fn new(style: Option<&AssStyle>) -> Self {
+    pub(in crate::editor) fn new(style: Option<&AssStyle>) -> Self {
         static DEFAULT: OnceLock<AssStyle> = OnceLock::new();
         let style = style
             .unwrap_or_else(|| DEFAULT.get_or_init(|| AssStyle::new_default(&standard_format())));
@@ -451,7 +451,7 @@ const PRESET_COLORS: [AssColor; 16] = [
 
 impl Editor {
     /// The two-row control block above the cue editor.
-    pub(super) fn cue_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::editor) fn cue_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.anchor_id.is_some();
         let style_exists = self.anchor_style().is_some();
         let state = self.override_state(cx);
@@ -888,7 +888,7 @@ impl Editor {
         self.apply_editor_text(new_text, new_range, window, cx);
     }
 
-    pub(super) fn on_cue_style_changed(
+    pub(in crate::editor) fn on_cue_style_changed(
         &mut self,
         change: &DropdownChanged,
         cx: &mut Context<Self>,
@@ -922,7 +922,11 @@ impl Editor {
         }
     }
 
-    pub(super) fn on_edit_cue_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn on_edit_cue_style(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(styles) = self.current_styles() else {
             return;
         };
@@ -960,7 +964,7 @@ impl Editor {
     // -----------------------------------------------------------------------
 
     /// Applies a style edit made from the cue toolbar's style editor.
-    pub(super) fn commit_current_style(
+    pub(in crate::editor) fn commit_current_style(
         &mut self,
         target: StyleTarget,
         style: AssStyle,
@@ -980,7 +984,7 @@ impl Editor {
     }
 
     /// Number of cues using `name`, directly or through a `\r` override.
-    pub(super) fn style_usage(&self, name: &str) -> usize {
+    pub(in crate::editor) fn style_usage(&self, name: &str) -> usize {
         cues_style_usage(&self.cues, name)
     }
 
@@ -988,7 +992,7 @@ impl Editor {
         self.ass_builder.as_ref().map(|builder| builder.styles())
     }
 
-    pub(super) fn anchor_style(&self) -> Option<AssStyle> {
+    pub(in crate::editor) fn anchor_style(&self) -> Option<AssStyle> {
         let cue = self.anchor_cue()?;
         let styles = self.current_styles()?;
         let index = styles.find(&cue.style)?;
@@ -1059,7 +1063,7 @@ impl Editor {
     }
 
     /// Keeps the dropdown in step with the script's styles and the anchor cue.
-    pub(super) fn sync_cue_style_dropdown(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn sync_cue_style_dropdown(&mut self, cx: &mut Context<Self>) {
         let styles = self.current_styles();
         let names: Vec<String> = styles
             .as_ref()

@@ -1,4 +1,4 @@
-﻿//! The video pane: the fixed display size, the clipping row it lives in, the
+//! The video pane: the fixed display size, the clipping row it lives in, the
 //! layout numbers that keep the transport bar visible, and the visual
 //! typesetting tools layered over the video.
 
@@ -81,9 +81,9 @@ const DEFAULT_VIDEO_ZOOM: f32 = 1.0;
 /// Aegisub's minimum video zoom (12.5%).
 const MIN_VIDEO_ZOOM: f32 = 0.125;
 /// Aegisub's zoom dropdown steps by 12.5%, from 12.5% to 300%.
-pub(super) const VIDEO_ZOOM_STEP: f32 = 0.125;
+pub(in crate::editor) const VIDEO_ZOOM_STEP: f32 = 0.125;
 /// The dropdown's number of zoom levels: 12.5%, 25%, ... 300%.
-pub(super) const VIDEO_ZOOM_LEVELS: usize = 24;
+pub(in crate::editor) const VIDEO_ZOOM_LEVELS: usize = 24;
 /// The narrowest the video column gets. Its transport bar also has to fit the
 /// time, frame, offsets, volume and zoom controls.
 const MIN_VIDEO_PANE_W: f32 = 620.;
@@ -98,7 +98,10 @@ const TOOL_BUTTON: f32 = 24.;
 /// Display size matching Aegisub's docked video canvas: the source resolution
 /// at the default zoom, lowered once when the video is large relative to the
 /// window. Later window resizes never change it.
-pub(super) fn initial_display_size(view: Size<Pixels>, source: (u32, u32)) -> Option<(f32, f32)> {
+pub(in crate::editor) fn initial_display_size(
+    view: Size<Pixels>,
+    source: (u32, u32),
+) -> Option<(f32, f32)> {
     let (source_w, source_h) = source;
     if source_w == 0 || source_h == 0 {
         return None;
@@ -128,19 +131,19 @@ fn initial_zoom(view: Size<Pixels>, (source_w, source_h): (u32, u32)) -> f32 {
 }
 
 /// The zoom the dropdown picks for `index` (0 is 12.5%, 23 is 300%).
-pub(super) fn zoom_at(index: usize) -> f32 {
+pub(in crate::editor) fn zoom_at(index: usize) -> f32 {
     ((index.min(VIDEO_ZOOM_LEVELS - 1) + 1) as f32 * VIDEO_ZOOM_STEP)
         .clamp(MIN_VIDEO_ZOOM, VIDEO_ZOOM_LEVELS as f32 * VIDEO_ZOOM_STEP)
 }
 
 /// The dropdown entry nearest to `zoom`.
-pub(super) fn zoom_index(zoom: f32) -> usize {
+pub(in crate::editor) fn zoom_index(zoom: f32) -> usize {
     (((zoom / VIDEO_ZOOM_STEP).round() as isize) - 1).clamp(0, VIDEO_ZOOM_LEVELS as isize - 1)
         as usize
 }
 
 /// The video's display size at `zoom`, for the pane and the swap chain.
-pub(super) fn zoomed_size(source: (u32, u32), zoom: f32) -> Option<(f32, f32)> {
+pub(in crate::editor) fn zoomed_size(source: (u32, u32), zoom: f32) -> Option<(f32, f32)> {
     if source.0 == 0 || source.1 == 0 {
         return None;
     }
@@ -152,27 +155,27 @@ pub(super) fn zoomed_size(source: (u32, u32), zoom: f32) -> Option<(f32, f32)> {
 }
 
 /// The dropdown's labels, matching Aegisub's 12.5% steps.
-pub(super) fn zoom_labels() -> Vec<String> {
+pub(in crate::editor) fn zoom_labels() -> Vec<String> {
     (0..VIDEO_ZOOM_LEVELS)
         .map(|index| format!("{}%", zoom_at(index) * 100.0))
         .collect()
 }
 
 /// Vertical layout for one frame.
-pub(super) struct VideoPaneLayout {
+pub(in crate::editor) struct VideoPaneLayout {
     /// Fixed display size of the video, or the available room before one loads.
-    pub(super) video: (f32, f32),
+    pub(in crate::editor) video: (f32, f32),
     /// Width of the video column, which also holds the transport bar.
-    pub(super) pane_w: f32,
+    pub(in crate::editor) pane_w: f32,
     /// Height of the subtitle table: all the space left after the video and
     /// the controls have taken theirs.
-    pub(super) table_h: f32,
+    pub(in crate::editor) table_h: f32,
     /// The controls no longer fit under the video and must overlay it.
-    pub(super) pin_bar: bool,
+    pub(in crate::editor) pin_bar: bool,
 }
 
 impl VideoPaneLayout {
-    pub(super) fn new(view: Size<Pixels>, fixed: Option<(f32, f32)>) -> Self {
+    pub(in crate::editor) fn new(view: Size<Pixels>, fixed: Option<(f32, f32)>) -> Self {
         let (avail_w, avail_h) = available(view);
         let video = fixed.unwrap_or((avail_w, avail_h));
 
@@ -222,7 +225,7 @@ fn available(view: Size<Pixels>) -> (f32, f32) {
 
 /// Fills the space under the video when the controls are pinned, so they stay
 /// at the bottom of the pane.
-pub(super) fn bar_spacer(pin_bar: bool) -> Div {
+pub(in crate::editor) fn bar_spacer(pin_bar: bool) -> Div {
     if pin_bar {
         div().flex_1().min_h(px(0.))
     } else {
@@ -234,7 +237,11 @@ impl Editor {
     /// The tool strip and the video itself. When the controls have to be
     /// pinned the row leaves the flex flow, so the pane clips it instead of
     /// pushing the controls off the bottom.
-    pub(super) fn video_row(&mut self, layout: &VideoPaneLayout, cx: &mut Context<Self>) -> Div {
+    pub(in crate::editor) fn video_row(
+        &mut self,
+        layout: &VideoPaneLayout,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let player = self.player.clone();
         let mut video_box = div()
             .relative()
@@ -359,7 +366,7 @@ impl Editor {
         strip
     }
 
-    pub(super) fn select_visual_tool(
+    pub(in crate::editor) fn select_visual_tool(
         &mut self,
         tool: VisualTool,
         window: &mut Window,
@@ -1629,7 +1636,7 @@ impl Editor {
 
     /// Keeps the vector shape state in step with the active cue, editor edits
     /// and, for a `\move` drawing, the playhead.
-    pub(super) fn sync_vector_shape(&mut self) {
+    pub(in crate::editor) fn sync_vector_shape(&mut self) {
         let tool = self.visual_tool;
         if !tool.is_shape_editor() {
             return;
@@ -1669,7 +1676,7 @@ impl Editor {
     /// Whether the overlay's drawing follows `\move` as the playhead advances.
     /// The ticker keeps notifying the editor while this is true; the other
     /// visual tools only need pointer and cue-boundary updates.
-    pub(super) fn overlay_follows_playhead(&self) -> bool {
+    pub(in crate::editor) fn overlay_follows_playhead(&self) -> bool {
         self.visual_tool == VisualTool::Draw
             && self.visual_active_cue().is_some_and(|cue| {
                 self.ass_builder

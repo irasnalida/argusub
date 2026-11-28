@@ -25,7 +25,11 @@ fn toolbar_divider() -> impl IntoElement {
 impl Editor {
     /// The top strip: the document buttons first, then the vector clip edit
     /// modes, drawing presets or OCR hint while those tools are active.
-    pub(super) fn top_toolbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::editor) fn top_toolbar(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut row = div()
             .id("top-toolbar")
             .h(px(TOOLBAR_H))
@@ -173,7 +177,7 @@ impl Editor {
         row.into_any_element()
     }
 
-    pub(super) fn set_vector_mode(&mut self, mode: VectorMode, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn set_vector_mode(&mut self, mode: VectorMode, cx: &mut Context<Self>) {
         if self.vector_mode == mode {
             return;
         }
@@ -186,7 +190,11 @@ impl Editor {
     }
 
     /// Selects a preset for the next drag, or clears it when clicked again.
-    pub(super) fn set_drawing_preset(&mut self, preset: ShapePreset, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn set_drawing_preset(
+        &mut self,
+        preset: ShapePreset,
+        cx: &mut Context<Self>,
+    ) {
         self.drawing_preset = if self.drawing_preset == Some(preset) {
             None
         } else {

@@ -32,7 +32,11 @@ const ROW_H: f32 = 30.;
 const ROW_FONT_SIZE: f32 = 14.;
 
 impl Editor {
-    pub(super) fn cue_table(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::editor) fn cue_table(
+        &self,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let _bench = crate::bench::timer(crate::bench::Stat::CueTableRenderTime);
         crate::bench::count(crate::bench::Stat::CueTableRender);
 
@@ -225,7 +229,7 @@ impl Editor {
             .child(body)
     }
 
-    pub(super) fn select_row(
+    pub(in crate::editor) fn select_row(
         &mut self,
         index: usize,
         modifiers: Modifiers,
@@ -295,7 +299,7 @@ impl Editor {
     }
 
     /// The cue-row context menu, positioned at the last right-click.
-    pub(super) fn row_context_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::editor) fn row_context_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(position) = self.row_menu else {
             return div().into_any_element();
         };

@@ -14,7 +14,7 @@ use crate::{
 use super::Editor;
 
 /// Tokens for the selected cue, kept until the selection or its text changes.
-pub(super) struct DictionaryCache {
+pub(in crate::editor) struct DictionaryCache {
     cue_id: u64,
     text: String,
     tokens: Vec<Token>,
@@ -22,7 +22,7 @@ pub(super) struct DictionaryCache {
 
 impl Editor {
     /// Load CC-CEDICT in the background when the editor starts.
-    pub(super) fn ensure_dictionary(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn ensure_dictionary(&mut self, cx: &mut Context<Self>) {
         if self.dictionary.is_some() || self.dictionary_error.is_some() || self.dictionary_loading {
             return;
         }
@@ -58,7 +58,7 @@ impl Editor {
         .detach();
     }
 
-    pub(super) fn dictionary_panel(&mut self) -> AnyElement {
+    pub(in crate::editor) fn dictionary_panel(&mut self) -> AnyElement {
         if let Some(error) = &self.dictionary_error {
             return message(format!("Could not load CC-CEDICT:\n{error}"), true);
         }

@@ -22,7 +22,7 @@ use crate::{
 const LANGUAGE: &str = "ass";
 
 /// Installs the ASS highlighter on one cue editor.
-pub(super) fn install(state: &mut EditorState, cx: &mut Context<EditorState>) {
+pub(in crate::editor) fn install(state: &mut EditorState, cx: &mut Context<EditorState>) {
     let factory: InputHighlighterFactory = Rc::new(|language| {
         language
             .eq_ignore_ascii_case(LANGUAGE)
@@ -33,7 +33,7 @@ pub(super) fn install(state: &mut EditorState, cx: &mut Context<EditorState>) {
 }
 
 /// The colours the editor resolves [`TagToken`] runs through.
-pub(super) fn resolver() -> SharedHighlightStyleResolver {
+pub(in crate::editor) fn resolver() -> SharedHighlightStyleResolver {
     Arc::new(AssHighlightStyles)
 }
 

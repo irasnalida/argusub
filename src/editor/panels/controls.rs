@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::{actions::*, subtitles::active_cue, theme::*, trace::trace, ui::DropdownChanged};
 
-use super::playhead::{Playhead, PlayheadState};
 use super::{Editor, video_pane};
+use crate::editor::playhead::{Playhead, PlayheadState};
 
 /// The icon painted inside a transport button.
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +35,7 @@ enum Glyph {
 const TRANSPORT_BUTTON: f32 = 22.;
 
 impl Editor {
-    pub(super) fn current_ms(&self) -> u64 {
+    pub(in crate::editor) fn current_ms(&self) -> u64 {
         self.player
             .as_ref()
             .map_or(0, |player| (player.position_us().max(0) / 1000) as u64)
@@ -61,7 +61,7 @@ impl Editor {
     }
 
     /// Applies a zoom choice from the transport dropdown.
-    pub(super) fn on_video_zoom_changed(
+    pub(in crate::editor) fn on_video_zoom_changed(
         &mut self,
         change: &DropdownChanged,
         cx: &mut Context<Self>,
@@ -73,7 +73,7 @@ impl Editor {
     }
 
     /// Scrolling over the zoom selector steps it like Aegisub's wheel.
-    pub(super) fn step_video_zoom(&mut self, steps: f32, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn step_video_zoom(&mut self, steps: f32, cx: &mut Context<Self>) {
         // The open list scrolls itself; its wheel must not also zoom.
         if self.video_zoom_dropdown.read(cx).is_open() {
             return;
@@ -100,7 +100,11 @@ impl Editor {
     }
 
     /// Keeps the zoom selector in step with the current video and pane size.
-    pub(super) fn sync_video_zoom_dropdown(&mut self, menu_above: bool, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn sync_video_zoom_dropdown(
+        &mut self,
+        menu_above: bool,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.video_zoom().map(video_pane::zoom_index);
         let enabled = self.player.as_ref().is_some_and(|player| {
             let (width, height) = player.video_size();
@@ -123,7 +127,7 @@ pub(crate) struct PlaybackControlsView {
 }
 
 impl PlaybackControlsView {
-    pub(super) fn new(
+    pub(in crate::editor) fn new(
         editor: WeakEntity<Editor>,
         playhead: Entity<Playhead>,
         global_bounds: Arc<Mutex<Bounds<Pixels>>>,
@@ -455,7 +459,7 @@ pub(crate) struct StatusView {
 }
 
 impl StatusView {
-    pub(super) fn new(editor: WeakEntity<Editor>, playhead: Entity<Playhead>) -> Self {
+    pub(in crate::editor) fn new(editor: WeakEntity<Editor>, playhead: Entity<Playhead>) -> Self {
         Self { editor, playhead }
     }
 }
