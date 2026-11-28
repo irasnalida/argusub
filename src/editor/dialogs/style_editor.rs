@@ -55,7 +55,7 @@ enum ColorField {
 
 /// Who applied the edit, and therefore where it is committed.
 #[derive(Clone)]
-pub(super) enum StyleEditorOwner {
+pub(in crate::editor) enum StyleEditorOwner {
     Manager(WeakEntity<StyleManagerWindow>),
     Editor(WeakEntity<Editor>),
 }
@@ -94,7 +94,7 @@ impl StyleEditorOwner {
     }
 }
 
-pub(super) struct StyleEditorWindow {
+pub(in crate::editor) struct StyleEditorWindow {
     owner: StyleEditorOwner,
     target: StyleTarget,
     format: Vec<String>,
@@ -230,7 +230,7 @@ fn field_index(field: ColorField) -> usize {
 }
 
 impl StyleEditorWindow {
-    pub(super) fn new(
+    pub(in crate::editor) fn new(
         owner: StyleEditorOwner,
         target: StyleTarget,
         working: AssStyle,
@@ -995,7 +995,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
 }
 
 /// Opens the style editor window centred on `window`, owned by the caller.
-pub(super) fn open_style_editor(
+pub(in crate::editor) fn open_style_editor(
     owner: StyleEditorOwner,
     target: StyleTarget,
     working: AssStyle,

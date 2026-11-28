@@ -21,7 +21,7 @@ use crate::{
 const PANEL_W: f32 = 500.;
 const PANEL_H: f32 = 390.;
 
-pub(super) struct ExportWindow {
+pub(in crate::editor) struct ExportWindow {
     editor: WeakEntity<Editor>,
     format: Entity<Dropdown>,
     text: Entity<Dropdown>,
@@ -235,7 +235,7 @@ impl Render for ExportWindow {
 }
 
 impl Editor {
-    pub(super) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.export_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())

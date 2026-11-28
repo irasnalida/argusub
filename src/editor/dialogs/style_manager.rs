@@ -29,7 +29,7 @@ const WINDOW_H: f32 = 640.;
 
 /// Which style set (and which entry in it) the editor is working on.
 #[derive(Clone, Debug)]
-pub(super) enum StyleTarget {
+pub(in crate::editor) enum StyleTarget {
     NewCurrent,
     Current(String),
     NewStorage,
@@ -37,11 +37,11 @@ pub(super) enum StyleTarget {
 }
 
 impl StyleTarget {
-    pub(super) fn is_storage(&self) -> bool {
+    pub(in crate::editor) fn is_storage(&self) -> bool {
         matches!(self, Self::NewStorage | Self::Storage(_))
     }
 
-    pub(super) fn original(&self) -> Option<&String> {
+    pub(in crate::editor) fn original(&self) -> Option<&String> {
         match self {
             Self::Current(name) | Self::Storage(name) => Some(name),
             _ => None,
@@ -51,7 +51,7 @@ impl StyleTarget {
 
 /// Validates an edit to one of the script's styles and returns the updated set
 /// plus the old/new name pair when dialogue lines should follow a rename.
-pub(super) fn edit_current_style(
+pub(in crate::editor) fn edit_current_style(
     set: &AssStyleSet,
     target: &StyleTarget,
     style: AssStyle,
@@ -116,7 +116,7 @@ enum Overlay {
     Prompt(PromptState),
 }
 
-pub(super) struct StyleManagerWindow {
+pub(in crate::editor) struct StyleManagerWindow {
     editor: WeakEntity<Editor>,
     catalog_names: Vec<String>,
     catalog: String,
@@ -135,7 +135,7 @@ pub(super) struct StyleManagerWindow {
 }
 
 impl StyleManagerWindow {
-    pub(super) fn new(
+    pub(in crate::editor) fn new(
         editor: WeakEntity<Editor>,
         preferred_catalog: String,
         current: AssStyleSet,
@@ -187,7 +187,11 @@ impl StyleManagerWindow {
     }
 
     /// Replaces the cached script styles after the editor changed them itself.
-    pub(super) fn set_current_styles(&mut self, styles: AssStyleSet, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn set_current_styles(
+        &mut self,
+        styles: AssStyleSet,
+        cx: &mut Context<Self>,
+    ) {
         if styles == self.current {
             return;
         }
@@ -584,7 +588,7 @@ impl StyleManagerWindow {
         }
     }
 
-    pub(super) fn style_usage(&self, name: &str, cx: &App) -> usize {
+    pub(in crate::editor) fn style_usage(&self, name: &str, cx: &App) -> usize {
         self.editor
             .read_with(cx, |editor, _| {
                 editor
@@ -761,7 +765,7 @@ impl StyleManagerWindow {
     // Editor callbacks
     // -----------------------------------------------------------------------
 
-    pub(super) fn commit_style(
+    pub(in crate::editor) fn commit_style(
         &mut self,
         target: StyleTarget,
         style: AssStyle,
@@ -1244,7 +1248,7 @@ impl Render for StyleManagerWindow {
     }
 }
 
-pub(super) fn tool_button(
+pub(in crate::editor) fn tool_button(
     id: (&'static str, usize),
     label: impl Into<SharedString>,
     enabled: bool,
@@ -1273,7 +1277,11 @@ pub(super) fn tool_button(
 }
 
 impl Editor {
-    pub(super) fn open_style_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn open_style_manager(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(handle) = self.style_manager_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())

@@ -40,7 +40,7 @@ enum Direction {
 
 /// Which rows the shift applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Affect {
+pub(in crate::editor) enum Affect {
     AllRows,
     SelectedRows,
     SelectionOnward,
@@ -48,7 +48,7 @@ pub(super) enum Affect {
 
 /// Which cue endpoints the shift moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TimeEdge {
+pub(in crate::editor) enum TimeEdge {
     Both,
     StartOnly,
     EndOnly,
@@ -56,13 +56,13 @@ pub(super) enum TimeEdge {
 
 /// A validated request from the dialog, applied by [`Editor::shift_times`].
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ShiftSettings {
+pub(in crate::editor) struct ShiftSettings {
     pub delta_ms: i64,
     pub affect: Affect,
     pub edges: TimeEdge,
 }
 
-pub(super) struct ShiftTimesWindow {
+pub(in crate::editor) struct ShiftTimesWindow {
     editor: WeakEntity<Editor>,
     time: Entity<TextInput>,
     frames: Entity<NumberInput>,
@@ -411,7 +411,11 @@ impl Render for ShiftTimesWindow {
 
 impl Editor {
     /// Opens the modeless Shift Times dialog, focusing it if it is already up.
-    pub(super) fn open_shift_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn open_shift_times(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(handle) = self.shift_times_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -474,7 +478,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn on_shift_times(
+    pub(in crate::editor) fn on_shift_times(
         &mut self,
         _: &ShiftTimes,
         window: &mut Window,
@@ -485,7 +489,7 @@ impl Editor {
     }
 
     /// Applies a validated shift, returning how many rows changed.
-    pub(super) fn shift_times(
+    pub(in crate::editor) fn shift_times(
         &mut self,
         settings: ShiftSettings,
         cx: &mut Context<Self>,

@@ -47,11 +47,13 @@ use crate::{
 };
 pub(crate) use controls::{PlaybackControlsView, StatusView};
 use cue_toolbar::CueColorPopup;
+use dialogs::properties::PropertiesWindow;
+use dialogs::style_editor::StyleEditorWindow;
+use dialogs::style_manager::StyleManagerWindow;
+use dialogs::{
+    export_dialog, paste_over, settings, shift_times, style_editor, style_manager, unsaved,
+};
 use playhead::{ActiveCue, Playhead, PlayheadState};
-use style_editor::StyleEditorWindow;
-use style_manager::StyleManagerWindow;
-
-use properties::PropertiesWindow;
 
 mod ass_highlight;
 #[cfg(all(feature = "automation", debug_assertions))]
@@ -64,25 +66,18 @@ mod cue_context_menu;
 mod cue_editor;
 mod cue_tags;
 mod cue_toolbar;
+mod dialogs;
 mod dictionary_panel;
-mod export_dialog;
 mod file_drop;
 mod file_toolbar;
 mod ocr_tool;
 mod panels;
-mod paste_over;
 mod playhead;
-mod properties;
 mod rows;
 mod save;
-mod settings;
-mod shift_times;
 mod shortcuts_catalog;
-mod style_editor;
-mod style_manager;
 mod table;
 mod titlebar;
-mod unsaved;
 mod vector_clip;
 mod vector_draw;
 mod video_pane;

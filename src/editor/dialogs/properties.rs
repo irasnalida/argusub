@@ -41,7 +41,7 @@ struct PropertiesInit {
     video_matrix: Option<YcbcrMatrix>,
 }
 
-pub(super) struct PropertiesWindow {
+pub(in crate::editor) struct PropertiesWindow {
     editor: WeakEntity<Editor>,
     source_x: Entity<NumberInput>,
     source_y: Entity<NumberInput>,
@@ -589,7 +589,11 @@ impl Render for PropertiesWindow {
 }
 
 impl Editor {
-    pub(super) fn open_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn open_properties(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(handle) = self.properties_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())

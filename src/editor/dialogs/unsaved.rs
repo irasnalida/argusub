@@ -16,7 +16,7 @@ const PANEL_H: f32 = 180.;
 
 /// What to do once the user has resolved unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PendingAction {
+pub(in crate::editor) enum PendingAction {
     NewSubtitles,
     OpenSubtitles,
     OpenDropped,
@@ -24,13 +24,13 @@ pub(super) enum PendingAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UnsavedChoice {
+pub(in crate::editor) enum UnsavedChoice {
     Save,
     Discard,
     Cancel,
 }
 
-pub(super) struct UnsavedWindow {
+pub(in crate::editor) struct UnsavedWindow {
     editor: WeakEntity<Editor>,
     pending: PendingAction,
     document: SharedString,
@@ -136,7 +136,7 @@ impl Render for UnsavedWindow {
 impl Editor {
     /// Runs `action` now when the document is clean, else asks what to do with
     /// the unsaved changes first.
-    pub(super) fn request_action(
+    pub(in crate::editor) fn request_action(
         &mut self,
         action: PendingAction,
         window: &mut Window,
@@ -149,7 +149,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn prompt_unsaved(
+    pub(in crate::editor) fn prompt_unsaved(
         &mut self,
         action: PendingAction,
         window: &mut Window,
@@ -216,7 +216,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn on_unsaved_choice(
+    pub(in crate::editor) fn on_unsaved_choice(
         &mut self,
         choice: UnsavedChoice,
         action: PendingAction,
@@ -234,7 +234,7 @@ impl Editor {
 
     /// Runs a file-document action once the editor is allowed to replace its
     /// content.
-    pub(super) fn run_action(&mut self, action: PendingAction, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn run_action(&mut self, action: PendingAction, cx: &mut Context<Self>) {
         match action {
             PendingAction::NewSubtitles => {
                 self.pending_drop = None;

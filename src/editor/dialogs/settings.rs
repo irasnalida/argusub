@@ -40,7 +40,7 @@ impl SettingsPage {
     }
 }
 
-pub(super) struct SettingsWindow {
+pub(in crate::editor) struct SettingsWindow {
     page: SettingsPage,
     key: Entity<TextInput>,
     status: SharedString,
@@ -355,7 +355,7 @@ impl Render for SettingsWindow {
 }
 
 impl Editor {
-    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -415,7 +415,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn on_open_settings(
+    pub(in crate::editor) fn on_open_settings(
         &mut self,
         _: &crate::actions::OpenSettings,
         window: &mut Window,

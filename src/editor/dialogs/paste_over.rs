@@ -33,7 +33,7 @@ const STANDARD_FIELDS: [&str; 10] = [
 
 /// One field of a subtitle line that Paste Over can copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PasteField {
+pub(in crate::editor) enum PasteField {
     Layer = 0,
     StartTime = 1,
     EndTime = 2,
@@ -48,10 +48,10 @@ pub(super) enum PasteField {
 }
 
 impl PasteField {
-    pub(super) const COUNT: usize = 11;
+    pub(in crate::editor) const COUNT: usize = 11;
 
     /// Every field, in the order the dialog lists them.
-    pub(super) const ALL: [Self; Self::COUNT] = [
+    pub(in crate::editor) const ALL: [Self; Self::COUNT] = [
         Self::Layer,
         Self::StartTime,
         Self::EndTime,
@@ -103,11 +103,11 @@ impl PasteField {
     }
 }
 
-pub(super) type FieldMask = [bool; PasteField::COUNT];
+pub(in crate::editor) type FieldMask = [bool; PasteField::COUNT];
 
 /// The fields checked when the dialog first opens: times, which is the common
 /// retiming pass.
-pub(super) fn default_fields() -> FieldMask {
+pub(in crate::editor) fn default_fields() -> FieldMask {
     let mut fields = [false; PasteField::COUNT];
     fields[PasteField::StartTime.index()] = true;
     fields[PasteField::EndTime.index()] = true;
@@ -147,7 +147,7 @@ impl TextParts {
 /// One line read from the clipboard. Values are keyed by lowercased `Format:`
 /// column name; plain-text clipboard lines only have `text`.
 #[derive(Clone, Debug, Default)]
-pub(super) struct SourceLine {
+pub(in crate::editor) struct SourceLine {
     values: BTreeMap<String, String>,
     text: TextParts,
 }
@@ -351,7 +351,7 @@ fn apply_translation(cue: &mut Cue, translation: &str) -> bool {
     true
 }
 
-pub(super) struct PasteOverWindow {
+pub(in crate::editor) struct PasteOverWindow {
     editor: WeakEntity<Editor>,
     /// The clipboard lines captured when the dialog opened.
     sources: Vec<SourceLine>,
@@ -532,7 +532,11 @@ impl Render for PasteOverWindow {
 
 impl Editor {
     /// Opens the modeless Paste Over dialog, focusing it if it is already up.
-    pub(super) fn open_paste_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn open_paste_over(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_menu = None;
         if let Some(handle) = self.paste_over_window {
             if handle
@@ -612,7 +616,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn on_paste_over(
+    pub(in crate::editor) fn on_paste_over(
         &mut self,
         _: &PasteOver,
         window: &mut Window,
@@ -625,7 +629,7 @@ impl Editor {
     /// Applies the checked fields from `sources` to the selected rows. One
     /// copied line fills every selected row; extra copied lines repeat the last
     /// one once the clipboard runs out.
-    pub(super) fn paste_over(
+    pub(in crate::editor) fn paste_over(
         &mut self,
         sources: &[SourceLine],
         fields: FieldMask,
