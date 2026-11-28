@@ -1,15 +1,14 @@
 # Runs one render benchmark scenario and writes a JSON report.
 #
-#   .\scripts\bench.ps1 -Video D:\clips\episode.mkv -Scenario playback -Frames 240
+#   .\scripts\bench.ps1 -Video bench\fixtures\sample.mp4 -Scenario playback -Frames 200
 #
-# The app must be built with the `bench` feature, which also enables GPUI
-# Fast's `Window::layout_stats` API. The harness prints a short summary to
-# stderr and the full JSON report to stdout; this script also stores it under
-# target\bench unless -Out points elsewhere.
+# Reports go to bench\runs and are ignored by Git. After each run the static
+# dashboard's data file (bench\data.js) is regenerated. Open bench\index.html
+# in a browser to view the results.
 
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
-    [string] $Video,
+    [Parameter(Position = 0)]
+    [string] $Video = "",
 
     [ValidateSet("idle", "notify", "hover", "playback")]
     [string] $Scenario = "playback",
@@ -18,15 +17,20 @@ param(
     [int] $Warmup = 10,
     [int] $SettleMs = 1000,
     [string] $Out,
-    [switch] $DebugBuild
+    [string] $Tag,
+    [switch] $DebugBuild,
+    [switch] $NoReport
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
+    if (-not $Tag) {
+        $Tag = Get-Date -Format "yyyyMMdd-HHmmss"
+    }
     if (-not $Out) {
-        $Out = Join-Path "target\bench" "$Scenario.json"
+        $Out = Join-Path "bench\runs" "$Tag-$Scenario.json"
     }
 
     $arguments = @("run")
@@ -36,13 +40,15 @@ try {
     $arguments += @(
         "--features", "bench",
         "--",
-        $Video,
         "--bench-scenario", $Scenario,
         "--bench-frames", "$Frames",
         "--bench-warmup", "$Warmup",
         "--bench-settle-ms", "$SettleMs",
         "--bench-out", $Out
     )
+    if ($Video) {
+        $arguments += $Video
+    }
 
     & cargo @arguments
     if ($LASTEXITCODE -ne 0) {
@@ -50,6 +56,9 @@ try {
     }
 
     Write-Host "bench: report written to $Out"
+    if (-not $NoReport) {
+        & (Join-Path $PSScriptRoot "bench-report.ps1")
+    }
 }
 finally {
     Pop-Location

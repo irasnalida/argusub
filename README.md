@@ -108,11 +108,26 @@ cargo run --release --features bench -- .\episode.mkv `
     --bench-scenario playback --bench-frames 240
 ```
 
-Or use the wrapper, which stores the report under `target\bench\`:
+Or use the wrapper, which saves the report under `bench\runs\` and refreshes
+the dashboard data:
 
 ```powershell
 .\scripts\bench.ps1 -Video .\episode.mkv -Scenario playback -Frames 240
 ```
+
+The whole `bench\` folder is ignored by Git: reports, fixtures, `data.js`, and
+the dashboard itself are local artifacts. Open `bench\index.html` directly in a
+browser after a run. The page reads `bench\data.js`, so no web server is needed.
+
+`bench.ps1` calls `scripts\bench-report.ps1` at the end. Run that script
+manually after invoking the binary yourself:
+
+```powershell
+.\scripts\bench-report.ps1
+```
+
+If PowerShell blocks local scripts, run them with
+`powershell -ExecutionPolicy Bypass -File .\scripts\bench.ps1 ...`.
 
 Scenarios:
 
