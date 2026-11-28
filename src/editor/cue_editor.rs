@@ -31,6 +31,7 @@ pub(super) fn cue_editor_style() -> InputEditorStyle {
 
 impl Editor {
     pub(super) fn cue_editor_panel(&self) -> impl IntoElement {
+        let bounds = self.cue_editor_bounds.clone();
         div()
             .w_full()
             .h(px(CUE_EDITOR_H))
@@ -41,6 +42,11 @@ impl Editor {
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(first) = children.first() {
+                    *bounds.lock() = *first;
+                }
+            })
             .child(self.cue_editor_section(&self.cue_source_editor))
             .child(div().h(px(1.)).w_full().flex_none().bg(rgb(BORDER)))
             .child(self.cue_editor_section(&self.cue_translation_editor))
@@ -62,8 +68,17 @@ impl Editor {
             .child(TextEditor::new(editor))
     }
 
+    /// The editor for one cue field.
+    pub(super) fn cue_editor(&self, field: CueField) -> &Entity<EditorState> {
+        match field {
+            CueField::Source => &self.cue_source_editor,
+            CueField::Translation => &self.cue_translation_editor,
+        }
+    }
+
     /// Points both editors at the anchor cue without emitting change events.
     pub(super) fn load_cue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_cue_menu(cx);
         let key = self.anchor_id;
         let (source, translation) = match self.anchor_cue() {
             Some(cue) => (
@@ -105,23 +120,39 @@ impl Editor {
         let Some(anchor) = self.anchor_id else {
             return;
         };
-        let editor = match field {
-            CueField::Source => &self.cue_source_editor,
-            CueField::Translation => &self.cue_translation_editor,
-        };
-        let text = editor.read(cx).value().to_string();
-        let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
-            return;
-        };
-        if cue.editor_text(field) == text {
+        self.dismiss_cue_menu(cx);
+        let text = self.cue_editor(field).read(cx).value().to_string();
+        if self
+            .anchor_cue()
+            .is_some_and(|cue| cue.editor_text(field) == text)
+        {
             return;
         }
         let summary = excerpt(&text);
-        cue.set_editor_text(field, text);
-
         trace!("edit: cue {} {} \"{}\"", anchor, field.label(), summary);
-        self.refresh_ass_after_edit();
+        self.commit_cue_field(field, text);
         cx.notify();
+    }
+
+    /// Writes one field back to the anchor cue and refreshes the overlay.
+    pub(super) fn commit_cue_field(&mut self, field: CueField, text: String) {
+        let Some(anchor) = self.anchor_id else {
+            return;
+        };
+        let changed = {
+            let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
+                return;
+            };
+            if cue.editor_text(field) == text {
+                false
+            } else {
+                cue.set_editor_text(field, text);
+                true
+            }
+        };
+        if changed {
+            self.refresh_ass_after_edit();
+        }
     }
 
     /// Focuses the source editor, used after inserting a new line.

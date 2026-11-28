@@ -11,6 +11,7 @@ use crate::{
     subtitles::{CueField, active_cue, format_ts},
     theme::*,
     trace::trace,
+    ui::{context_item, context_separator},
 };
 
 use super::{
@@ -120,6 +121,7 @@ impl Editor {
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                         this.row_menu = None;
+                                        this.dismiss_cue_menu(cx);
                                         window.focus(&this.table_focus, cx);
                                         if event.click_count >= 2 {
                                             this.select_row(
@@ -138,6 +140,7 @@ impl Editor {
                                     MouseButton::Right,
                                     cx.listener(
                                         move |this, _event: &MouseDownEvent, window, cx| {
+                                            this.dismiss_cue_menu(cx);
                                             window.focus(&this.table_focus, cx);
                                             let Some(id) = this.cues.get(index).map(|cue| cue.id)
                                             else {
@@ -199,6 +202,7 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.dismiss_cue_menu(cx);
                     window.focus(&this.table_focus, cx);
                     this.row_menu = Some(event.position);
                     cx.notify();
@@ -428,36 +432,4 @@ impl Editor {
             .child(menu)
             .into_any_element()
     }
-}
-
-fn context_item(
-    id: (&'static str, usize),
-    label: &'static str,
-    shortcut: &'static str,
-    enabled: bool,
-    handler: impl Fn(&MouseDownEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .mx(px(3.))
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .rounded_sm()
-        .text_color(rgb(if enabled { TEXT } else { TEXT_DIM }))
-        .when(enabled, |this| {
-            this.cursor_pointer()
-                .hover(|style| style.bg(rgb(PANEL_HI)))
-                .on_mouse_down(MouseButton::Left, handler)
-        })
-        .when(!enabled, |this| this.opacity(0.5))
-        .child(label)
-        .child(div().text_color(rgb(TEXT_DIM)).child(shortcut))
-}
-
-fn context_separator() -> impl IntoElement {
-    div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(rgb(BORDER))
 }

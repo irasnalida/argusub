@@ -25,6 +25,7 @@ use crate::{
 
 use super::{
     Editor,
+    cue_tags::{insert_tags, override_block_at, replace_block, tag_name, tag_spans},
     style_editor::{StyleEditorOwner, open_style_editor},
     style_manager::{StyleTarget, edit_current_style, tool_button},
 };
@@ -265,26 +266,6 @@ fn hex_includes_alpha(value: &str) -> bool {
     hex.len() >= 7
 }
 
-/// Inserts `open` at the start of `range` and `close` at its end, returning the
-/// new text and the range covering the original selection.
-fn insert_tags(text: &str, range: Range<usize>, open: &str, close: &str) -> (String, Range<usize>) {
-    let start = range.start.min(text.len());
-    let end = range.end.min(text.len()).max(start);
-    let mut out = String::with_capacity(text.len() + open.len() + close.len());
-    out.push_str(&text[..start]);
-    out.push_str(open);
-    out.push_str(&text[start..end]);
-    let selection_start = start + open.len();
-    let selection_end = if start == end {
-        selection_start
-    } else {
-        out.push_str(close);
-        end + open.len()
-    };
-    out.push_str(&text[end..]);
-    (out, selection_start..selection_end)
-}
-
 /// Wraps the selection in a toggle tag pair, or inserts a single tag at the
 /// cursor when there is no selection.
 fn toggle_tags(
@@ -311,71 +292,6 @@ fn color_override_tags(field: usize, color: AssColor, base: AssColor) -> (String
         close.push_str(&format!("\\{number}a{}", base.to_override_alpha()));
     }
     (format!("{{{open}}}"), format!("{{{close}}}"))
-}
-
-/// The `{...}` block whose braces contain `offset`, braces included.
-///
-/// A cursor on the opening brace or just after the closing brace is outside the
-/// block: the tags only take effect after the block ends.
-fn override_block_at(text: &str, offset: usize) -> Option<Range<usize>> {
-    let mut position = 0;
-    while let Some(relative) = text[position..].find('{') {
-        let open = position + relative;
-        let Some(relative_close) = text[open + 1..].find('}') else {
-            return None;
-        };
-        let close = open + 1 + relative_close;
-        if offset > open && offset <= close {
-            return Some(open..close + 1);
-        }
-        if offset <= open {
-            return None;
-        }
-        position = close + 1;
-    }
-    None
-}
-
-/// The byte spans of the top-level tags in an override block, leading
-/// backslashes included.
-///
-/// Tags nested in parentheses (`\t(\1c...)`) belong to their parent tag, so
-/// they are never rewritten on their own.
-fn tag_spans(block: &str) -> Vec<Range<usize>> {
-    let mut spans = Vec::new();
-    let mut position = 0;
-    while let Some(relative) = block[position..].find('\\') {
-        let start = position + relative;
-        let mut depth = 0i32;
-        let mut end = block.len();
-        for (offset, character) in block[start..].char_indices().skip(1) {
-            match character {
-                '(' => depth += 1,
-                ')' => depth = (depth - 1).max(0),
-                '\\' if depth == 0 => {
-                    end = start + offset;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        spans.push(start..end);
-        position = end;
-    }
-    spans
-}
-
-/// The name of a tag token (`\1c`, `\bord`), without the backslash or value.
-fn tag_name(token: &str) -> &str {
-    let body = token.strip_prefix('\\').unwrap_or(token);
-    let name_len = if body.starts_with(|character: char| character.is_ascii_alphabetic()) {
-        body.find(|character: char| !character.is_ascii_alphabetic())
-            .unwrap_or(body.len())
-    } else {
-        body.find(|character: char| !character.is_ascii_alphanumeric())
-            .unwrap_or(body.len())
-    };
-    &body[..name_len]
 }
 
 /// Rewrites the colour tags for `field` in an override block's inner text.
@@ -450,19 +366,6 @@ fn set_flag_in_block(block: &str, style: InlineStyle, enabled: bool) -> String {
         out.push_str(value);
     }
     out
-}
-
-/// Rebuilds `text` with the block at `block` replaced by `inner`, returning the
-/// new text and a collapsed caret just after the rebuilt block.
-fn replace_block(text: &str, block: Range<usize>, inner: &str) -> (String, Range<usize>) {
-    let caret = block.start + 1 + inner.len() + 1;
-    let mut out = String::with_capacity(text.len() + inner.len());
-    out.push_str(&text[..block.start]);
-    out.push('{');
-    out.push_str(inner);
-    out.push('}');
-    out.push_str(&text[block.end..]);
-    (out, caret..caret)
 }
 
 /// Applies a colour at `range`.
@@ -1085,7 +988,7 @@ impl Editor {
         self.ass_builder.as_ref().map(|builder| builder.styles())
     }
 
-    fn anchor_style(&self) -> Option<AssStyle> {
+    pub(super) fn anchor_style(&self) -> Option<AssStyle> {
         let cue = self.anchor_cue()?;
         let styles = self.current_styles()?;
         let index = styles.find(&cue.style)?;
@@ -1385,20 +1288,6 @@ mod tests {
             b: 0,
             a: 0,
         }
-    }
-
-    #[test]
-    fn finds_the_block_around_an_offset() {
-        let text = "aaaa{\\1c&HFFFF00&}bbbb{\\1c&H0000FF&}ccc";
-        // Inside the first tag's value, and just before its `}`.
-        assert_eq!(override_block_at(text, 12), Some(4..18));
-        assert_eq!(override_block_at(text, 17), Some(4..18));
-        // On the opening brace and right after the block are outside it.
-        assert_eq!(override_block_at(text, 4), None);
-        assert_eq!(override_block_at(text, 18), None);
-        assert_eq!(override_block_at(text, 30), Some(22..36));
-        assert_eq!(override_block_at(text, 39), None);
-        assert_eq!(override_block_at("plain text", 5), None);
     }
 
     #[test]

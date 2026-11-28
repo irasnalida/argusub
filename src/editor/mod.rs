@@ -55,7 +55,9 @@ mod ass_highlight;
 pub(crate) mod automation_hooks;
 mod commands;
 mod controls;
+mod cue_context_menu;
 mod cue_editor;
+mod cue_tags;
 mod cue_toolbar;
 mod dictionary_panel;
 mod export_dialog;
@@ -156,6 +158,10 @@ pub struct Editor {
     unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
     /// Position of the open cue-row context menu, in window coordinates.
     pub(super) row_menu: Option<Point<Pixels>>,
+    /// The open cue-editor tag menu, if any.
+    cue_menu: Option<cue_context_menu::CueEditorMenu>,
+    /// Focus for the cue-editor tag menu while it is open.
+    cue_menu_focus: FocusHandle,
     /// Choice made in the unsaved-changes dialog, run once that window is gone.
     pending_unsaved: Option<(unsaved::UnsavedChoice, unsaved::PendingAction)>,
     /// File from the latest window drop, waiting for the unsaved prompt.
@@ -214,6 +220,9 @@ pub struct Editor {
     pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
     /// Where the video sits in window coordinates, recorded by its overlay.
     pub(super) visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
+    /// Where the cue editor panel sits, recorded at prepaint so the tag menu can
+    /// open just to its left.
+    cue_editor_bounds: Arc<Mutex<Bounds<Pixels>>>,
     play_ticker_gen: u64,
     /// End of the line "play current line" is playing, in milliseconds. The UI
     /// ticker pauses once the clock passes it; any manual transport clears it.
@@ -258,6 +267,7 @@ impl Focusable for Editor {
 
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let weak_editor = cx.weak_entity();
         let cue_source_editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
@@ -269,6 +279,7 @@ impl Editor {
             state.set_editor_style(cue_editor::cue_editor_style());
             state.set_readonly(true, cx);
             ass_highlight::install(state, cx);
+            cue_context_menu::install(state, weak_editor.clone(), CueField::Source);
         });
         let _cue_source_editor_events = cx
             .subscribe(&cue_source_editor, |this, _, event: &InputEvent, cx| {
@@ -286,6 +297,7 @@ impl Editor {
             state.set_editor_style(cue_editor::cue_editor_style());
             state.set_readonly(true, cx);
             ass_highlight::install(state, cx);
+            cue_context_menu::install(state, weak_editor.clone(), CueField::Translation);
         });
         let _cue_translation_editor_events = cx.subscribe(
             &cue_translation_editor,
@@ -452,6 +464,8 @@ impl Editor {
             paste_over_fields: paste_over::default_fields(),
             unsaved_window: None,
             row_menu: None,
+            cue_menu: None,
+            cue_menu_focus: cx.focus_handle(),
             pending_unsaved: None,
             pending_drop: None,
             subtitle_path: None,
@@ -481,6 +495,7 @@ impl Editor {
             dictionary_loading: false,
             ocr_drag: None,
             visual_bounds: Arc::new(Mutex::new(Bounds::default())),
+            cue_editor_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
             play_until_ms: None,
             play_line_armed: false,
@@ -1202,8 +1217,14 @@ impl Render for Editor {
             )
             .child(self.status_bar());
 
-        if self.row_menu.is_some() {
+        let root = if self.row_menu.is_some() {
             root.child(deferred(self.row_context_menu(cx)).priority(3))
+        } else {
+            root
+        };
+
+        if self.cue_menu.is_some() {
+            root.child(deferred(self.cue_context_menu(cx)).priority(3))
         } else {
             root
         }

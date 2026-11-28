@@ -14,6 +14,8 @@
 use crate::ass::{AssScript, AssStyleSet};
 use crate::subtitles::Cue;
 
+use super::cue_tags::ssa_to_ass;
+
 /// Which Aegisub visual tool is active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum VisualTool {
@@ -752,20 +754,6 @@ pub(super) fn line_alignment(cue: &Cue, styles: &AssStyleSet) -> i32 {
         align = 2;
     }
     align
-}
-
-/// SSA alignment values to the ASS (numpad) scheme.
-fn ssa_to_ass(value: i32) -> i32 {
-    match value {
-        1..=3 => value,
-        5 => 7,
-        6 => 8,
-        7 => 9,
-        9 => 4,
-        10 => 5,
-        11 => 6,
-        _ => 2,
-    }
 }
 
 /// Maps a script point to video-local display pixels.

@@ -48,6 +48,51 @@ pub fn form_group(content: impl IntoElement) -> Div {
     div().flex().flex_col().gap_1().child(content)
 }
 
+/// One row in a deferred context menu.
+pub fn context_item(
+    id: (&'static str, usize),
+    label: impl Into<SharedString>,
+    trailing: impl Into<SharedString>,
+    enabled: bool,
+    handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .mx(px(3.))
+        .px_2()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .rounded_sm()
+        .text_color(rgb(if enabled { TEXT } else { TEXT_DIM }))
+        .when(enabled, |this| {
+            this.cursor_pointer()
+                .hover(|style| style.bg(rgb(PANEL_HI)))
+                .on_mouse_down(MouseButton::Left, handler)
+        })
+        .when(!enabled, |this| this.opacity(0.5))
+        .child(label.into())
+        .child(div().text_color(rgb(TEXT_DIM)).child(trailing.into()))
+}
+
+/// A divider between groups of context-menu rows.
+pub fn context_separator() -> impl IntoElement {
+    div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(rgb(BORDER))
+}
+
+/// A small dim heading inside a context menu.
+pub fn context_heading(label: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .px_2()
+        .pt_1()
+        .pb(px(2.))
+        .text_xs()
+        .text_color(rgb(TEXT_DIM))
+        .child(label.into())
+}
+
 pub fn radio_option(
     id: impl Into<ElementId>,
     label: &'static str,
