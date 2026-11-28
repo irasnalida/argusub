@@ -7,7 +7,7 @@ use std::ops::Range;
 
 /// Inserts `open` at the start of `range` and `close` at its end, returning the
 /// new text and the range covering the original selection.
-pub(super) fn insert_tags(
+pub(in crate::editor) fn insert_tags(
     text: &str,
     range: Range<usize>,
     open: &str,
@@ -34,7 +34,7 @@ pub(super) fn insert_tags(
 ///
 /// A cursor on the opening brace or just after the closing brace is outside the
 /// block: the tags only take effect after the block ends.
-pub(super) fn override_block_at(text: &str, offset: usize) -> Option<Range<usize>> {
+pub(in crate::editor) fn override_block_at(text: &str, offset: usize) -> Option<Range<usize>> {
     let mut position = 0;
     while let Some(relative) = text[position..].find('{') {
         let open = position + relative;
@@ -56,7 +56,7 @@ pub(super) fn override_block_at(text: &str, offset: usize) -> Option<Range<usize
 ///
 /// Tags nested in parentheses (`\t(\1c...)`) belong to their parent tag, so
 /// they are never rewritten on their own.
-pub(super) fn tag_spans(block: &str) -> Vec<Range<usize>> {
+pub(in crate::editor) fn tag_spans(block: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut position = 0;
     while let Some(relative) = block[position..].find('\\') {
@@ -81,7 +81,7 @@ pub(super) fn tag_spans(block: &str) -> Vec<Range<usize>> {
 }
 
 /// The name of a tag token (`\1c`, `\bord`), without the backslash or value.
-pub(super) fn tag_name(token: &str) -> &str {
+pub(in crate::editor) fn tag_name(token: &str) -> &str {
     let body = token.strip_prefix('\\').unwrap_or(token);
     let name_len = if body.starts_with(|character: char| character.is_ascii_alphabetic()) {
         body.find(|character: char| !character.is_ascii_alphabetic())
@@ -95,7 +95,7 @@ pub(super) fn tag_name(token: &str) -> &str {
 
 /// Rebuilds `text` with the block at `block` replaced by `inner`, returning the
 /// new text and a collapsed caret just after the rebuilt block.
-pub(super) fn replace_block(
+pub(in crate::editor) fn replace_block(
     text: &str,
     block: Range<usize>,
     inner: &str,
@@ -112,17 +112,17 @@ pub(super) fn replace_block(
 
 /// A tag the cue editor menu can insert.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TagTemplate {
+pub(in crate::editor) struct TagTemplate {
     /// Complete tag text, without a surrounding `{...}` block.
-    pub(super) text: String,
+    pub(in crate::editor) text: String,
     /// Select the value after the name (or inside the parentheses) when the
     /// tag is inserted, so typing replaces the defaults.
-    pub(super) select: bool,
+    pub(in crate::editor) select: bool,
 }
 
 impl TagTemplate {
     /// A tag whose parameters should be selected for editing.
-    pub(super) fn new(text: impl Into<String>) -> Self {
+    pub(in crate::editor) fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             select: true,
@@ -130,7 +130,7 @@ impl TagTemplate {
     }
 
     /// A tag with no editable value; the caret lands after it.
-    pub(super) fn caret(text: impl Into<String>) -> Self {
+    pub(in crate::editor) fn caret(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             select: false,
@@ -143,7 +143,7 @@ impl TagTemplate {
 /// Inside an override block the tag joins that block: at the caret when it sits
 /// between tags, or after the tag that contains the caret so a tag is never
 /// split. Outside a block a new `{...}` block is created at the caret.
-pub(super) fn apply_at_caret(
+pub(in crate::editor) fn apply_at_caret(
     text: &str,
     caret: usize,
     template: &TagTemplate,
@@ -225,7 +225,7 @@ fn template_selection(text: &str) -> Option<Range<usize>> {
 
 /// The last `\an` or `\a` alignment in `text`, converted to the ASS numpad
 /// scheme. Later tags win, matching how the renderer applies repeated tags.
-pub(super) fn last_alignment(text: &str) -> Option<i32> {
+pub(in crate::editor) fn last_alignment(text: &str) -> Option<i32> {
     let mut alignment = None;
     for block in override_blocks(text) {
         let inner = &text[block.start + 1..block.end - 1];
@@ -265,7 +265,7 @@ fn override_blocks(text: &str) -> Vec<Range<usize>> {
 }
 
 /// SSA alignment values to the ASS (numpad) scheme.
-pub(super) fn ssa_to_ass(value: i32) -> i32 {
+pub(in crate::editor) fn ssa_to_ass(value: i32) -> i32 {
     match value {
         1..=3 => value,
         5 => 7,

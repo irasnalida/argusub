@@ -16,7 +16,7 @@ use super::{Editor, visual_tool::Point};
 
 /// The crop box currently being dragged, in video-local display pixels.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OcrDragState {
+pub(in crate::editor) struct OcrDragState {
     pub start: Point,
     pub current: Point,
     pub overwrite: bool,
@@ -55,7 +55,12 @@ impl Editor {
 
     /// Starts OCR for a normalized crop area. `overwrite` replaces the anchor
     /// cue instead of creating a new cue at the playhead.
-    pub(super) fn start_ocr(&mut self, area: OcrArea, overwrite: bool, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn start_ocr(
+        &mut self,
+        area: OcrArea,
+        overwrite: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.video_path.clone() else {
             self.status = "Open a video before running OCR".into();
             cx.notify();

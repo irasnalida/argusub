@@ -1,4 +1,4 @@
-//! The cue editor's right-click tag menu.
+﻿//! The cue editor's right-click tag menu.
 //!
 //! Insertion is caret-based: the tag joins the override block under the caret,
 //! or a new block is created there. Parameter defaults are selected after
@@ -19,10 +19,8 @@ use crate::{
     ui::{context_heading, context_item, context_separator},
 };
 
-use super::{
-    Editor,
-    cue_tags::{self, TagTemplate},
-};
+use super::Editor;
+use crate::editor::tools::cue_tags::{self, TagTemplate};
 
 /// Menu width, also used to place its right edge against the cue editor.
 const MENU_W: f32 = 344.;
@@ -206,7 +204,7 @@ impl Editor {
                 }
             }))
             .child(context_heading(format!(
-                "Override tags — {}",
+                "Override tags â€” {}",
                 field.label()
             )))
             .child(context_heading("Alignment"))

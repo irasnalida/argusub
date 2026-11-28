@@ -1,4 +1,4 @@
-//! The video pane: the fixed display size, the clipping row it lives in, the
+﻿//! The video pane: the fixed display size, the clipping row it lives in, the
 //! layout numbers that keep the transport bar visible, and the visual
 //! typesetting tools layered over the video.
 
@@ -17,8 +17,8 @@ use crate::{
     trace::trace,
 };
 
-use super::{
-    Editor,
+use super::Editor;
+use crate::editor::tools::{
     ocr_tool::OcrDragState,
     vector_clip::{self, VectorInteraction, VectorMode},
     vector_draw,

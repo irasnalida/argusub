@@ -18,7 +18,7 @@ use super::cue_tags::ssa_to_ass;
 
 /// Which Aegisub visual tool is active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum VisualTool {
+pub(in crate::editor) enum VisualTool {
     /// Crosshair double-click-to-position tool (Aegisub's "Standard").
     #[default]
     Cross,
@@ -41,7 +41,7 @@ pub(super) enum VisualTool {
 }
 
 impl VisualTool {
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::editor) fn label(self) -> &'static str {
         match self {
             Self::Cross => "Standard",
             Self::Drag => "Drag",
@@ -55,19 +55,19 @@ impl VisualTool {
         }
     }
 
-    pub(super) fn is_rotate(self) -> bool {
+    pub(in crate::editor) fn is_rotate(self) -> bool {
         matches!(self, Self::RotateZ | Self::RotateXY)
     }
 
     /// Whether the tool edits a spline with the shared vector editor.
-    pub(super) fn is_shape_editor(self) -> bool {
+    pub(in crate::editor) fn is_shape_editor(self) -> bool {
         matches!(self, Self::ClipVector | Self::Draw)
     }
 }
 
 /// A point in script coordinates (ASS `PlayRes` space).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Point {
+pub(in crate::editor) struct Point {
     pub x: f32,
     pub y: f32,
 }
@@ -97,18 +97,18 @@ impl std::ops::Mul<f32> for Point {
 }
 
 impl Point {
-    pub(super) fn new(x: f32, y: f32) -> Self {
+    pub(in crate::editor) fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
 
-    pub(super) fn offset(self, delta: Point) -> Self {
+    pub(in crate::editor) fn offset(self, delta: Point) -> Self {
         Self::new(self.x + delta.x, self.y + delta.y)
     }
 }
 
 /// One draggable point of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FeatureKind {
+pub(in crate::editor) enum FeatureKind {
     /// `\move` start, or the `\pos` anchor.
     Start,
     /// `\move` destination.
@@ -119,7 +119,7 @@ pub(super) enum FeatureKind {
 
 impl FeatureKind {
     /// Higher layers win hit-testing ties, matching Aegisub.
-    pub(super) fn layer(self) -> i32 {
+    pub(in crate::editor) fn layer(self) -> i32 {
         match self {
             Self::Start => 0,
             Self::End => 1,
@@ -130,7 +130,7 @@ impl FeatureKind {
 
 /// The position tags currently on a line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct LineGeometry {
+pub(in crate::editor) struct LineGeometry {
     /// `\pos` or the `\move` start, or the style-derived default.
     pub start: Point,
     /// The `\move` destination, when the line animates.
@@ -144,7 +144,7 @@ pub(super) struct LineGeometry {
 impl LineGeometry {
     /// Reads `pos`/`move`/`org` from a line and falls back to its style
     /// alignment and margins, mirroring Aegisub's `GetLinePosition`.
-    pub(super) fn read(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> Self {
+    pub(in crate::editor) fn read(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> Self {
         let text = override_text(cue);
         let mut geometry = Self::from_text(&text);
         if !has_position(&text) {
@@ -176,7 +176,7 @@ struct MoveTag {
 
 /// Rotation, scale and shear read from a line, with style defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct LineTransform {
+pub(in crate::editor) struct LineTransform {
     /// X, Y and Z rotation in degrees.
     pub rotation: (f32, f32, f32),
     /// X and Y scale in percent.
@@ -187,7 +187,7 @@ pub(super) struct LineTransform {
 
 impl LineTransform {
     /// Reads rotation/scale/shear from the style and the line's overrides.
-    pub(super) fn read(cue: &Cue, styles: &AssStyleSet) -> Self {
+    pub(in crate::editor) fn read(cue: &Cue, styles: &AssStyleSet) -> Self {
         let style = styles
             .find(&cue.style)
             .and_then(|index| styles.styles.get(index));
@@ -232,14 +232,14 @@ impl LineTransform {
 
 /// The active line's position, origin and rotation transform.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RotationGeometry {
+pub(in crate::editor) struct RotationGeometry {
     pub position: Point,
     pub origin: Point,
     pub transform: LineTransform,
 }
 
 impl RotationGeometry {
-    pub(super) fn read(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> Self {
+    pub(in crate::editor) fn read(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> Self {
         let geometry = LineGeometry::read(cue, script, styles);
         Self {
             position: geometry.start,
@@ -251,7 +251,7 @@ impl RotationGeometry {
 
 /// A pointer hold in progress: a rotate gesture or a scale gesture.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum VisualHold {
+pub(in crate::editor) enum VisualHold {
     /// Rotate around Z from a pointer angle.
     RotateZ {
         /// The origin in video-local display pixels.
@@ -280,20 +280,20 @@ pub(super) enum VisualHold {
 
 /// A rectangle in display or script coordinates. `min`/`max` are normalized.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Rect {
+pub(in crate::editor) struct Rect {
     pub min: Point,
     pub max: Point,
 }
 
 impl Rect {
-    pub(super) fn new(a: Point, b: Point) -> Self {
+    pub(in crate::editor) fn new(a: Point, b: Point) -> Self {
         Self {
             min: Point::new(a.x.min(b.x), a.y.min(b.y)),
             max: Point::new(a.x.max(b.x), a.y.max(b.y)),
         }
     }
 
-    pub(super) fn corners(self) -> [Point; 4] {
+    pub(in crate::editor) fn corners(self) -> [Point; 4] {
         [
             self.min,
             Point::new(self.max.x, self.min.y),
@@ -305,7 +305,7 @@ impl Rect {
 
 /// A rectangular or new clip drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ClipDrag {
+pub(in crate::editor) struct ClipDrag {
     pub kind: ClipDragKind,
     /// The rectangle shown and committed while the drag is in progress, in
     /// video-local display pixels.
@@ -313,7 +313,7 @@ pub(super) struct ClipDrag {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum ClipDragKind {
+pub(in crate::editor) enum ClipDragKind {
     /// Dragging from empty space creates a new rectangle.
     New { start: Point },
     /// Dragging one of the four corners keeps the opposite edges fixed.
@@ -322,7 +322,7 @@ pub(super) enum ClipDragKind {
 
 impl ClipDrag {
     /// The draft rectangle for `pointer`, in display pixels.
-    pub(super) fn update(self, pointer: Point, display: (f32, f32)) -> Self {
+    pub(in crate::editor) fn update(self, pointer: Point, display: (f32, f32)) -> Self {
         let clamp =
             |point: Point| Point::new(point.x.clamp(0.0, display.0), point.y.clamp(0.0, display.1));
         let pointer = clamp(pointer);
@@ -357,13 +357,13 @@ impl ClipDrag {
 
 /// The active line's rectangular clip, in script coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct LineClip {
+pub(in crate::editor) struct LineClip {
     pub rect: Rect,
     pub inverse: bool,
 }
 
 impl LineClip {
-    pub(super) fn read(cue: &Cue, play_res: (u32, u32)) -> Self {
+    pub(in crate::editor) fn read(cue: &Cue, play_res: (u32, u32)) -> Self {
         let text = override_text(cue);
         let inverse = read_tag_value(&text, "iclip").is_some();
         let args = read_tag_value(&text, "iclip").or_else(|| read_tag_value(&text, "clip"));
@@ -382,7 +382,7 @@ impl LineClip {
     }
 }
 
-pub(super) fn parse_rect(value: &str) -> Option<(Point, Point)> {
+pub(in crate::editor) fn parse_rect(value: &str) -> Option<(Point, Point)> {
     let values: Vec<f32> = value
         .split(',')
         .map(|part| part.trim().parse::<f32>().ok())
@@ -398,7 +398,7 @@ pub(super) fn parse_rect(value: &str) -> Option<(Point, Point)> {
 
 /// The raw argument of a line's `\clip`/`\iclip` tag, plus whether it is
 /// inverted. Returns `None` when the line has no clip.
-pub(super) fn clip_argument(cue: &Cue) -> Option<(String, bool)> {
+pub(in crate::editor) fn clip_argument(cue: &Cue) -> Option<(String, bool)> {
     let text = override_text(cue);
     let inverse = read_tag_value(&text, "iclip").is_some();
     let value = read_tag_value(&text, "iclip").or_else(|| read_tag_value(&text, "clip"))?;
@@ -406,7 +406,7 @@ pub(super) fn clip_argument(cue: &Cue) -> Option<(String, bool)> {
 }
 
 /// Removes tags from the translation's first override block.
-pub(super) fn remove_overrides(cue: &mut Cue, names: &[&str]) {
+pub(in crate::editor) fn remove_overrides(cue: &mut Cue, names: &[&str]) {
     let (prefix, body) = crate::subtitles::split_ass_prefix(&cue.translation);
     let prefix = prefix.trim_start();
     let Some(close) = prefix.strip_prefix('{').and_then(|rest| rest.find('}')) else {
@@ -434,12 +434,12 @@ pub(super) fn remove_overrides(cue: &mut Cue, names: &[&str]) {
 }
 
 /// Whether this line already uses an inverse clip.
-pub(super) fn has_iclip(cue: &Cue) -> bool {
+pub(in crate::editor) fn has_iclip(cue: &Cue) -> bool {
     cue.translation.contains("\\iclip")
 }
 
 /// Writes a rectangular clip to `cue`, preserving its `\clip`/`\iclip` mode.
-pub(super) fn set_clip(cue: &mut Cue, rect: Rect) {
+pub(in crate::editor) fn set_clip(cue: &mut Cue, rect: Rect) {
     let tag = if has_iclip(cue) { "\\iclip" } else { "\\clip" };
     set_override(
         cue,
@@ -453,7 +453,7 @@ pub(super) fn set_clip(cue: &mut Cue, rect: Rect) {
 }
 
 /// Aegisub's scale hold math. `pointer` and `start` are display pixels.
-pub(super) fn scaled(
+pub(in crate::editor) fn scaled(
     initial: Point,
     start: Point,
     pointer: Point,
@@ -504,7 +504,7 @@ fn single_axis(delta: Point) -> Point {
 }
 
 /// Keeps the scale guide inside the video, as Aegisub's base point clamp does.
-pub(super) fn scale_guide_base(position: Point, display: (f32, f32)) -> Point {
+pub(in crate::editor) fn scale_guide_base(position: Point, display: (f32, f32)) -> Point {
     const BASE_HALF: f32 = 80.0;
     const GUIDE: f32 = 10.0;
     let min = BASE_HALF + GUIDE;
@@ -514,7 +514,7 @@ pub(super) fn scale_guide_base(position: Point, display: (f32, f32)) -> Point {
 }
 
 /// A clip corner under the pointer, if any.
-pub(super) fn hit_clip_corner(pointer: Point, rect: Rect) -> Option<usize> {
+pub(in crate::editor) fn hit_clip_corner(pointer: Point, rect: Rect) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for (index, corner) in rect.corners().into_iter().enumerate() {
         let distance = (corner.x - pointer.x).powi(2) + (corner.y - pointer.y).powi(2);
@@ -531,7 +531,7 @@ pub(super) fn hit_clip_corner(pointer: Point, rect: Rect) -> Option<usize> {
 /// and -Z, and scales Z by 8. Reproducing it here keeps the ring and grid
 /// looking like the original tool.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Projection {
+pub(in crate::editor) struct Projection {
     /// Video-local display origin.
     pub origin: Point,
     /// Scale in percent, as `\fscx` / `\fscy`.
@@ -543,7 +543,7 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    pub(super) fn project(self, x: f32, y: f32, z: f32) -> Point {
+    pub(in crate::editor) fn project(self, x: f32, y: f32, z: f32) -> Point {
         // Shear, then scale.
         let (mut x, mut y) = (x + self.shear.x * y, self.shear.y * x + y);
         x *= self.scale.x / 100.0;
@@ -571,7 +571,7 @@ impl Projection {
 }
 
 /// Angle of `pointer` around `origin`, in degrees, with screen-down Y.
-pub(super) fn pointer_angle(origin: Point, pointer: Point) -> f32 {
+pub(in crate::editor) fn pointer_angle(origin: Point, pointer: Point) -> f32 {
     (origin.y - pointer.y)
         .atan2(origin.x - pointer.x)
         .to_degrees()
@@ -582,7 +582,7 @@ pub(super) fn pointer_angle(origin: Point, pointer: Point) -> f32 {
 /// Aegisub offsets the start angle by the pointer's angle around the origin,
 /// so grabbing anywhere and dragging rotates from the current rotation without
 /// jumping to the absolute pointer angle.
-pub(super) fn rotation_z(
+pub(in crate::editor) fn rotation_z(
     start_angle: f32,
     origin: Point,
     start_pointer: Point,
@@ -592,17 +592,17 @@ pub(super) fn rotation_z(
 }
 
 /// Normalizes an angle to `[0, 360)`.
-pub(super) fn normalize_angle(angle: f32) -> f32 {
+pub(in crate::editor) fn normalize_angle(angle: f32) -> f32 {
     angle.rem_euclid(360.0)
 }
 
 /// Rounds an angle to the nearest 30 degrees, Aegisub's Ctrl snap.
-pub(super) fn snap_angle(angle: f32) -> f32 {
+pub(in crate::editor) fn snap_angle(angle: f32) -> f32 {
     (angle / 30.0).round() * 30.0
 }
 
 /// Formats a rotation tag value with Aegisub's `%.4g`.
-pub(super) fn format_angle(angle: f32) -> String {
+pub(in crate::editor) fn format_angle(angle: f32) -> String {
     let abs = angle.abs();
     let decimals = if abs >= 100.0 {
         1
@@ -625,7 +625,7 @@ pub(super) fn format_angle(angle: f32) -> String {
 }
 
 /// Aegisub's `DRAG_BIG_TRIANGLE` hit test for the origin handle.
-pub(super) fn hit_origin(pointer: Point, origin: Point) -> bool {
+pub(in crate::editor) fn hit_origin(pointer: Point, origin: Point) -> bool {
     let dx = pointer.x - origin.x;
     let dy = pointer.y - origin.y;
     if !(-10.0..=6.0).contains(&dy) {
@@ -637,7 +637,7 @@ pub(super) fn hit_origin(pointer: Point, origin: Point) -> bool {
 
 /// One line's handles in display (video-local) pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct VisualLine {
+pub(in crate::editor) struct VisualLine {
     pub cue_id: u64,
     pub start: Point,
     pub end: Option<Point>,
@@ -646,7 +646,7 @@ pub(super) struct VisualLine {
 
 impl VisualLine {
     /// Every draggable handle, in Aegisub's hit-test order.
-    pub(super) fn features(self) -> impl Iterator<Item = (FeatureKind, Point)> {
+    pub(in crate::editor) fn features(self) -> impl Iterator<Item = (FeatureKind, Point)> {
         let end = self.end.map(|point| (FeatureKind::End, point));
         let origin = self.origin.map(|point| (FeatureKind::Origin, point));
         std::iter::once((FeatureKind::Start, self.start))
@@ -657,7 +657,7 @@ impl VisualLine {
 
 /// The handle currently being dragged, captured when the mouse went down.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct DragState {
+pub(in crate::editor) struct DragState {
     pub cue_id: u64,
     pub kind: FeatureKind,
     /// Pointer position at drag start, in display pixels.
@@ -740,7 +740,7 @@ fn read_alignment(text: &str) -> Option<i32> {
 
 /// The line's effective numpad alignment, including the style default and any
 /// `\an` / `\a` override.
-pub(super) fn line_alignment(cue: &Cue, styles: &AssStyleSet) -> i32 {
+pub(in crate::editor) fn line_alignment(cue: &Cue, styles: &AssStyleSet) -> i32 {
     let style = styles
         .find(&cue.style)
         .and_then(|index| styles.styles.get(index));
@@ -757,7 +757,11 @@ pub(super) fn line_alignment(cue: &Cue, styles: &AssStyleSet) -> i32 {
 }
 
 /// Maps a script point to video-local display pixels.
-pub(super) fn to_display(point: Point, play_res: (u32, u32), display: (f32, f32)) -> Point {
+pub(in crate::editor) fn to_display(
+    point: Point,
+    play_res: (u32, u32),
+    display: (f32, f32),
+) -> Point {
     if play_res.0 == 0 || play_res.1 == 0 {
         return point;
     }
@@ -768,7 +772,11 @@ pub(super) fn to_display(point: Point, play_res: (u32, u32), display: (f32, f32)
 }
 
 /// Maps video-local display pixels to script coordinates.
-pub(super) fn to_script(point: Point, play_res: (u32, u32), display: (f32, f32)) -> Point {
+pub(in crate::editor) fn to_script(
+    point: Point,
+    play_res: (u32, u32),
+    display: (f32, f32),
+) -> Point {
     if display.0 == 0.0 || display.1 == 0.0 {
         return point;
     }
@@ -780,7 +788,10 @@ pub(super) fn to_script(point: Point, play_res: (u32, u32), display: (f32, f32))
 
 /// The feature under `pointer`, preferring the higher layer then the closer
 /// handle, as Aegisub's drag tool does.
-pub(super) fn hit_test(lines: &[VisualLine], pointer: Point) -> Option<(u64, FeatureKind)> {
+pub(in crate::editor) fn hit_test(
+    lines: &[VisualLine],
+    pointer: Point,
+) -> Option<(u64, FeatureKind)> {
     let mut best: Option<(i32, f32, u64, FeatureKind)> = None;
     for line in lines {
         for (kind, pos) in line.features() {
@@ -800,7 +811,7 @@ pub(super) fn hit_test(lines: &[VisualLine], pointer: Point) -> Option<(u64, Fea
 }
 
 /// The coordinate readout under the crosshair.
-pub(super) fn format_readout(point: Point, precise: bool) -> String {
+pub(in crate::editor) fn format_readout(point: Point, precise: bool) -> String {
     format_point(point, precise)
 }
 
@@ -899,7 +910,7 @@ fn parse_i32(value: &str) -> i32 {
 /// absent.
 ///
 /// `\pos` and `\move` replace each other, as in Aegisub's `SetOverride`.
-pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
+pub(in crate::editor) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
     let name = tag.trim_start_matches('\\');
     let opposite = match name {
         "pos" => Some("move"),
@@ -947,7 +958,7 @@ pub(super) fn set_override(cue: &mut Cue, tag: &str, value: &str) {
 ///
 /// `delta` is the clicked script point minus the active line's anchor. Lines
 /// with `\move` shift both ends; a line origin shifts with them.
-pub(super) fn shift_line(
+pub(in crate::editor) fn shift_line(
     cue: &mut Cue,
     script: &AssScript,
     styles: &AssStyleSet,
@@ -988,7 +999,7 @@ pub(super) fn shift_line(
 }
 
 /// Writes the dragged handle's new script position back to the line.
-pub(super) fn set_feature_position(
+pub(in crate::editor) fn set_feature_position(
     cue: &mut Cue,
     kind: FeatureKind,
     start: LineGeometry,
@@ -1047,7 +1058,7 @@ fn format_move(start: Point, end: Point, t1: i32, t2: i32, precise: bool) -> Str
 /// Formats a point the way Aegisub writes it: rounded to whole script pixels
 /// while the video is shown at or below 100%, otherwise with up to three
 /// decimals.
-pub(super) fn format_point(point: Point, precise: bool) -> String {
+pub(in crate::editor) fn format_point(point: Point, precise: bool) -> String {
     if precise {
         format!("{},{}", format_coord(point.x), format_coord(point.y))
     } else {

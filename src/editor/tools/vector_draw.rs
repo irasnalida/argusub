@@ -15,7 +15,7 @@ use super::visual_tool::{self, LineGeometry, LineTransform, Point};
 
 /// A shape the drawing tool can stamp into a drag rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShapePreset {
+pub(in crate::editor) enum ShapePreset {
     Rectangle,
     Ellipse,
     Triangle,
@@ -23,9 +23,10 @@ pub(super) enum ShapePreset {
 }
 
 impl ShapePreset {
-    pub(super) const ALL: [Self; 4] = [Self::Rectangle, Self::Ellipse, Self::Triangle, Self::Star];
+    pub(in crate::editor) const ALL: [Self; 4] =
+        [Self::Rectangle, Self::Ellipse, Self::Triangle, Self::Star];
 
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::editor) fn label(self) -> &'static str {
         match self {
             Self::Rectangle => "Rect",
             Self::Ellipse => "Ellipse",
@@ -37,7 +38,7 @@ impl ShapePreset {
 
 /// Where a drawing sits on screen and how its coordinates map to the video.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct DrawingFrame {
+pub(in crate::editor) struct DrawingFrame {
     play_res: (u32, u32),
     display: (f32, f32),
     /// `\pos`, or the `\move` position at the playhead, in script pixels.
@@ -55,7 +56,7 @@ pub(super) struct DrawingFrame {
 }
 
 impl DrawingFrame {
-    pub(super) fn read(
+    pub(in crate::editor) fn read(
         cue: &Cue,
         script: &AssScript,
         styles: &AssStyleSet,
@@ -78,7 +79,7 @@ impl DrawingFrame {
     }
 
     /// The drawing's on-screen point before the script-to-display scale.
-    pub(super) fn to_script(self, point: Point, spline: &Spline) -> Point {
+    pub(in crate::editor) fn to_script(self, point: Point, spline: &Spline) -> Point {
         let anchor = self.anchor(spline);
         let local = Point::new(point.x - anchor.x, point.y - anchor.y);
         let sheared = Point::new(
@@ -93,11 +94,11 @@ impl DrawingFrame {
         self.origin + rotate(base - self.origin, self.rotation)
     }
 
-    pub(super) fn to_display(self, point: Point, spline: &Spline) -> Point {
+    pub(in crate::editor) fn to_display(self, point: Point, spline: &Spline) -> Point {
         visual_tool::to_display(self.to_script(point, spline), self.play_res, self.display)
     }
 
-    pub(super) fn to_local(self, point: Point, spline: &Spline) -> Point {
+    pub(in crate::editor) fn to_local(self, point: Point, spline: &Spline) -> Point {
         let screen = visual_tool::to_script(point, self.play_res, self.display);
         let base = rotate(screen - self.origin, -self.rotation) + self.origin;
         let mut delta = base - self.position;
@@ -117,7 +118,7 @@ impl DrawingFrame {
         Point::new(delta.x + anchor.x, delta.y + anchor.y)
     }
 
-    pub(super) fn local_delta(self, delta: Point, _spline: &Spline) -> Point {
+    pub(in crate::editor) fn local_delta(self, delta: Point, _spline: &Spline) -> Point {
         let delta = visual_tool::to_script(delta, self.play_res, self.display);
         let delta = rotate(delta, -self.rotation);
         let delta = Point::new(
@@ -144,7 +145,7 @@ impl DrawingFrame {
     }
 
     /// Approximate display pixels per drawing unit, for hit thresholds.
-    pub(super) fn local_pixels(self, _spline: &Spline) -> f32 {
+    pub(in crate::editor) fn local_pixels(self, _spline: &Spline) -> f32 {
         if self.play_res.0 == 0 || self.play_res.1 == 0 {
             return 1.0;
         }
@@ -214,7 +215,7 @@ fn move_position(geometry: &LineGeometry, cue: &Cue, now: u64) -> Point {
 /// The drawing's bounding box in local coordinates, or `None` when there are
 /// no points yet. `Spline::paths` samples curves, which matches libass more
 /// closely than the control-point hull.
-pub(super) fn bounds(spline: &Spline) -> Option<(Point, Point)> {
+pub(in crate::editor) fn bounds(spline: &Spline) -> Option<(Point, Point)> {
     let mut min = Point::new(f32::MAX, f32::MAX);
     let mut max = Point::new(f32::MIN, f32::MIN);
     let mut any = false;
@@ -241,7 +242,7 @@ pub(super) fn bounds(spline: &Spline) -> Option<(Point, Point)> {
 
 /// One drawing in an event's text and the blocks that turn `\p` on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct DrawingSpan {
+pub(in crate::editor) struct DrawingSpan {
     pub level: i32,
     pub path_start: usize,
     pub path_end: usize,
@@ -250,7 +251,7 @@ pub(super) struct DrawingSpan {
 }
 
 /// Finds the first `\pN` drawing in `text`.
-pub(super) fn find_drawing(text: &str) -> Option<DrawingSpan> {
+pub(in crate::editor) fn find_drawing(text: &str) -> Option<DrawingSpan> {
     let mut position = 0;
     let mut open: Option<(i32, usize, usize)> = None;
     while let Some(relative) = text[position..].find('{') {
@@ -311,7 +312,7 @@ fn p_level(block: &str) -> Option<i32> {
 
 /// Reads a drawing from the cue's translation. An unsupported b-spline
 /// command is reported rather than silently dropped.
-pub(super) fn read(
+pub(in crate::editor) fn read(
     cue: &Cue,
     script: &AssScript,
     styles: &AssStyleSet,
@@ -363,7 +364,7 @@ fn unsupported_command(path: &str) -> Option<char> {
 }
 
 /// Writes a drawing into the cue's translation.
-pub(super) fn save(cue: &mut Cue, state: &VectorShapeState) {
+pub(in crate::editor) fn save(cue: &mut Cue, state: &VectorShapeState) {
     if state.spline.curves.is_empty() {
         return;
     }
@@ -386,7 +387,7 @@ pub(super) fn save(cue: &mut Cue, state: &VectorShapeState) {
 }
 
 /// Removes the drawing block when the last point is deleted.
-pub(super) fn clear(cue: &mut Cue) {
+pub(in crate::editor) fn clear(cue: &mut Cue) {
     let text = cue.translation.clone();
     if let Some(span) = find_drawing(&text) {
         let mut updated = String::with_capacity(text.len());
@@ -399,7 +400,7 @@ pub(super) fn clear(cue: &mut Cue) {
 /// Anchors a fresh drawing at the click: `\an7\pos(click)` makes the first
 /// point (0, 0) land under the pointer, and the style's rotation and scale are
 /// reset so the drawing starts in video coordinates.
-pub(super) fn set_origin(
+pub(in crate::editor) fn set_origin(
     cue: &mut Cue,
     script: &AssScript,
     styles: &AssStyleSet,
@@ -418,12 +419,12 @@ pub(super) fn set_origin(
 }
 
 /// Whether the line's position moves, so the overlay must follow the playhead.
-pub(super) fn uses_move(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> bool {
+pub(in crate::editor) fn uses_move(cue: &Cue, script: &AssScript, styles: &AssStyleSet) -> bool {
     LineGeometry::read(cue, script, styles).end.is_some()
 }
 
 /// Builds a preset shape between two drag corners, in local coordinates.
-pub(super) fn preset_spline(preset: ShapePreset, start: Point, end: Point) -> Spline {
+pub(in crate::editor) fn preset_spline(preset: ShapePreset, start: Point, end: Point) -> Spline {
     let min = Point::new(start.x.min(end.x), start.y.min(end.y));
     let max = Point::new(start.x.max(end.x), start.y.max(end.y));
     let center = Point::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0);

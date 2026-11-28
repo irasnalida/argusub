@@ -1,4 +1,4 @@
-//! The styling controls above the cue editor: inline toggles, the cue's style,
+﻿//! The styling controls above the cue editor: inline toggles, the cue's style,
 //! and the Edit button that opens the style editor.
 //!
 //! Inline controls write ASS override tags into the cue text, the same way
@@ -23,11 +23,11 @@ use crate::{
     ui::{DropdownChanged, NumberChanged, NumberInput, TextChanged, TextInput, dialog_button},
 };
 
-use super::{
-    Editor,
-    cue_tags::{insert_tags, override_block_at, replace_block, tag_name, tag_spans},
-    style_editor::{StyleEditorOwner, open_style_editor},
-    style_manager::{StyleTarget, edit_current_style, tool_button},
+use super::Editor;
+use crate::editor::dialogs::style_editor::{StyleEditorOwner, open_style_editor};
+use crate::editor::dialogs::style_manager::{StyleTarget, edit_current_style, tool_button};
+use crate::editor::tools::cue_tags::{
+    insert_tags, override_block_at, replace_block, tag_name, tag_spans,
 };
 
 /// Height of one control row. The block is two rows tall.

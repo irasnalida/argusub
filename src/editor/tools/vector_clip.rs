@@ -14,7 +14,7 @@ use super::visual_tool::{self, Point, Rect};
 
 /// The vector clip edit modes from Aegisub's subtoolbar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum VectorMode {
+pub(in crate::editor) enum VectorMode {
     /// Drag control points, with a box selection on empty space.
     #[default]
     Drag,
@@ -35,7 +35,7 @@ pub(super) enum VectorMode {
 }
 
 impl VectorMode {
-    pub(super) const ALL: [Self; 8] = [
+    pub(in crate::editor) const ALL: [Self; 8] = [
         Self::Drag,
         Self::Line,
         Self::Bicubic,
@@ -46,7 +46,7 @@ impl VectorMode {
         Self::FreehandSmooth,
     ];
 
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::editor) fn label(self) -> &'static str {
         match self {
             Self::Drag => "Drag",
             Self::Line => "Line",
@@ -61,7 +61,7 @@ impl VectorMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CurveType {
+pub(in crate::editor) enum CurveType {
     Point,
     Line,
     Bicubic,
@@ -70,7 +70,7 @@ pub(super) enum CurveType {
 /// One curve of a vector drawing. A `Point` starts a new subpath; the first
 /// curve after it is the segment leaving that point.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct SplineCurve {
+pub(in crate::editor) struct SplineCurve {
     pub kind: CurveType,
     pub p1: Point,
     pub p2: Point,
@@ -79,7 +79,7 @@ pub(super) struct SplineCurve {
 }
 
 impl SplineCurve {
-    pub(super) fn point(point: Point) -> Self {
+    pub(in crate::editor) fn point(point: Point) -> Self {
         Self {
             kind: CurveType::Point,
             p1: point,
@@ -89,7 +89,7 @@ impl SplineCurve {
         }
     }
 
-    pub(super) fn line(p1: Point, p2: Point) -> Self {
+    pub(in crate::editor) fn line(p1: Point, p2: Point) -> Self {
         Self {
             kind: CurveType::Line,
             p1,
@@ -99,7 +99,7 @@ impl SplineCurve {
         }
     }
 
-    pub(super) fn bicubic(p1: Point, p2: Point, p3: Point, p4: Point) -> Self {
+    pub(in crate::editor) fn bicubic(p1: Point, p2: Point, p3: Point, p4: Point) -> Self {
         Self {
             kind: CurveType::Bicubic,
             p1,
@@ -109,7 +109,7 @@ impl SplineCurve {
         }
     }
 
-    pub(super) fn end(self) -> Point {
+    pub(in crate::editor) fn end(self) -> Point {
         match self.kind {
             CurveType::Point => self.p1,
             CurveType::Line => self.p2,
@@ -117,7 +117,7 @@ impl SplineCurve {
         }
     }
 
-    pub(super) fn set_end(&mut self, point: Point) {
+    pub(in crate::editor) fn set_end(&mut self, point: Point) {
         match self.kind {
             CurveType::Point => self.p1 = point,
             CurveType::Line => self.p2 = point,
@@ -125,7 +125,7 @@ impl SplineCurve {
         }
     }
 
-    pub(super) fn point_at(self, t: f32) -> Point {
+    pub(in crate::editor) fn point_at(self, t: f32) -> Point {
         match self.kind {
             CurveType::Point => self.p1,
             CurveType::Line => lerp(self.p1, self.p2, t),
@@ -141,7 +141,7 @@ impl SplineCurve {
 
     /// Samples used to draw this curve. `p1` is omitted because the path
     /// already ends there.
-    pub(super) fn samples(self) -> Vec<Point> {
+    pub(in crate::editor) fn samples(self) -> Vec<Point> {
         match self.kind {
             CurveType::Point => vec![self.p1],
             CurveType::Line => vec![self.p1, self.p2],
@@ -157,7 +157,7 @@ impl SplineCurve {
         }
     }
 
-    pub(super) fn closest_param(self, reference: Point) -> f32 {
+    pub(in crate::editor) fn closest_param(self, reference: Point) -> f32 {
         match self.kind {
             CurveType::Point => 0.0,
             CurveType::Line => closest_segment_part(self.p1, self.p2, reference),
@@ -179,7 +179,7 @@ impl SplineCurve {
     }
 
     /// Splits the curve with de Casteljau's algorithm.
-    pub(super) fn split(self, t: f32) -> (Self, Self) {
+    pub(in crate::editor) fn split(self, t: f32) -> (Self, Self) {
         match self.kind {
             CurveType::Point => (self, self),
             CurveType::Line => {
@@ -202,7 +202,7 @@ impl SplineCurve {
     }
 
     /// Aegisub's antigrain-style smoothing: only line curves become bicubic.
-    pub(super) fn smooth(&mut self, previous: Point, next: Point) {
+    pub(in crate::editor) fn smooth(&mut self, previous: Point, next: Point) {
         if self.kind != CurveType::Line || self.p1 == self.p2 {
             return;
         }
@@ -232,16 +232,16 @@ impl SplineCurve {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Spline {
+pub(in crate::editor) struct Spline {
     pub curves: Vec<SplineCurve>,
 }
 
 impl Spline {
-    pub(super) fn end(&self) -> Option<Point> {
+    pub(in crate::editor) fn end(&self) -> Option<Point> {
         self.curves.last().map(|curve| curve.end())
     }
 
-    pub(super) fn start(&self) -> Option<Point> {
+    pub(in crate::editor) fn start(&self) -> Option<Point> {
         self.curves
             .iter()
             .find(|curve| curve.kind == CurveType::Point)
@@ -249,7 +249,7 @@ impl Spline {
     }
 
     /// Subpaths sampled for drawing and shading.
-    pub(super) fn paths(&self) -> Vec<Vec<Point>> {
+    pub(in crate::editor) fn paths(&self) -> Vec<Vec<Point>> {
         let mut paths = Vec::new();
         let mut current: Vec<Point> = Vec::new();
         for curve in &self.curves {
@@ -283,7 +283,7 @@ impl Spline {
     }
 
     /// The draggable points, in Aegisub's feature order.
-    pub(super) fn features(&self) -> Vec<VectorFeature> {
+    pub(in crate::editor) fn features(&self) -> Vec<VectorFeature> {
         let mut features = Vec::new();
         for (index, curve) in self.curves.iter().enumerate() {
             match curve.kind {
@@ -325,7 +325,7 @@ impl Spline {
     }
 
     /// Moves a point, keeping shared endpoints and adjacent curves in step.
-    pub(super) fn move_point(&mut self, curve_index: usize, point: u8, pos: Point) {
+    pub(in crate::editor) fn move_point(&mut self, curve_index: usize, point: u8, pos: Point) {
         let Some(curve) = self.curves.get(curve_index).copied() else {
             return;
         };
@@ -384,7 +384,10 @@ impl Spline {
     }
 
     /// The curve (or closing segment) and parameter closest to `reference`.
-    pub(super) fn closest(&self, reference: Point) -> Option<(Option<usize>, f32, Point)> {
+    pub(in crate::editor) fn closest(
+        &self,
+        reference: Point,
+    ) -> Option<(Option<usize>, f32, Point)> {
         if self.curves.is_empty() {
             return None;
         }
@@ -417,7 +420,7 @@ impl Spline {
     }
 
     /// Toggles the segment under `reference` between line and bicubic.
-    pub(super) fn convert_at(&mut self, reference: Point) -> bool {
+    pub(in crate::editor) fn convert_at(&mut self, reference: Point) -> bool {
         let Some((Some(index), _, _)) = self.closest(reference) else {
             return false;
         };
@@ -442,7 +445,7 @@ impl Spline {
     }
 
     /// Inserts a point on the segment under `reference`.
-    pub(super) fn insert_at(&mut self, reference: Point) -> bool {
+    pub(in crate::editor) fn insert_at(&mut self, reference: Point) -> bool {
         let Some((index, t, _)) = self.closest(reference) else {
             return false;
         };
@@ -469,7 +472,7 @@ impl Spline {
     }
 
     /// Removes a feature, converting a bicubic handle removal to a line.
-    pub(super) fn remove_feature(&mut self, feature: VectorFeature) -> bool {
+    pub(in crate::editor) fn remove_feature(&mut self, feature: VectorFeature) -> bool {
         let Some(curve) = self.curves.get(feature.curve).copied() else {
             return false;
         };
@@ -495,7 +498,7 @@ impl Spline {
         true
     }
 
-    pub(super) fn smooth(&mut self) {
+    pub(in crate::editor) fn smooth(&mut self) {
         if self.curves.len() < 3 {
             return;
         }
@@ -511,7 +514,7 @@ impl Spline {
 
     /// Encodes the spline as an ASS drawing. `map` converts display pixels to
     /// script coordinates already multiplied by the clip's pixel scale.
-    pub(super) fn encode(&self, map: impl Fn(Point) -> Point) -> String {
+    pub(in crate::editor) fn encode(&self, map: impl Fn(Point) -> Point) -> String {
         let mut result = String::new();
         let mut last = '\0';
         for curve in &self.curves {
@@ -549,7 +552,7 @@ impl Spline {
 
     /// Decodes an ASS drawing. `map` converts raw path coordinates to display
     /// pixels (including the inverse pixel scale).
-    pub(super) fn decode(text: &str, map: impl Fn(Point) -> Point) -> Self {
+    pub(in crate::editor) fn decode(text: &str, map: impl Fn(Point) -> Point) -> Self {
         let mut curves = Vec::new();
         let mut stack: Vec<f32> = Vec::new();
         let mut command = 'm';
@@ -594,7 +597,7 @@ impl Spline {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct VectorFeature {
+pub(in crate::editor) struct VectorFeature {
     pub curve: usize,
     pub point: u8,
     pub pos: Point,
@@ -602,7 +605,7 @@ pub(super) struct VectorFeature {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum VectorInteraction {
+pub(in crate::editor) enum VectorInteraction {
     /// Box selection in Drag mode.
     Box {
         start: Point,
@@ -636,13 +639,13 @@ pub(super) enum VectorInteraction {
 /// pixels like Aegisub's vector clip tool; drawings are kept in drawing-local
 /// script coordinates and mapped through `\pos`, `\an` and the rest.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum ShapeTarget {
+pub(in crate::editor) enum ShapeTarget {
     Clip { inverse: bool },
     Drawing { frame: DrawingFrame },
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct VectorShapeState {
+pub(in crate::editor) struct VectorShapeState {
     pub cue_id: u64,
     pub spline: Spline,
     pub raw_scale: i32,
@@ -656,12 +659,12 @@ pub(super) struct VectorShapeState {
 }
 
 impl VectorShapeState {
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::editor) fn is_empty(&self) -> bool {
         self.spline.curves.is_empty()
     }
 
     /// The drawing's bounding box in local coordinates, for the guide box.
-    pub(super) fn local_bounds(&self) -> Option<Rect> {
+    pub(in crate::editor) fn local_bounds(&self) -> Option<Rect> {
         if self.is_clip() {
             return None;
         }
@@ -669,15 +672,15 @@ impl VectorShapeState {
         Some(Rect { min, max })
     }
 
-    pub(super) fn is_clip(&self) -> bool {
+    pub(in crate::editor) fn is_clip(&self) -> bool {
         matches!(self.target, ShapeTarget::Clip { .. })
     }
 
-    pub(super) fn is_inverse(&self) -> bool {
+    pub(in crate::editor) fn is_inverse(&self) -> bool {
         matches!(self.target, ShapeTarget::Clip { inverse: true })
     }
 
-    pub(super) fn frame(&self) -> Option<&DrawingFrame> {
+    pub(in crate::editor) fn frame(&self) -> Option<&DrawingFrame> {
         match &self.target {
             ShapeTarget::Clip { .. } => None,
             ShapeTarget::Drawing { frame } => Some(frame),
@@ -685,7 +688,7 @@ impl VectorShapeState {
     }
 
     /// Maps a spline point to video-local display pixels.
-    pub(super) fn to_display(&self, point: Point) -> Point {
+    pub(in crate::editor) fn to_display(&self, point: Point) -> Point {
         match self.frame() {
             Some(frame) => frame.to_display(point, &self.spline),
             None => point,
@@ -693,7 +696,7 @@ impl VectorShapeState {
     }
 
     /// Maps a video-local display point to the spline's coordinate space.
-    pub(super) fn to_local(&self, point: Point) -> Point {
+    pub(in crate::editor) fn to_local(&self, point: Point) -> Point {
         match self.frame() {
             Some(frame) => frame.to_local(point, &self.spline),
             None => point,
@@ -701,7 +704,7 @@ impl VectorShapeState {
     }
 
     /// Maps a pointer delta in display pixels to the spline's space.
-    pub(super) fn local_delta(&self, delta: Point) -> Point {
+    pub(in crate::editor) fn local_delta(&self, delta: Point) -> Point {
         match self.frame() {
             Some(frame) => frame.local_delta(delta, &self.spline),
             None => delta,
@@ -709,7 +712,7 @@ impl VectorShapeState {
     }
 
     /// Display pixels per spline unit, used to scale hit thresholds.
-    pub(super) fn display_scale(&self) -> f32 {
+    pub(in crate::editor) fn display_scale(&self) -> f32 {
         match self.frame() {
             Some(frame) => frame.local_pixels(&self.spline),
             None => 1.0,
@@ -717,7 +720,7 @@ impl VectorShapeState {
     }
 
     /// A copy of the spline in display pixels, for painting and hit-testing.
-    pub(super) fn display_spline(&self) -> Spline {
+    pub(in crate::editor) fn display_spline(&self) -> Spline {
         if self.is_clip() {
             return self.spline.clone();
         }
@@ -740,7 +743,11 @@ impl VectorShapeState {
 }
 
 /// Reads a cue's rectangular or vector clip into display coordinates.
-pub(super) fn read(cue: &Cue, script: &AssScript, display: (f32, f32)) -> VectorShapeState {
+pub(in crate::editor) fn read(
+    cue: &Cue,
+    script: &AssScript,
+    display: (f32, f32),
+) -> VectorShapeState {
     let play_res = script.play_res();
     let (value, inverse) = visual_tool::clip_argument(cue).unwrap_or_default();
     let value = value.trim().to_string();
@@ -815,7 +822,7 @@ fn split_scale(value: &str) -> (i32, String) {
 }
 
 /// Writes a vector clip to `cue`, preserving its `\clip`/`\iclip` mode.
-pub(super) fn save(
+pub(in crate::editor) fn save(
     cue: &mut Cue,
     state: &VectorShapeState,
     script: &AssScript,
@@ -842,7 +849,7 @@ pub(super) fn save(
 }
 
 /// Removes `\clip` and `\iclip` from a cue when the last point is deleted.
-pub(super) fn clear(cue: &mut Cue) {
+pub(in crate::editor) fn clear(cue: &mut Cue) {
     visual_tool::remove_overrides(cue, &["clip", "iclip"]);
 }
 

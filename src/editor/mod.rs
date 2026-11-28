@@ -50,9 +50,7 @@ use cue_toolbar::CueColorPopup;
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
-use dialogs::{
-    export_dialog, paste_over, settings, shift_times, style_editor, style_manager, unsaved,
-};
+use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
 use playhead::{ActiveCue, Playhead, PlayheadState};
 
 mod ass_highlight;
@@ -64,13 +62,13 @@ mod commands;
 mod controls;
 mod cue_context_menu;
 mod cue_editor;
-mod cue_tags;
+
 mod cue_toolbar;
 mod dialogs;
 mod dictionary_panel;
 mod file_drop;
 mod file_toolbar;
-mod ocr_tool;
+
 mod panels;
 mod playhead;
 mod rows;
@@ -78,10 +76,9 @@ mod save;
 mod shortcuts_catalog;
 mod table;
 mod titlebar;
-mod vector_clip;
-mod vector_draw;
+mod tools;
+
 mod video_pane;
-mod visual_tool;
 
 /// Which event set libass holds, mirroring Aegisub's single-frame state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,26 +182,26 @@ pub struct Editor {
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
     /// The active visual typesetting tool.
-    pub(in crate::editor) visual_tool: visual_tool::VisualTool,
+    pub(in crate::editor) visual_tool: tools::visual_tool::VisualTool,
     /// Pointer position over the video, in video-local display pixels.
-    pub(in crate::editor) visual_hover: Option<visual_tool::Point>,
+    pub(in crate::editor) visual_hover: Option<tools::visual_tool::Point>,
     /// Shift was held on the last pointer event, for the mirrored readout.
     pub(in crate::editor) visual_shift: bool,
     /// The handle a drag is currently moving.
-    pub(in crate::editor) visual_drag: Option<visual_tool::DragState>,
+    pub(in crate::editor) visual_drag: Option<tools::visual_tool::DragState>,
     /// A rotate or scale hold in progress.
-    pub(in crate::editor) visual_hold: Option<visual_tool::VisualHold>,
+    pub(in crate::editor) visual_hold: Option<tools::visual_tool::VisualHold>,
     /// A clip rectangle drag in progress.
-    pub(in crate::editor) visual_clip: Option<visual_tool::ClipDrag>,
+    pub(in crate::editor) visual_clip: Option<tools::visual_tool::ClipDrag>,
     /// The vector shape editor's mode and current spline, for Vector Clip and
     /// Draw.
-    pub(in crate::editor) vector_mode: vector_clip::VectorMode,
-    pub(in crate::editor) vector_shape: Option<vector_clip::VectorShapeState>,
+    pub(in crate::editor) vector_mode: tools::vector_clip::VectorMode,
+    pub(in crate::editor) vector_shape: Option<tools::vector_clip::VectorShapeState>,
     /// The preset the drawing tool will stamp on the next drag.
-    pub(in crate::editor) drawing_preset: Option<vector_draw::ShapePreset>,
+    pub(in crate::editor) drawing_preset: Option<tools::vector_draw::ShapePreset>,
     /// The box a drawing was first placed or edited in, in drawing-local
     /// coordinates. Painted as a guide by the drawing tool.
-    pub(in crate::editor) drawing_guides: HashMap<u64, visual_tool::Rect>,
+    pub(in crate::editor) drawing_guides: HashMap<u64, tools::visual_tool::Rect>,
     /// The CC-CEDICT dictionary, loaded in the background at startup.
     pub(in crate::editor) dictionary: Option<Arc<dictionary::Dictionary>>,
     /// Why the dictionary could not be loaded, if it failed.
@@ -215,7 +212,7 @@ pub struct Editor {
     /// selection or its text changes.
     dictionary_cache: Option<dictionary_panel::DictionaryCache>,
     /// The OCR crop box currently being dragged.
-    pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
+    pub(in crate::editor) ocr_drag: Option<tools::ocr_tool::OcrDragState>,
     /// Where the video sits in window coordinates, recorded by its overlay.
     pub(super) visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
     /// Where the cue editor panel sits, recorded at prepaint so the tag menu can
@@ -228,7 +225,7 @@ pub struct Editor {
     /// Whether the playhead has reached the requested line since arming the
     /// stop above, so a seek from beyond the line cannot trip it immediately.
     play_line_armed: bool,
-    /// Output gain (0–1) and mute. Kept here rather than read from the surface
+    /// Output gain (0â€“1) and mute. Kept here rather than read from the surface
     /// so they survive opening another video.
     pub(super) volume: f32,
     pub(super) muted: bool,
@@ -491,13 +488,13 @@ impl Editor {
             cue_color_popup: None,
             cue_editor_stale: false,
             video_display_size: None,
-            visual_tool: visual_tool::VisualTool::default(),
+            visual_tool: tools::visual_tool::VisualTool::default(),
             visual_hover: None,
             visual_shift: false,
             visual_drag: None,
             visual_hold: None,
             visual_clip: None,
-            vector_mode: vector_clip::VectorMode::default(),
+            vector_mode: tools::vector_clip::VectorMode::default(),
             vector_shape: None,
             drawing_preset: None,
             drawing_guides: HashMap::new(),

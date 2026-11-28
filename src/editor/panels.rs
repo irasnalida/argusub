@@ -7,7 +7,10 @@ use gpui_kit::{
 
 use crate::theme::*;
 
-use super::{Editor, vector_clip::VectorMode, vector_draw::ShapePreset, visual_tool::VisualTool};
+use super::Editor;
+use crate::editor::tools::{
+    vector_clip::VectorMode, vector_draw::ShapePreset, visual_tool::VisualTool,
+};
 
 /// A 1 px separator between the document buttons and the tool controls.
 fn toolbar_divider() -> impl IntoElement {
@@ -53,7 +56,9 @@ impl Editor {
                         .min_w(px(0.))
                         .text_xs()
                         .text_color(rgb(TEXT_DIM))
-                        .child("Drag a box around the text · Shift-drag replaces the selected cue"),
+                        .child(
+                            "Drag a box around the text Â· Shift-drag replaces the selected cue",
+                        ),
                 )
                 .child(
                     div()
