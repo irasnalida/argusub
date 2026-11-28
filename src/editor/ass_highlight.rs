@@ -6,7 +6,7 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    Context, HighlightStyle, SharedString, Window,
+    Context, FontStyle, FontWeight, HighlightStyle, SharedString, Window,
     base::input::{
         EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
         InputHighlighterFactory, Rope, SharedHighlightStyleResolver,
@@ -41,17 +41,27 @@ struct AssHighlightStyles;
 
 impl HighlightStyleResolver for AssHighlightStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
-        let color = match name {
-            "ass.tag" => ASS_TAG_NAME,
-            "ass.param" => ASS_TAG_PARAM,
-            "ass.color" => ASS_TAG_COLOR,
-            "ass.punct" => ASS_TAG_PUNCT,
-            "ass.escape" => ASS_TAG_ESCAPE,
-            "ass.error" => ASS_TAG_ERROR,
+        let (color, weight, font_style) = match name {
+            "ass.tag" => (
+                ASS_TAG_NAME,
+                Some(FontWeight::SEMIBOLD),
+                Some(FontStyle::Italic),
+            ),
+            "ass.param" => (ASS_TAG_PARAM, None, None),
+            "ass.color" => (ASS_TAG_COLOR, None, None),
+            "ass.punct" => (ASS_TAG_PUNCT, None, None),
+            "ass.escape" => (ASS_TAG_ESCAPE, Some(FontWeight::SEMIBOLD), None),
+            "ass.error" => (
+                ASS_TAG_ERROR,
+                Some(FontWeight::BOLD),
+                Some(FontStyle::Italic),
+            ),
             _ => return None,
         };
         Some(HighlightStyle {
             color: Some(rgb(color).into()),
+            font_weight: weight,
+            font_style,
             ..Default::default()
         })
     }
@@ -173,6 +183,36 @@ fn push_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_names_are_weighted_but_parameters_are_not() {
+        let styles = AssHighlightStyles;
+        assert_eq!(
+            styles.style("ass.tag").unwrap().font_weight,
+            Some(FontWeight::SEMIBOLD)
+        );
+        assert_eq!(
+            styles.style("ass.tag").unwrap().font_style,
+            Some(FontStyle::Italic)
+        );
+        assert_eq!(
+            styles.style("ass.escape").unwrap().font_weight,
+            Some(FontWeight::SEMIBOLD)
+        );
+        assert_eq!(styles.style("ass.escape").unwrap().font_style, None);
+        assert_eq!(
+            styles.style("ass.error").unwrap().font_weight,
+            Some(FontWeight::BOLD)
+        );
+        assert_eq!(
+            styles.style("ass.error").unwrap().font_style,
+            Some(FontStyle::Italic)
+        );
+        assert_eq!(styles.style("ass.param").unwrap().font_weight, None);
+        assert_eq!(styles.style("ass.param").unwrap().font_style, None);
+        assert_eq!(styles.style("ass.color").unwrap().font_weight, None);
+        assert_eq!(styles.style("ass.punct").unwrap().font_weight, None);
+    }
 
     struct TestStyles;
 
