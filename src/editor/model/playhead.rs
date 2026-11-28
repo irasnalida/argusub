@@ -9,7 +9,7 @@ use gpui_video::VideoSurface;
 
 /// The clock values a frame of playback carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PlayheadState {
+pub(in crate::editor) struct PlayheadState {
     pub frame: usize,
     pub frame_count: usize,
     pub position_ms: u64,
@@ -35,7 +35,7 @@ impl PlayheadState {
 
 /// The playback clock, notified once per changed frame.
 #[derive(Default)]
-pub(super) struct Playhead {
+pub(in crate::editor) struct Playhead {
     state: PlayheadState,
 }
 
@@ -61,7 +61,7 @@ impl Playhead {
 /// the clock; this entity exists so `Editor` can re-render at cue boundaries
 /// without rendering on every playhead tick.
 #[derive(Default)]
-pub(super) struct ActiveCue {
+pub(in crate::editor) struct ActiveCue {
     index: Option<usize>,
 }
 

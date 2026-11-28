@@ -63,8 +63,10 @@ pub(crate) use support::shortcuts_catalog;
 mod commands;
 mod dialogs;
 mod io;
+mod model;
 mod panels;
-mod playhead;
+pub(in crate::editor) use model::playhead;
+
 mod rows;
 
 mod support;
