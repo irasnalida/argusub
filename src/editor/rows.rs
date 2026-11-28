@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use gpui_kit::{ClipboardItem, Context, Modifiers, Window};
 
 use crate::{
-    subtitles::{Cue, DEFAULT_STYLE_NAME, TextChoice, active_cue, format_ts},
+    subtitles::{Cue, DEFAULT_STYLE_NAME, TextChoice, format_ts},
     trace::trace,
 };
 
@@ -38,9 +38,8 @@ impl Editor {
 
     /// The anchor row, or the line under the playhead when there is no anchor.
     fn active_row_index(&self) -> Option<usize> {
-        self.anchor_id
-            .and_then(|id| self.cues.iter().position(|cue| cue.id == id))
-            .or_else(|| active_cue(&self.cues, self.current_ms()))
+        self.anchor_cue_index()
+            .or_else(|| self.active_cue_at(self.current_ms()))
     }
 
     /// The cue the row commands act on: the anchor, else the line under the
@@ -59,8 +58,10 @@ impl Editor {
     ) {
         self.selected_ids = ids;
         self.anchor_id = Some(anchor);
+        self.anchor_index.set(None);
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
+        self.sync_playhead(cx);
         cx.notify();
     }
 

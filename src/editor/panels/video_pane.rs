@@ -3,24 +3,21 @@
 //! typesetting tools layered over the video.
 
 use gpui_kit::{
-    Bounds, CursorStyle, DispatchPhase, Div, FillOptions, FillRule, IntoElement, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels,
-    Point, Rgba, Size, Window, canvas, deferred, div, fill, prelude::*, px, rgb, rgba,
+    Bounds, Context, CursorStyle, DispatchPhase, Div, FillOptions, FillRule, IntoElement,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle,
+    Pixels, Point, Render, Rgba, Size, WeakEntity, Window, canvas, deferred, div, fill, prelude::*,
+    px, rgb, rgba,
 };
+use parking_lot::Mutex;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
-use crate::{
-    ocr::OcrArea,
-    subtitles::{Cue, active_cue},
-    theme::*,
-    trace::trace,
-};
+use crate::{ocr::OcrArea, subtitles::Cue, theme::*, trace::trace};
 
 use super::Editor;
 pub(in crate::editor) use super::video_layout::{
-    VIDEO_ZOOM_STEP, VideoPaneLayout, bar_spacer, initial_display_size, zoom_at, zoom_index,
-    zoom_labels, zoomed_size,
+    VIDEO_ZOOM_STEP, VideoPaneLayout, initial_display_size, zoom_at, zoom_index, zoom_labels,
+    zoomed_size,
 };
 /// Aegisub's default `Colour/Visual Tools/*` colours.
 const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
@@ -40,7 +37,7 @@ use crate::editor::tools::{
 };
 
 /// A rotate tool's active-line geometry in video-local display pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct RotateView {
     cue_id: u64,
     position: visual_tool::Point,
@@ -49,7 +46,7 @@ struct RotateView {
 }
 
 /// A scale tool's active-line geometry in video-local display pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ScaleView {
     position: visual_tool::Point,
     rotation: (f32, f32, f32),
@@ -57,14 +54,14 @@ struct ScaleView {
 }
 
 /// A clip tool's active rectangle in video-local display pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ClipView {
     rect: Rect,
     inverse: bool,
 }
 
 /// A vector clip's spline and features prepared for painting.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct VectorView {
     paths: Vec<Vec<visual_tool::Point>>,
     features: Vec<vector_clip::VectorFeature>,
@@ -87,10 +84,296 @@ struct VectorView {
     guide: Option<[visual_tool::Point; 4]>,
 }
 
+/// Inputs that determine the non-hover geometry of the video overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::editor) struct VisualOverlayStamp {
+    script_gen: u64,
+    active_cue: Option<usize>,
+    anchor_id: Option<u64>,
+    selected_count: usize,
+    display_bits: (u32, u32),
+    play_res: (u32, u32),
+    tool: VisualTool,
+    vector_mode: VectorMode,
+    follow_ms: Option<u64>,
+}
+
+/// Cached geometry painted by [`VisualOverlayView`].
+#[derive(Clone, Debug, PartialEq)]
+struct VisualOverlayScene {
+    display: (f32, f32),
+    play_res: (u32, u32),
+    precise: bool,
+    tool: VisualTool,
+    vector_mode: VectorMode,
+    lines: Arc<Vec<VisualLine>>,
+    rotate: Option<RotateView>,
+    scale: Option<ScaleView>,
+    clip: Option<ClipView>,
+    vector: Option<VectorView>,
+    crop: Option<(visual_tool::Point, visual_tool::Point)>,
+    guide: Option<[visual_tool::Point; 4]>,
+    interaction_active: bool,
+}
+
+impl Default for VisualOverlayScene {
+    fn default() -> Self {
+        Self {
+            display: (1.0, 1.0),
+            play_res: (1920, 1080),
+            precise: false,
+            tool: VisualTool::default(),
+            vector_mode: VectorMode::default(),
+            lines: Arc::new(Vec::new()),
+            rotate: None,
+            scale: None,
+            clip: None,
+            vector: None,
+            crop: None,
+            guide: None,
+            interaction_active: false,
+        }
+    }
+}
+
+/// The deferred crosshair, coordinate readout and visual typesetting handles
+/// layered above the native video surface.
+///
+/// Keeping this in its own entity view lets pointer moves over the video
+/// rebuild only this overlay while `WorkspaceView`, `Editor` and the cue table
+/// are reused from the previous frame.
+pub(crate) struct VisualOverlayView {
+    editor: WeakEntity<Editor>,
+    visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
+    hover: Option<visual_tool::Point>,
+    shift: bool,
+    stamp: Option<VisualOverlayStamp>,
+    scene: VisualOverlayScene,
+}
+
+impl VisualOverlayView {
+    pub fn new(editor: WeakEntity<Editor>, visual_bounds: Arc<Mutex<Bounds<Pixels>>>) -> Self {
+        Self {
+            editor,
+            visual_bounds,
+            hover: None,
+            shift: false,
+            stamp: None,
+            scene: VisualOverlayScene::default(),
+        }
+    }
+
+    fn local_point(&self, position: Point<Pixels>) -> Option<visual_tool::Point> {
+        let bounds = *self.visual_bounds.lock();
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            return None;
+        }
+        Some(visual_tool::Point::new(
+            f32::from(position.x - bounds.origin.x),
+            f32::from(position.y - bounds.origin.y),
+        ))
+    }
+
+    fn hover_needs_editor(&self) -> bool {
+        self.scene.interaction_active
+            || (self.scene.tool.is_shape_editor()
+                && matches!(
+                    self.scene.vector_mode,
+                    VectorMode::Convert | VectorMode::Insert
+                ))
+    }
+}
+
+impl Render for VisualOverlayView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let display = self.scene.display;
+        let play_res = self.scene.play_res;
+        let precise = self.scene.precise;
+        let tool = self.scene.tool;
+        let hover = self.hover.filter(|point| {
+            point.x >= 0.0 && point.y >= 0.0 && point.x <= display.0 && point.y <= display.1
+        });
+        let shift = self.shift;
+        let lines = self.scene.lines.clone();
+        let rotate = self.scene.rotate;
+        let scale = self.scene.scale;
+        let clip = self.scene.clip;
+        let vector = self.scene.vector.clone();
+        let crop = self.scene.crop;
+        let guide = self.scene.guide;
+        let interaction_active = self.scene.interaction_active;
+
+        let active = match tool {
+            VisualTool::Cross | VisualTool::Drag => {
+                hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer))
+            }
+            VisualTool::RotateZ | VisualTool::RotateXY => rotate.and_then(|view| {
+                hover
+                    .filter(|pointer| visual_tool::hit_origin(*pointer, view.origin))
+                    .map(|_| (view.cue_id, FeatureKind::Origin))
+            }),
+            VisualTool::Scale
+            | VisualTool::Clip
+            | VisualTool::ClipVector
+            | VisualTool::Draw
+            | VisualTool::OcrCrop => None,
+        };
+
+        let readout = if matches!(tool, VisualTool::Cross | VisualTool::Drag) {
+            hover.map(|pointer| {
+                let shown = if shift {
+                    visual_tool::Point::new(display.0 - pointer.x, display.1 - pointer.y)
+                } else {
+                    pointer
+                };
+                let script_point = visual_tool::to_script(shown, play_res, display);
+                let text = visual_tool::format_readout(script_point, precise);
+                let width = text.chars().count() as f32 * 7.0 + 8.0;
+                let x = if pointer.x > display.0 / 2.0 {
+                    pointer.x - width - 4.0
+                } else {
+                    pointer.x + 4.0
+                }
+                .max(0.0);
+                let y = if pointer.y < display.1 / 2.0 {
+                    pointer.y + 3.0
+                } else {
+                    pointer.y - 21.0
+                }
+                .max(0.0);
+                (text, x, y)
+            })
+        } else {
+            None
+        };
+
+        let canvas_bounds = self.visual_bounds.clone();
+        let weak = self.editor.clone();
+        let cursor = if tool == VisualTool::Cross {
+            CursorStyle::Crosshair
+        } else {
+            CursorStyle::Arrow
+        };
+
+        let mut overlay = div()
+            .id("video-visual-overlay")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .cursor(cursor)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(local) = this.local_point(event.position) else {
+                    return;
+                };
+                this.shift = event.modifiers.shift;
+                let changed = this.hover != Some(local);
+                this.hover = Some(local);
+                if this.hover_needs_editor() {
+                    let event = event.clone();
+                    let _ = this
+                        .editor
+                        .update(cx, |editor, cx| editor.on_visual_move(&event, cx));
+                } else if changed {
+                    crate::bench::count(crate::bench::Stat::HoverNotify);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let local = this.local_point(event.position);
+                    this.shift = event.modifiers.shift;
+                    this.hover = local;
+                    let event = event.clone();
+                    let _ = this.editor.update(cx, |editor, cx| {
+                        editor.visual_hover = local;
+                        editor.visual_shift = event.modifiers.shift;
+                        editor.on_visual_down(&event, window, cx);
+                    });
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.editor.update(cx, |editor, cx| editor.on_visual_up(cx));
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.editor.update(cx, |editor, cx| editor.on_visual_up(cx));
+                }),
+            )
+            .on_mouse_exit(cx.listener(|this, _, _, cx| {
+                if !this.scene.interaction_active && this.hover.take().is_some() {
+                    let _ = this.editor.update(cx, |editor, _| {
+                        editor.visual_hover = None;
+                    });
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, paths, window, cx| {
+                let _ = this
+                    .editor
+                    .update(cx, |editor, cx| editor.on_file_drop(paths, window, cx));
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *canvas_bounds.lock() = bounds;
+                    },
+                    move |bounds, _, window, _| {
+                        paint_visual(
+                            bounds,
+                            &VisualPaint {
+                                tool,
+                                lines: &lines,
+                                rotate,
+                                scale,
+                                clip,
+                                vector,
+                                crop,
+                                guide,
+                                hover,
+                                active,
+                            },
+                            window,
+                        );
+                        if interaction_active {
+                            register_drag_listeners(window, &weak, bounds);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+
+        if let Some((text, x, y)) = readout {
+            overlay = overlay.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .px(px(3.))
+                    .py(px(1.))
+                    .rounded_sm()
+                    .bg(rgba(0x000000b0))
+                    .font_family(TAG_FONT)
+                    .text_size(px(12.))
+                    .text_color(rgb(0xffffff))
+                    .whitespace_nowrap()
+                    .child(text),
+            );
+        }
+
+        div().size_full().child(deferred(overlay))
+    }
+}
+
 impl Editor {
-    /// The tool strip and the video itself. When the controls have to be
-    /// pinned the row leaves the flex flow, so the pane clips it instead of
-    /// pushing the controls off the bottom.
+    /// The tool strip and the video itself.
     pub(in crate::editor) fn video_row(
         &mut self,
         layout: &VideoPaneLayout,
@@ -105,19 +388,8 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(0x000000));
         if let Some(surface) = &player {
-            video_box = video_box
-                .child(gpui_video::video(surface))
-                // The wrapper gives the deferred overlay a containing block
-                // inside the video box; a deferred child positioned directly
-                // would size and hit-test against the window instead.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .child(deferred(self.visual_overlay(layout.video, cx))),
-                );
+            self.sync_visual_overlay(layout.video, cx);
+            video_box = video_box.child(gpui_video::video(surface));
         } else {
             video_box = video_box.child(
                 div()
@@ -130,18 +402,14 @@ impl Editor {
             );
         }
 
-        let mut row = div()
+        div()
             .w_full()
             .h(px(layout.video.1))
             .flex_none()
             .flex()
             .overflow_hidden()
             .child(self.video_toolbar(cx))
-            .child(video_box);
-        if layout.pin_bar {
-            row = row.absolute().top_0().left_0();
-        }
-        row
+            .child(video_box)
     }
 
     /// The left strip of visual typesetting tools: Standard, Drag, Rotate Z,
@@ -303,11 +571,11 @@ impl Editor {
     /// for the Drag tool's overlay.
     fn drawing_guide_view(&mut self, display: (f32, f32)) -> Option<[visual_tool::Point; 4]> {
         let script = self.ass_builder.as_ref()?;
-        let styles = script.styles();
+        let styles = script.styles_ref();
         let cue = self.visual_active_cue()?;
         let cue_id = cue.id;
         let rect = *self.drawing_guides.get(&cue_id)?;
-        let state = vector_draw::read(cue, script, &styles, display, self.current_ms()).ok()?;
+        let state = vector_draw::read(cue, script, styles, display, self.current_ms()).ok()?;
         if state.local_bounds().is_none() {
             self.drawing_guides.remove(&cue_id);
             return None;
@@ -329,15 +597,34 @@ impl Editor {
         let Some(script) = &self.ass_builder else {
             return Vec::new();
         };
-        crate::bench::add(crate::bench::Stat::CuesScanned, self.cues.len() as u64);
-        let styles = script.styles();
+        let styles = script.styles_ref();
         let play_res = script.play_res();
         let now = self.current_ms();
-        self.cues
+        let candidates = if self.cues_are_bi_sorted() {
+            let mut scanned = 0u64;
+            let upper = self.cues.partition_point(|cue| {
+                scanned += 1;
+                cue.start_ms <= now
+            });
+            let lower = self.cues[..upper].partition_point(|cue| {
+                scanned += 1;
+                cue.end_ms < now
+            });
+            let slice = &self.cues[lower..upper];
+            crate::bench::add(
+                crate::bench::Stat::CuesScanned,
+                scanned + slice.len() as u64,
+            );
+            slice
+        } else {
+            crate::bench::add(crate::bench::Stat::CuesScanned, self.cues.len() as u64);
+            &self.cues[..]
+        };
+        candidates
             .iter()
             .filter(|cue| is_displayed(cue, now) && !cue.translation.is_empty())
             .map(|cue| {
-                let geometry = LineGeometry::read(cue, script, &styles);
+                let geometry = LineGeometry::read(cue, script, styles);
                 VisualLine {
                     cue_id: cue.id,
                     start: visual_tool::to_display(geometry.start, play_res, display),
@@ -352,14 +639,15 @@ impl Editor {
             .collect()
     }
 
-    /// The crosshair/readout and drag handles drawn above the native video
-    /// surface. It is wrapped in a deferred element by `video_row`.
-    fn visual_overlay(&mut self, display: (f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
+    /// Synchronizes [`VisualOverlayView`] with the current cue, tool and
+    /// playhead state, skipping `visual_lines` when nothing that affects the
+    /// overlay has changed.
+    pub(in crate::editor) fn sync_visual_overlay(
+        &mut self,
+        display: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
         let tool = self.visual_tool;
-        let hover = self.visual_hover.filter(|point| {
-            point.x >= 0.0 && point.y >= 0.0 && point.x <= display.0 && point.y <= display.1
-        });
-        let shift = self.visual_shift;
         let play_res = self
             .ass_builder
             .as_ref()
@@ -371,8 +659,40 @@ impl Editor {
                     .filter(|size| size.0 > 0 && size.1 > 0)
             })
             .unwrap_or((display.0.max(1.0) as u32, display.1.max(1.0) as u32));
+        let interaction_active = self.visual_drag.is_some()
+            || self.visual_hold.is_some()
+            || self.visual_clip.is_some()
+            || self.ocr_drag.is_some()
+            || self.vector_interaction_active();
+        let hover_dependent_vector = tool.is_shape_editor()
+            && matches!(self.vector_mode, VectorMode::Convert | VectorMode::Insert);
+        let follow_ms =
+            (self.overlay_follows_playhead() || interaction_active).then(|| self.current_ms());
+        let stamp = VisualOverlayStamp {
+            script_gen: self.ass_script_gen,
+            active_cue: self.last_active_cue.get(),
+            anchor_id: self.anchor_id,
+            selected_count: self.selected_ids.len(),
+            display_bits: (display.0.to_bits(), display.1.to_bits()),
+            play_res,
+            tool,
+            vector_mode: self.vector_mode,
+            follow_ms,
+        };
+
+        if !interaction_active
+            && !hover_dependent_vector
+            && self.last_overlay_stamp.get() == Some(stamp)
+        {
+            return;
+        }
+        self.last_overlay_stamp.set(Some(stamp));
+
+        let hover = self.visual_hover.filter(|point| {
+            point.x >= 0.0 && point.y >= 0.0 && point.x <= display.0 && point.y <= display.1
+        });
         let precise = display.0 > play_res.0 as f32;
-        let lines = self.visual_lines(display);
+        let lines = Arc::new(self.visual_lines(display));
         let rotate = tool
             .is_rotate()
             .then(|| self.visual_rotate_view(display))
@@ -391,144 +711,56 @@ impl Editor {
         let guide = (tool == VisualTool::Drag)
             .then(|| self.drawing_guide_view(display))
             .flatten();
-        let active = match tool {
-            VisualTool::Cross | VisualTool::Drag => {
-                hover.and_then(|pointer| visual_tool::hit_test(&lines, pointer))
+
+        let next_scene = VisualOverlayScene {
+            display,
+            play_res,
+            precise,
+            tool,
+            vector_mode: self.vector_mode,
+            lines,
+            rotate,
+            scale,
+            clip,
+            vector,
+            crop,
+            guide,
+            interaction_active,
+        };
+        let next_hover = self.visual_hover;
+        let next_shift = self.visual_shift;
+
+        self.visual_overlay.update(cx, |overlay, cx| {
+            overlay.stamp = Some(stamp);
+            if overlay.scene != next_scene
+                || (interaction_active
+                    && (overlay.hover != next_hover || overlay.shift != next_shift))
+                || hover_dependent_vector
+            {
+                overlay.scene = next_scene;
+                if interaction_active || hover_dependent_vector || next_hover.is_none() {
+                    overlay.hover = next_hover;
+                    overlay.shift = next_shift;
+                }
+                cx.notify();
             }
-            VisualTool::RotateZ | VisualTool::RotateXY => rotate.and_then(|view| {
-                hover
-                    .filter(|pointer| visual_tool::hit_origin(*pointer, view.origin))
-                    .map(|_| (view.cue_id, FeatureKind::Origin))
-            }),
-            VisualTool::Scale
-            | VisualTool::Clip
-            | VisualTool::ClipVector
-            | VisualTool::Draw
-            | VisualTool::OcrCrop => None,
-        };
+        });
+    }
 
-        let readout = if matches!(tool, VisualTool::Cross | VisualTool::Drag) {
-            hover.map(|pointer| {
-                let shown = if shift {
-                    visual_tool::Point::new(display.0 - pointer.x, display.1 - pointer.y)
-                } else {
-                    pointer
-                };
-                let script_point = visual_tool::to_script(shown, play_res, display);
-                let text = visual_tool::format_readout(script_point, precise);
-                let width = text.chars().count() as f32 * 7.0 + 8.0;
-                let x = if pointer.x > display.0 / 2.0 {
-                    pointer.x - width - 4.0
-                } else {
-                    pointer.x + 4.0
-                }
-                .max(0.0);
-                let y = if pointer.y < display.1 / 2.0 {
-                    pointer.y + 3.0
-                } else {
-                    pointer.y - 21.0
-                }
-                .max(0.0);
-                (text, x, y)
-            })
-        } else {
-            None
-        };
-
-        let bounds_ref = self.visual_bounds.clone();
-        let canvas_bounds = bounds_ref.clone();
-        let weak = cx.weak_entity();
-        let paint_lines = lines.clone();
-        let interaction_active = self.visual_drag.is_some()
-            || self.visual_hold.is_some()
-            || self.visual_clip.is_some()
-            || self.ocr_drag.is_some()
-            || self.vector_interaction_active();
-        let cursor = if tool == VisualTool::Cross {
-            CursorStyle::Crosshair
-        } else {
-            CursorStyle::Arrow
-        };
-
-        let mut overlay = div()
-            .id("video-visual-overlay")
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .cursor(cursor)
-            .on_mouse_move(
-                cx.listener(|this, event: &MouseMoveEvent, _, cx| this.on_visual_move(event, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_visual_down(event, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.on_visual_up(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.on_visual_up(cx)),
-            )
-            .on_mouse_exit(cx.listener(|this, _, _, cx| this.on_visual_exit(cx)))
-            // The native video surface blocks hit-testing on the base GPUI
-            // content below it, so the drop listener has to live on this
-            // deferred overlay as well as on the editor root.
-            .on_drop(cx.listener(Self::on_file_drop))
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        *canvas_bounds.lock() = bounds;
-                    },
-                    move |bounds, _, window, _| {
-                        paint_visual(
-                            bounds,
-                            &VisualPaint {
-                                tool,
-                                lines: &paint_lines,
-                                rotate,
-                                scale,
-                                clip,
-                                vector,
-                                crop,
-                                guide,
-                                hover,
-                                active,
-                            },
-                            window,
-                        );
-                        if interaction_active {
-                            register_drag_listeners(window, &weak, bounds);
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            );
-
-        if let Some((text, x, y)) = readout {
-            overlay = overlay.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .px(px(3.))
-                    .py(px(1.))
-                    .rounded_sm()
-                    .bg(rgba(0x000000b0))
-                    .font_family(TAG_FONT)
-                    .text_size(px(12.))
-                    .text_color(rgb(0xffffff))
-                    .whitespace_nowrap()
-                    .child(text),
-            );
+    /// Refreshes the overlay from the currently rendered video display size.
+    pub(in crate::editor) fn sync_visual_overlay_now(&mut self, cx: &mut Context<Self>) {
+        if self.player.is_none() {
+            return;
         }
-        overlay
+        let bounds = *self.visual_bounds.lock();
+        let display = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            Some((f32::from(bounds.size.width), f32::from(bounds.size.height)))
+        } else {
+            self.video_display_size
+        };
+        if let Some(display) = display {
+            self.sync_visual_overlay(display, cx);
+        }
     }
 
     /// Converts a window position to video-local display pixels.
@@ -701,11 +933,11 @@ impl Editor {
         let Some(script) = self.ass_builder.as_ref() else {
             return;
         };
-        let styles = script.styles();
+        let styles = script.styles_ref();
         let Some(cue) = self.cues.iter().find(|cue| cue.id == cue_id) else {
             return;
         };
-        let line = LineGeometry::read(cue, script, &styles);
+        let line = LineGeometry::read(cue, script, styles);
         let start_position = match kind {
             FeatureKind::Start => line.start,
             FeatureKind::End => line.end.unwrap_or(line.start),
@@ -745,11 +977,11 @@ impl Editor {
             let Some(script) = self.ass_builder.as_ref() else {
                 return;
             };
-            let styles = script.styles();
+            let styles = script.styles_ref();
             let Some(cue) = self.cues.iter().find(|cue| cue.id == view.cue_id) else {
                 return;
             };
-            let line = LineGeometry::read(cue, script, &styles);
+            let line = LineGeometry::read(cue, script, styles);
             let start_position = line.origin.unwrap_or(line.start);
             self.visual_drag = Some(DragState {
                 cue_id: view.cue_id,
@@ -855,10 +1087,10 @@ impl Editor {
             let cue_id = state.cue_id;
             let display = self.video_display_size;
             if let (Some(display), Some(script)) = (display, self.ass_builder.as_ref()) {
-                let styles = script.styles();
+                let styles = script.styles_ref();
                 let now = self.current_ms();
                 if let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == cue_id) {
-                    let frame = vector_draw::set_origin(cue, script, &styles, display, local, now);
+                    let frame = vector_draw::set_origin(cue, script, styles, display, local, now);
                     state.target = vector_clip::ShapeTarget::Drawing { frame };
                     state.read_ms = now;
                     state.text = cue.translation.clone();
@@ -1173,18 +1405,6 @@ impl Editor {
         }
     }
 
-    fn on_visual_exit(&mut self, cx: &mut Context<Self>) {
-        if self.visual_drag.is_none()
-            && self.visual_hold.is_none()
-            && self.visual_clip.is_none()
-            && self.ocr_drag.is_none()
-            && !self.vector_interaction_active()
-            && self.visual_hover.take().is_some()
-        {
-            cx.notify();
-        }
-    }
-
     fn vector_interaction_active(&self) -> bool {
         self.vector_shape
             .as_ref()
@@ -1221,11 +1441,11 @@ impl Editor {
         if drag.all_selected_origins {
             // Rotate tools move the origin of every selected line by the same
             // delta, each from its own origin or default position.
-            let styles = script.styles();
+            let styles = script.styles_ref();
             let ids = self.visual_target_ids(drag.cue_id);
             for cue in &mut self.cues {
                 if ids.contains(&cue.id) {
-                    let geometry = LineGeometry::read(cue, script, &styles);
+                    let geometry = LineGeometry::read(cue, script, styles);
                     let origin = geometry.origin.unwrap_or(geometry.start).offset(delta);
                     visual_tool::set_override(
                         cue,
@@ -1377,13 +1597,13 @@ impl Editor {
         let Some(script) = self.ass_builder.as_ref() else {
             return;
         };
-        let styles = script.styles();
+        let styles = script.styles_ref();
         let play_res = script.play_res();
         let Some(active) = self.visual_active_cue() else {
             return;
         };
         let active_id = active.id;
-        let anchor = LineGeometry::read(active, script, &styles).start;
+        let anchor = LineGeometry::read(active, script, styles).start;
         let click = visual_tool::to_script(pointer, play_res, display);
         let delta = visual_tool::Point::new(click.x - anchor.x, click.y - anchor.y);
         let precise = display.0 > play_res.0 as f32;
@@ -1392,7 +1612,7 @@ impl Editor {
         let mut changed = false;
         for cue in &mut self.cues {
             if ids.contains(&cue.id) {
-                visual_tool::shift_line(cue, script, &styles, delta, precise);
+                visual_tool::shift_line(cue, script, styles, delta, precise);
                 changed = true;
             }
         }
@@ -1411,10 +1631,10 @@ impl Editor {
     /// The active line's position, origin and transform, in display pixels.
     fn visual_rotate_view(&self, display: (f32, f32)) -> Option<RotateView> {
         let script = self.ass_builder.as_ref()?;
-        let styles = script.styles();
+        let styles = script.styles_ref();
         let play_res = script.play_res();
         let active = self.visual_active_cue()?;
-        let geometry = RotationGeometry::read(active, script, &styles);
+        let geometry = RotationGeometry::read(active, script, styles);
         Some(RotateView {
             cue_id: active.id,
             position: visual_tool::to_display(geometry.position, play_res, display),
@@ -1426,11 +1646,11 @@ impl Editor {
     /// The active line's scale guide geometry, in display pixels.
     fn visual_scale_view(&self, display: (f32, f32)) -> Option<ScaleView> {
         let script = self.ass_builder.as_ref()?;
-        let styles = script.styles();
+        let styles = script.styles_ref();
         let play_res = script.play_res();
         let active = self.visual_active_cue()?;
-        let geometry = LineGeometry::read(active, script, &styles);
-        let transform = LineTransform::read(active, &styles);
+        let geometry = LineGeometry::read(active, script, styles);
+        let transform = LineTransform::read(active, styles);
         Some(ScaleView {
             position: visual_tool::to_display(geometry.start, play_res, display),
             rotation: transform.rotation,
@@ -1470,8 +1690,8 @@ impl Editor {
             return;
         };
         if self.visual_tool == VisualTool::Draw {
-            let styles = script.styles();
-            match vector_draw::read(cue, script, &styles, display, self.current_ms()) {
+            let styles = script.styles_ref();
+            match vector_draw::read(cue, script, styles, display, self.current_ms()) {
                 Ok(state) => {
                     if state.is_empty() {
                         self.drawing_guides.remove(&state.cue_id);
@@ -1517,7 +1737,7 @@ impl Editor {
                 .is_some_and(|state| state.read_ms != now)
             && self.ass_builder.as_ref().is_some_and(|script| {
                 self.visual_active_cue()
-                    .is_some_and(|cue| vector_draw::uses_move(cue, script, &script.styles()))
+                    .is_some_and(|cue| vector_draw::uses_move(cue, script, script.styles_ref()))
             });
         let refresh = moved || text_changed;
         match (active_id, self.vector_shape.as_ref()) {
@@ -1535,7 +1755,7 @@ impl Editor {
             && self.visual_active_cue().is_some_and(|cue| {
                 self.ass_builder
                     .as_ref()
-                    .is_some_and(|script| vector_draw::uses_move(cue, script, &script.styles()))
+                    .is_some_and(|script| vector_draw::uses_move(cue, script, script.styles_ref()))
             })
     }
 
@@ -1676,7 +1896,7 @@ impl Editor {
         self.anchor_cue()
             .filter(|cue| is_displayed(cue, now) && !cue.translation.is_empty())
             .or_else(|| {
-                active_cue(&self.cues, now)
+                self.active_cue_at(now)
                     .and_then(|index| self.cues.get(index))
                     .filter(|cue| !cue.translation.is_empty())
             })
@@ -3208,9 +3428,9 @@ mod tests {
         let layout = VideoPaneLayout::new(view(1280., 820.), Some((960., 408.)));
         assert_eq!(layout.pane_w, 1000.);
 
-        // It never grows past the window.
+        // It clamps oversized videos so the cue editor keeps its minimum width.
         let layout = VideoPaneLayout::new(view(900., 560.), Some((1920., 816.)));
-        assert_eq!(layout.pane_w, 900.);
+        assert_eq!(layout.pane_w, 620.);
     }
 
     #[test]
@@ -3218,7 +3438,10 @@ mod tests {
         let layout = VideoPaneLayout::new(view(1280., 820.), Some((960., 410.)));
         // 820 - (32 + 30 + 25) - 410 - (10 + 32) = 281
         assert_eq!(layout.table_h, 281.);
-        assert!(!layout.pin_bar);
+
+        // Oversized video height is clamped so the table keeps at least MIN_TABLE_H.
+        let clamped = VideoPaneLayout::new(view(1280., 820.), Some((1920., 1080.)));
+        assert!(clamped.table_h >= 150.);
     }
 
     #[test]

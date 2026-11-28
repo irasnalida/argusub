@@ -5,23 +5,30 @@
 //! dependency path: a playhead tick rebuilds this shell and the two clock
 //! views, while the editor body is reused from the previous frame.
 
-use gpui_kit::{Context, Entity, IntoElement, Render, Window, deferred, div, prelude::*, px};
+use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px};
 
-use crate::editor::{Editor, PlaybackControlsView, StatusView};
+use crate::{
+    editor::{Editor, PlaybackControlsView, StatusView, VisualOverlayView, WorkspaceLayout},
+    theme::{TITLEBAR_H, TOOLBAR_H, TOOLBAR_W},
+};
 
 pub struct WorkspaceView {
     editor: Entity<Editor>,
+    layout: Entity<WorkspaceLayout>,
     controls: Entity<PlaybackControlsView>,
     status: Entity<StatusView>,
+    visual_overlay: Entity<VisualOverlayView>,
 }
 
 impl WorkspaceView {
     pub fn new(editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
-        let (controls, status) = editor.read(cx).playback_views();
+        let (layout, controls, status, visual_overlay) = editor.read(cx).playback_views();
         Self {
             editor,
+            layout,
             controls,
             status,
+            visual_overlay,
         }
     }
 
@@ -37,7 +44,8 @@ impl Render for WorkspaceView {
         crate::bench::count(crate::bench::Stat::WorkspaceRender);
 
         let viewport = window.viewport_size();
-        let slots = self.editor.read(cx).playback_slots(viewport);
+        let layout_state = self.layout.read(cx).state();
+        let slots = Editor::playback_slots_for(layout_state, viewport);
         let controls = div()
             .absolute()
             .left(px(0.))
@@ -45,24 +53,32 @@ impl Render for WorkspaceView {
             .w(px(slots.pane_w))
             .h(px(slots.controls_h))
             .child(self.controls.clone());
-        let controls = if slots.pin_bar {
-            deferred(controls).priority(1).into_any_element()
-        } else {
-            controls.into_any_element()
-        };
+
+        let mut main_area = div()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.))
+            .relative()
+            .child(self.editor.clone())
+            .child(controls);
+
+        if slots.has_video {
+            main_area = main_area.child(
+                div()
+                    .absolute()
+                    .left(px(TOOLBAR_W))
+                    .top(px(TITLEBAR_H + TOOLBAR_H))
+                    .w(px(slots.video.0))
+                    .h(px(slots.video.1))
+                    .child(self.visual_overlay.clone()),
+            );
+        }
 
         div()
             .size_full()
-            .relative()
-            .child(self.editor.clone())
-            .child(controls)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .bottom(px(0.))
-                    .w_full()
-                    .child(self.status.clone()),
-            )
+            .flex()
+            .flex_col()
+            .child(main_area)
+            .child(self.status.clone())
     }
 }

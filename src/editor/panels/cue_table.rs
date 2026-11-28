@@ -1,14 +1,15 @@
 //! The cue table: a virtualized list of the loaded subtitles.
 
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 use gpui_kit::{
-    Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, Window, anchored, div,
-    prelude::*, px, rgb, uniform_list,
+    Context, Entity, FocusHandle, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render,
+    SharedString, WeakEntity, Window, anchored, div, prelude::*, px, rgb, uniform_list,
 };
 
 use crate::{
-    subtitles::{CueField, active_cue, format_ts},
+    editor::playhead::ActiveCue,
+    subtitles::{Cue, CueField, format_ts},
     theme::*,
     trace::trace,
     ui::{context_item, context_separator},
@@ -31,14 +32,79 @@ const HEADER_H: f32 = 24.;
 const ROW_H: f32 = 30.;
 const ROW_FONT_SIZE: f32 = 14.;
 
-impl Editor {
-    pub(in crate::editor) fn cue_table(
-        &self,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+/// Pre-formatted display fields for one row in the cue table.
+#[derive(Clone, Debug)]
+pub(in crate::editor) struct CueTableRow {
+    pub id: u64,
+    pub index_label: SharedString,
+    pub start_ts: SharedString,
+    pub end_ts: SharedString,
+    pub style: SharedString,
+    pub cps: SharedString,
+    pub source: SharedString,
+    pub translation: SharedString,
+}
+
+impl CueTableRow {
+    pub fn from_cue(index: usize, cue: &Cue) -> Self {
+        let source = cue
+            .editor_text(CueField::Source)
+            .replace('\r', "\\r")
+            .replace('\n', "\\n");
+        let translation = cue.translation.replace('\r', "\\r").replace('\n', "\\n");
+        let cps = cue
+            .cps()
+            .map(|cps| SharedString::from(cps.to_string()))
+            .unwrap_or_else(|| SharedString::from("—"));
+        Self {
+            id: cue.id,
+            index_label: SharedString::from((index + 1).to_string()),
+            start_ts: SharedString::from(format_ts(cue.start_ms)),
+            end_ts: SharedString::from(format_ts(cue.end_ms)),
+            style: SharedString::from(cue.style.clone()),
+            cps,
+            source: SharedString::from(source),
+            translation: SharedString::from(translation),
+        }
+    }
+}
+
+/// The virtualized cue table view. Reads `ActiveCue` directly so active-cue
+/// boundary transitions during playback rebuild only the visible rows here
+/// instead of the whole `Editor`.
+pub(in crate::editor) struct CueTableView {
+    editor: WeakEntity<Editor>,
+    active_cue: Entity<ActiveCue>,
+    table_focus: FocusHandle,
+    rows: Arc<Vec<CueTableRow>>,
+    selected_ids: BTreeSet<u64>,
+    height: f32,
+}
+
+impl CueTableView {
+    pub fn new(
+        editor: WeakEntity<Editor>,
+        active_cue: Entity<ActiveCue>,
+        table_focus: FocusHandle,
+    ) -> Self {
+        Self {
+            editor,
+            active_cue,
+            table_focus,
+            rows: Arc::new(Vec::new()),
+            selected_ids: BTreeSet::new(),
+            height: TABLE_H,
+        }
+    }
+}
+
+impl Render for CueTableView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _bench = crate::bench::timer(crate::bench::Stat::CueTableRenderTime);
         crate::bench::count(crate::bench::Stat::CueTableRender);
+
+        // Subscribe this view to active-cue boundary changes.
+        let _active = self.active_cue.read(cx).index();
 
         let header = div()
             .id("cue-header")
@@ -66,7 +132,7 @@ impl Editor {
             .child(div().flex_1().min_w(px(0.)).child("SOURCE"))
             .child(div().flex_1().min_w(px(0.)).child("TRANSLATION"));
 
-        let body = if self.cues.is_empty() {
+        let body = if self.rows.is_empty() {
             div()
                 .id("cue-empty")
                 .on_mouse_down(
@@ -87,26 +153,16 @@ impl Editor {
         } else {
             uniform_list(
                 "cue-table",
-                self.cues.len(),
+                self.rows.len(),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
                     let _bench = crate::bench::timer(crate::bench::Stat::CueTableRowsTime);
                     crate::bench::add(crate::bench::Stat::RowsRendered, range.len() as u64);
-                    let active = active_cue(&this.cues, this.current_ms());
+                    let active = this.active_cue.read(cx).index();
                     range
                         .map(|index| {
-                            let cue = &this.cues[index];
-                            let is_selected = this.selected_ids.contains(&cue.id);
+                            let row = &this.rows[index];
+                            let is_selected = this.selected_ids.contains(&row.id);
                             let is_active = active == Some(index);
-                            let text = cue
-                                .editor_text(CueField::Source)
-                                .replace('\r', "\\r")
-                                .replace('\n', "\\n");
-                            let translation =
-                                cue.translation.replace('\r', "\\r").replace('\n', "\\n");
-                            let cps = cue
-                                .cps()
-                                .map(|cps| cps.to_string())
-                                .unwrap_or_else(|| "—".to_string());
 
                             div()
                                 .id(("cue", index))
@@ -129,62 +185,66 @@ impl Editor {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                        this.row_menu = None;
-                                        this.dismiss_cue_menu(cx);
                                         window.focus(&this.table_focus, cx);
-                                        if event.click_count >= 2 {
-                                            this.select_row(
-                                                index,
-                                                Modifiers::default(),
-                                                window,
-                                                cx,
-                                            );
-                                            this.seek_to_cue(index);
-                                        } else {
-                                            this.select_row(index, event.modifiers, window, cx);
-                                        }
+                                        let modifiers = event.modifiers;
+                                        let double_click = event.click_count >= 2;
+                                        let _ = this.editor.update(cx, |editor, cx| {
+                                            editor.row_menu = None;
+                                            editor.dismiss_cue_menu(cx);
+                                            if double_click {
+                                                editor.select_row(
+                                                    index,
+                                                    Modifiers::default(),
+                                                    window,
+                                                    cx,
+                                                );
+                                                editor.seek_to_cue(index);
+                                            } else {
+                                                editor.select_row(index, modifiers, window, cx);
+                                            }
+                                        });
                                     }),
                                 )
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(
                                         move |this, _event: &MouseDownEvent, window, cx| {
-                                            this.dismiss_cue_menu(cx);
                                             window.focus(&this.table_focus, cx);
-                                            let Some(id) = this.cues.get(index).map(|cue| cue.id)
-                                            else {
-                                                return;
-                                            };
-                                            if !this.selected_ids.contains(&id) {
-                                                this.selected_ids.clear();
-                                                this.selected_ids.insert(id);
-                                                this.anchor_id = Some(id);
-                                                this.cue_editor_loaded = None;
-                                                this.load_cue_editor(window, cx);
-                                            }
-                                            cx.notify();
+                                            let _ = this.editor.update(cx, |editor, cx| {
+                                                editor.dismiss_cue_menu(cx);
+                                                let Some(id) =
+                                                    editor.cues.get(index).map(|cue| cue.id)
+                                                else {
+                                                    return;
+                                                };
+                                                if !editor.selected_ids.contains(&id) {
+                                                    editor.selected_ids.clear();
+                                                    editor.selected_ids.insert(id);
+                                                    editor.anchor_id = Some(id);
+                                                    editor.anchor_index.set(Some(index));
+                                                    editor.cue_editor_loaded = None;
+                                                    editor.load_cue_editor(window, cx);
+                                                    editor.sync_playhead(cx);
+                                                }
+                                                cx.notify();
+                                            });
                                         },
                                     ),
                                 )
-                                .child(cell(COL_INDEX_W, (index + 1).to_string()))
+                                .child(cell(COL_INDEX_W, row.index_label.clone()))
                                 .child(
-                                    cell(COL_START_W, format_ts(cue.start_ms))
-                                        .font_family(TAG_FONT),
+                                    cell(COL_START_W, row.start_ts.clone()).font_family(TAG_FONT),
                                 )
-                                .child(cell(COL_END_W, format_ts(cue.end_ms)).font_family(TAG_FONT))
+                                .child(cell(COL_END_W, row.end_ts.clone()).font_family(TAG_FONT))
                                 .child(
-                                    cell(COL_STYLE_W, cue.style.clone())
+                                    cell(COL_STYLE_W, row.style.clone())
                                         .overflow_hidden()
                                         .whitespace_nowrap(),
                                 )
-                                .child(cell(COL_CPS_W, cps).text_left().font_family(TAG_FONT))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child(text),
+                                    cell(COL_CPS_W, row.cps.clone())
+                                        .text_left()
+                                        .font_family(TAG_FONT),
                                 )
                                 .child(
                                     div()
@@ -192,7 +252,15 @@ impl Editor {
                                         .min_w(px(0.))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .child(translation),
+                                        .child(row.source.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(row.translation.clone()),
                                 )
                         })
                         .collect::<Vec<_>>()
@@ -211,14 +279,17 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.dismiss_cue_menu(cx);
                     window.focus(&this.table_focus, cx);
-                    this.row_menu = Some(event.position);
-                    cx.notify();
+                    let position = event.position;
+                    let _ = this.editor.update(cx, |editor, cx| {
+                        editor.dismiss_cue_menu(cx);
+                        editor.row_menu = Some(position);
+                        cx.notify();
+                    });
                 }),
             )
             .w_full()
-            .h(px(height))
+            .h(px(self.height))
             .min_h(px(0.))
             .flex_none()
             .flex()
@@ -228,6 +299,49 @@ impl Editor {
             .border_color(rgb(BORDER))
             .child(header)
             .child(body)
+    }
+}
+
+impl Editor {
+    pub(in crate::editor) fn sync_cue_table(&mut self, height: f32, cx: &mut Context<Self>) {
+        let rows_dirty = std::mem::take(&mut self.cue_table_rows_dirty);
+        let height_bits = height.to_bits();
+        let height_changed = self.last_table_height_bits.get() != height_bits;
+        let selection_changed = *self.last_table_selected.borrow() != self.selected_ids;
+        if !rows_dirty && !height_changed && !selection_changed {
+            return;
+        }
+        self.last_table_height_bits.set(height_bits);
+        if selection_changed {
+            *self.last_table_selected.borrow_mut() = self.selected_ids.clone();
+        }
+        let rows = rows_dirty.then(|| {
+            Arc::new(
+                self.cues
+                    .iter()
+                    .enumerate()
+                    .map(|(index, cue)| CueTableRow::from_cue(index, cue))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let selected_ids = self.selected_ids.clone();
+        self.cue_table_view.update(cx, |table, cx| {
+            if let Some(rows) = rows {
+                table.rows = rows;
+            }
+            table.selected_ids = selected_ids;
+            table.height = height;
+            cx.notify();
+        });
+    }
+
+    pub(in crate::editor) fn cue_table(
+        &mut self,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.sync_cue_table(height, cx);
+        self.cue_table_view.clone()
     }
 
     pub(in crate::editor) fn select_row(
@@ -241,9 +355,7 @@ impl Editor {
             return;
         };
         let additive = modifiers.control || modifiers.platform;
-        let anchor = self
-            .anchor_id
-            .and_then(|id| self.cues.iter().position(|cue| cue.id == id));
+        let anchor = self.anchor_cue_index();
 
         if modifiers.shift {
             if let Some(anchor) = anchor {
@@ -262,19 +374,23 @@ impl Editor {
                 self.selected_ids.clear();
                 self.selected_ids.insert(id);
                 self.anchor_id = Some(id);
+                self.anchor_index.set(Some(index));
             }
         } else if additive {
             if !self.selected_ids.remove(&id) {
                 self.selected_ids.insert(id);
             }
             self.anchor_id = Some(id);
+            self.anchor_index.set(Some(index));
         } else {
             self.selected_ids.clear();
             self.selected_ids.insert(id);
             self.anchor_id = Some(id);
+            self.anchor_index.set(Some(index));
         }
 
         self.load_cue_editor(window, cx);
+        self.sync_playhead(cx);
         // Selecting a row is a manual transport: drop a pending line-play stop.
         self.play_until_ms = None;
         trace!(

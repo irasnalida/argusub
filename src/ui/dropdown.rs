@@ -64,6 +64,14 @@ impl Dropdown {
         self.open
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn menu_above(&self) -> bool {
+        self.menu_above
+    }
+
     pub fn option(&self, index: usize) -> Option<SharedString> {
         self.options.get(index).cloned()
     }

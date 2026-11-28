@@ -1064,20 +1064,27 @@ impl Editor {
 
     /// Keeps the dropdown in step with the script's styles and the anchor cue.
     pub(in crate::editor) fn sync_cue_style_dropdown(&mut self, cx: &mut Context<Self>) {
-        let styles = self.current_styles();
-        let names: Vec<String> = styles
-            .as_ref()
-            .map(|set| set.names().into_iter().map(str::to_string).collect())
-            .unwrap_or_default();
         let selected = self
             .anchor_cue()
-            .and_then(|cue| styles.as_ref()?.find(&cue.style));
-        let enabled =
-            self.anchor_id.is_some() && styles.as_ref().is_some_and(|set| !set.styles.is_empty());
-        let changed = names != self.cue_style_names;
+            .and_then(|cue| self.ass_builder.as_ref()?.styles_ref().find(&cue.style));
+        let styles = self.ass_builder.as_ref().map(|script| script.styles_ref());
+        let enabled = self.anchor_id.is_some() && styles.is_some_and(|set| !set.styles.is_empty());
+        let changed = match styles {
+            Some(set) => {
+                set.styles.len() != self.cue_style_names.len()
+                    || set
+                        .styles
+                        .iter()
+                        .zip(&self.cue_style_names)
+                        .any(|(style, name)| style.name() != *name)
+            }
+            None => !self.cue_style_names.is_empty(),
+        };
 
         if changed {
-            self.cue_style_names = names;
+            self.cue_style_names = styles
+                .map(|set| set.names().into_iter().map(str::to_string).collect())
+                .unwrap_or_default();
             let options = std::sync::Arc::new(
                 self.cue_style_names
                     .iter()
@@ -1085,14 +1092,21 @@ impl Editor {
                     .collect::<Vec<_>>(),
             );
             self.cue_style_dropdown.update(cx, |dropdown, cx| {
-                dropdown.set_options(options, selected, cx)
+                dropdown.set_options(options, selected, cx);
+                dropdown.set_enabled(enabled, cx);
             });
         } else {
-            self.cue_style_dropdown
-                .update(cx, |dropdown, cx| dropdown.set_selected(selected, cx));
+            let needs_update = {
+                let dropdown = self.cue_style_dropdown.read(cx);
+                dropdown.selected() != selected || dropdown.is_enabled() != enabled
+            };
+            if needs_update {
+                self.cue_style_dropdown.update(cx, |dropdown, cx| {
+                    dropdown.set_selected(selected, cx);
+                    dropdown.set_enabled(enabled, cx);
+                });
+            }
         }
-        self.cue_style_dropdown
-            .update(cx, |dropdown, cx| dropdown.set_enabled(enabled, cx));
     }
 }
 

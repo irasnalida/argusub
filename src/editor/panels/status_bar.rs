@@ -1,51 +1,108 @@
-//! The status bar. Reads the clock for the playhead state and the editor for
-//! decoder statistics that the clock does not carry.
+//! The status bar. Holds its own display state and only re-renders when one of
+//! the displayed values (status text, decode mode, resolution, fps or cache
+//! summary) actually changes.
 
-use gpui_kit::{
-    Context, Entity, IntoElement, Render, WeakEntity, Window, div, prelude::*, px, rgb,
-};
+use gpui_kit::{Context, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_video::CacheStats;
 
 use crate::editor::Editor;
-use crate::editor::playhead::Playhead;
 use crate::theme::*;
-/// The status bar. Reads the clock for the playhead state and the editor for
-/// decoder statistics that the clock does not carry.
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::editor) struct StatusState {
+    pub status: SharedString,
+    pub has_video: bool,
+    pub is_playing: bool,
+    pub is_hw: bool,
+    pub src_size: (u32, u32),
+    pub scaled_size: (u32, u32),
+    pub fps_hundredths: u32,
+    pub cache_frames: usize,
+    pub cache_mb: u64,
+    pub cache_threads: usize,
+}
+
 pub(crate) struct StatusView {
-    editor: WeakEntity<Editor>,
-    playhead: Entity<Playhead>,
+    state: StatusState,
 }
 
 impl StatusView {
-    pub(in crate::editor) fn new(editor: WeakEntity<Editor>, playhead: Entity<Playhead>) -> Self {
-        Self { editor, playhead }
+    pub(in crate::editor) fn new() -> Self {
+        Self {
+            state: StatusState::default(),
+        }
+    }
+
+    pub(in crate::editor) fn set(&mut self, state: StatusState, cx: &mut Context<Self>) {
+        if self.state != state {
+            self.state = state;
+            cx.notify();
+        }
+    }
+}
+
+impl Editor {
+    pub(in crate::editor) fn sync_status_view(&self, cx: &mut Context<Self>) {
+        let has_video = self.player.is_some();
+        let (is_playing, is_hw, src_size, scaled_size, fps_hundredths, stats, status) =
+            match &self.player {
+                Some(player) => {
+                    let stats = player.cache_stats();
+                    let status = player
+                        .error()
+                        .map(SharedString::from)
+                        .unwrap_or_else(|| self.status.clone());
+                    (
+                        !player.paused(),
+                        player.hardware_decoding(),
+                        player.video_size(),
+                        player.scaled_size(),
+                        (player.fps() * 100.0).round() as u32,
+                        stats,
+                        status,
+                    )
+                }
+                None => (
+                    false,
+                    false,
+                    (0, 0),
+                    (0, 0),
+                    0,
+                    CacheStats::default(),
+                    self.status.clone(),
+                ),
+            };
+        let next = StatusState {
+            status,
+            has_video,
+            is_playing,
+            is_hw,
+            src_size,
+            scaled_size,
+            fps_hundredths,
+            cache_frames: stats.frames,
+            cache_mb: (stats.bytes / (1024 * 1024)) as u64,
+            cache_threads: stats.threads,
+        };
+        if *self.last_status_state.borrow() != next {
+            *self.last_status_state.borrow_mut() = next.clone();
+            self.status_view.update(cx, |view, cx| view.set(next, cx));
+        }
     }
 }
 
 impl Render for StatusView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let _bench = crate::bench::timer(crate::bench::Stat::StatusRenderTime);
         crate::bench::count(crate::bench::Stat::StatusRender);
 
-        let head = self.playhead.read(cx).state();
-        let Some(editor) = self.editor.upgrade() else {
-            return div();
-        };
-        let editor = editor.read(cx);
-        let has_video = editor.player.is_some();
-        let (is_hw, stats, fps) = match &editor.player {
-            Some(player) => (
-                player.hardware_decoding(),
-                player.cache_stats(),
-                player.fps(),
-            ),
-            None => (false, CacheStats::default(), 0.0),
-        };
-        let is_playing = has_video && !head.paused;
-        let (src_size, scaled_size) = (head.video_size, head.scaled_size);
+        let state = &self.state;
+        let is_playing = state.has_video && state.is_playing;
+        let (src_size, scaled_size) = (state.src_size, state.scaled_size);
+        let fps = state.fps_hundredths as f64 / 100.0;
 
         let (mode_label, mode_bg, mode_fg) = if is_playing {
-            if is_hw {
+            if state.is_hw {
                 ("HW-D3D11", rgb(0x1e3a8a), rgb(0x93c5fd))
             } else {
                 ("SW-PLAY", rgb(0x854d0e), rgb(0xfef08a))
@@ -54,13 +111,9 @@ impl Render for StatusView {
             ("SW-CACHE", rgb(0x064e3b), rgb(0x6ee7b7))
         };
 
-        let status = match &editor.player {
-            Some(player) => player.error().unwrap_or_else(|| editor.status.to_string()),
-            None => editor.status.to_string(),
-        };
-
         div()
             .h(px(STATUS_H))
+            .w_full()
             .flex_none()
             .flex()
             .items_center()
@@ -75,7 +128,7 @@ impl Render for StatusView {
                 div()
                     .text_color(rgb(TEXT_DIM))
                     .overflow_hidden()
-                    .child(status),
+                    .child(state.status.clone()),
             )
             .child(
                 div()
@@ -101,14 +154,13 @@ impl Render for StatusView {
                             .child(format!("{fps:.2} fps")),
                     )
                     .child(div().text_color(rgb(TEXT_DIM)).child(format!(
-                        "Cache: {} fr ({:.0} MB)",
-                        stats.frames,
-                        stats.bytes as f64 / (1024.0 * 1024.0)
+                        "Cache: {} fr ({} MB)",
+                        state.cache_frames, state.cache_mb
                     )))
                     .child(
                         div()
                             .text_color(rgb(TEXT_DIM))
-                            .child(format!("{} thr", stats.threads)),
+                            .child(format!("{} thr", state.cache_threads)),
                     ),
             )
     }

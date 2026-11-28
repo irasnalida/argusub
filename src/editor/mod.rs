@@ -17,6 +17,7 @@
 //! - `visual_tool`: the Aegisub standard/drag/rotate/scale/clip geometry.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
@@ -46,13 +47,17 @@ use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
 use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
+pub(crate) use model::playhead::{WorkspaceLayout, WorkspaceLayoutState};
 use panels::cue_editor::{
     self, context_menu as cue_context_menu, highlight as ass_highlight, toolbar as cue_toolbar,
 };
 pub(crate) use panels::playback_controls::PlaybackControlsView;
 pub(crate) use panels::status_bar::StatusView;
-use panels::{dictionary as dictionary_panel, video_pane};
-use playhead::{ActiveCue, Playhead};
+pub(crate) use panels::video_pane::VisualOverlayView;
+use panels::{
+    cue_table::CueTableView, dictionary as dictionary_panel, status_bar::StatusState, video_pane,
+};
+use playhead::{ActiveCue, Playhead, PlayheadState};
 
 #[cfg(all(feature = "automation", debug_assertions))]
 pub(crate) use support::automation_hooks;
@@ -81,13 +86,14 @@ enum AssLoadState {
     Full,
 }
 
-/// Where the workspace places the playback controls over the editor body.
+/// Where the workspace places the playback controls and video overlay over the editor body.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlaybackSlots {
+    pub has_video: bool,
+    pub video: (f32, f32),
     pub pane_w: f32,
     pub controls_y: f32,
     pub controls_h: f32,
-    pub pin_bar: bool,
 }
 
 pub struct Editor {
@@ -97,19 +103,39 @@ pub struct Editor {
     /// The main window, used to run file dialogs and open paths later.
     pub(super) main_window: AnyWindowHandle,
     pub(super) player: Option<VideoSurface>,
+    /// Layout state shared with `WorkspaceView`.
+    workspace_layout: Entity<WorkspaceLayout>,
     /// The playback clock, notified once per changed frame.
     playhead: Entity<Playhead>,
     /// The transport/timeline view, which reads the clock.
     playback_controls: Entity<PlaybackControlsView>,
-    /// The status bar view, which reads the clock and decoder stats.
+    /// The status bar view, updated when its displayed text or stats change.
     status_view: Entity<StatusView>,
-    /// The cue under the playhead; notifies `Editor` only at cue boundaries.
+    /// The cue under the playhead; notifies `CueTableView` at cue boundaries.
     active_cue: Entity<ActiveCue>,
-    _active_cue_events: Subscription,
+    /// The virtualized cue table view.
+    pub(in crate::editor) cue_table_view: Entity<CueTableView>,
+    /// Set whenever `cues` is replaced or edited so `CueTableView` refreshes its rows.
+    pub(in crate::editor) cue_table_rows_dirty: bool,
+    /// The deferred visual typesetting overlay above the video surface.
+    pub(in crate::editor) visual_overlay: Entity<video_pane::VisualOverlayView>,
     pub(super) status: SharedString,
     pub(super) cues: Vec<Cue>,
     pub(super) selected_ids: BTreeSet<u64>,
     pub(super) anchor_id: Option<u64>,
+    /// Verified index hint for `anchor_id` so `anchor_cue` is O(1).
+    pub(in crate::editor) anchor_index: Cell<Option<usize>>,
+    /// Cached `(ass_script_gen, cues.len(), bi_sorted)` flag for O(log N) active-cue lookups.
+    cues_bi_sorted: Cell<Option<(u64, usize, bool)>>,
+    /// Last values pushed to satellite entities, kept on `Editor` so `Editor::render`
+    /// never reads those entities (avoiding reactive back-dependencies in GPUI Fast).
+    pub(in crate::editor) last_active_cue: Cell<Option<usize>>,
+    pub(in crate::editor) last_playhead_state: Cell<PlayheadState>,
+    pub(in crate::editor) last_workspace_layout: Cell<WorkspaceLayoutState>,
+    pub(in crate::editor) last_status_state: RefCell<StatusState>,
+    pub(in crate::editor) last_overlay_stamp: Cell<Option<video_pane::VisualOverlayStamp>>,
+    pub(in crate::editor) last_table_height_bits: Cell<u32>,
+    pub(in crate::editor) last_table_selected: RefCell<BTreeSet<u64>>,
     /// The source editor under the timeline.
     pub(super) cue_source_editor: Entity<EditorState>,
     /// The translation editor under the timeline. Formatting tools target this.
@@ -315,13 +341,26 @@ impl Editor {
         .detach();
 
         let global_bounds = Arc::new(Mutex::new(Bounds::default()));
+        let visual_bounds = Arc::new(Mutex::new(Bounds::default()));
+        let table_focus = cx.focus_handle();
+        let workspace_layout = cx.new(|_| WorkspaceLayout::default());
         let playhead = cx.new(|_| Playhead::default());
         let active_cue = cx.new(|_| ActiveCue::default());
-        let _active_cue_events = cx.observe(&active_cue, |_, _, cx| cx.notify());
         let playback_controls = cx.new(|_| {
-            PlaybackControlsView::new(weak_editor.clone(), playhead.clone(), global_bounds.clone())
+            PlaybackControlsView::new(
+                weak_editor.clone(),
+                playhead.clone(),
+                video_zoom_dropdown.clone(),
+                global_bounds.clone(),
+            )
         });
-        let status_view = cx.new(|_| StatusView::new(weak_editor.clone(), playhead.clone()));
+        let status_view = cx.new(|_| StatusView::new());
+        let cue_table_view = cx.new(|_| {
+            CueTableView::new(weak_editor.clone(), active_cue.clone(), table_focus.clone())
+        });
+        let visual_overlay = cx.new(|_| {
+            video_pane::VisualOverlayView::new(weak_editor.clone(), visual_bounds.clone())
+        });
 
         // Dialog windows clear their handle here when closed, so a later open
         // creates a fresh one instead of trying to activate a dead window.
@@ -433,18 +472,30 @@ impl Editor {
 
         let mut editor = Self {
             focus: cx.focus_handle(),
-            table_focus: cx.focus_handle(),
+            table_focus,
             main_window: window.window_handle(),
             player: None,
+            workspace_layout,
             playhead,
             playback_controls,
             status_view,
             active_cue,
-            _active_cue_events,
+            cue_table_view,
+            cue_table_rows_dirty: true,
+            visual_overlay,
             status: "Press Ctrl+Shift+O to open a video".into(),
             cues: vec![first_cue],
             selected_ids: [first_id].into_iter().collect(),
             anchor_id: Some(first_id),
+            anchor_index: Cell::new(Some(0)),
+            cues_bi_sorted: Cell::new(Some((1, 1, true))),
+            last_active_cue: Cell::new(None),
+            last_playhead_state: Cell::new(PlayheadState::default()),
+            last_workspace_layout: Cell::new(WorkspaceLayoutState::default()),
+            last_status_state: RefCell::new(StatusState::default()),
+            last_overlay_stamp: Cell::new(None),
+            last_table_height_bits: Cell::new(0),
+            last_table_selected: RefCell::new(BTreeSet::new()),
             cue_source_editor,
             cue_translation_editor,
             cue_editor_loaded: None,
@@ -492,7 +543,7 @@ impl Editor {
             dictionary_loading: false,
             dictionary_cache: None,
             ocr_drag: None,
-            visual_bounds: Arc::new(Mutex::new(Bounds::default())),
+            visual_bounds,
             cue_editor_bounds: Arc::new(Mutex::new(Bounds::default())),
             play_ticker_gen: 0,
             play_until_ms: None,
@@ -512,45 +563,122 @@ impl Editor {
             ass_play_res: (384, 288),
         };
         editor.load_cue_editor(window, cx);
+        editor.sync_status_view(cx);
+        editor.sync_playhead(cx);
         editor.ensure_dictionary(cx);
         editor
     }
 
-    /// The cue the editor and the selection operations are anchored on.
-    pub(super) fn anchor_cue(&self) -> Option<&Cue> {
+    /// Index of the anchor cue, using the verified `anchor_index` hint for O(1) lookup.
+    pub(in crate::editor) fn anchor_cue_index(&self) -> Option<usize> {
         let id = self.anchor_id?;
+        if let Some(index) = self.anchor_index.get()
+            && self.cues.get(index).is_some_and(|cue| cue.id == id)
+        {
+            return Some(index);
+        }
         let found = self.cues.iter().position(|cue| cue.id == id);
         let scanned = found.map_or(self.cues.len(), |index| index + 1);
         crate::bench::add(crate::bench::Stat::CuesScanned, scanned as u64);
-        found.and_then(|index| self.cues.get(index))
+        self.anchor_index.set(found);
+        found
     }
 
-    /// The clock views the workspace places outside the editor body.
-    pub(crate) fn playback_views(&self) -> (Entity<PlaybackControlsView>, Entity<StatusView>) {
-        (self.playback_controls.clone(), self.status_view.clone())
+    /// The cue the editor and the selection operations are anchored on.
+    pub(super) fn anchor_cue(&self) -> Option<&Cue> {
+        let index = self.anchor_cue_index()?;
+        self.cues.get(index)
     }
 
-    /// Where the playback controls sit for the current viewport.
-    pub(crate) fn playback_slots(&self, viewport: Size<Pixels>) -> PlaybackSlots {
-        let display_size = self.video_display_size.or_else(|| {
-            self.player
+    /// Whether `self.cues` has both `start_ms` and `end_ms` in non-decreasing
+    /// order, allowing O(log N) binary search for active and visible cues.
+    pub(in crate::editor) fn cues_are_bi_sorted(&self) -> bool {
+        let key = (self.ass_script_gen, self.cues.len());
+        if let Some((generation, len, sorted)) = self.cues_bi_sorted.get()
+            && (generation, len) == key
+        {
+            return sorted;
+        }
+        let sorted = self
+            .cues
+            .windows(2)
+            .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
+        self.cues_bi_sorted.set(Some((key.0, key.1, sorted)));
+        sorted
+    }
+
+    /// Index of the cue containing `ms` (end-exclusive), using binary search
+    /// when the cues are bi-sorted.
+    pub(in crate::editor) fn active_cue_at(&self, ms: u64) -> Option<usize> {
+        if self.cues_are_bi_sorted() {
+            let mut scanned = 0u64;
+            let upper = self.cues.partition_point(|cue| {
+                scanned += 1;
+                cue.start_ms <= ms
+            });
+            let lower = self.cues[..upper].partition_point(|cue| {
+                scanned += 1;
+                cue.end_ms <= ms
+            });
+            crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
+            (lower < upper).then_some(lower)
+        } else {
+            active_cue(&self.cues, ms)
+        }
+    }
+
+    pub(in crate::editor) fn sync_workspace_layout(&self, cx: &mut Context<Self>) {
+        let next = WorkspaceLayoutState {
+            has_video: self.player.is_some(),
+            video_display_size: self.video_display_size,
+            video_source_size: self
+                .player
                 .as_ref()
-                .and_then(|player| video_pane::initial_display_size(viewport, player.video_size()))
-        });
+                .map(|player| player.video_size())
+                .unwrap_or((0, 0)),
+        };
+        if self.last_workspace_layout.get() != next {
+            self.last_workspace_layout.set(next);
+            self.workspace_layout.update(cx, |layout, cx| {
+                layout.set(next, cx);
+            });
+        }
+    }
+
+    /// The views the workspace places outside the editor body.
+    pub(crate) fn playback_views(
+        &self,
+    ) -> (
+        Entity<WorkspaceLayout>,
+        Entity<PlaybackControlsView>,
+        Entity<StatusView>,
+        Entity<VisualOverlayView>,
+    ) {
+        (
+            self.workspace_layout.clone(),
+            self.playback_controls.clone(),
+            self.status_view.clone(),
+            self.visual_overlay.clone(),
+        )
+    }
+
+    /// Where the playback controls and video overlay sit for the current viewport.
+    pub(crate) fn playback_slots_for(
+        state: WorkspaceLayoutState,
+        viewport: Size<Pixels>,
+    ) -> PlaybackSlots {
+        let display_size = state
+            .video_display_size
+            .or_else(|| video_pane::initial_display_size(viewport, state.video_source_size));
         let layout = video_pane::VideoPaneLayout::new(viewport, display_size);
         let controls_h = GLOBAL_H + TRANSPORT_H;
-        let viewport_h = f32::from(viewport.height);
-        let central_h = (viewport_h - TITLEBAR_H - TOOLBAR_H - layout.table_h - STATUS_H).max(0.0);
-        let controls_y = if layout.pin_bar {
-            TITLEBAR_H + TOOLBAR_H + central_h - controls_h
-        } else {
-            TITLEBAR_H + TOOLBAR_H + layout.video.1
-        };
+        let controls_y = (TITLEBAR_H + TOOLBAR_H + layout.video.1).max(TITLEBAR_H + TOOLBAR_H);
         PlaybackSlots {
+            has_video: state.has_video,
+            video: layout.video,
             pane_w: layout.pane_w,
-            controls_y: controls_y.max(TITLEBAR_H + TOOLBAR_H),
+            controls_y,
             controls_h,
-            pin_bar: layout.pin_bar,
         }
     }
 
@@ -578,7 +706,7 @@ impl Editor {
     /// The cue "play current line" acts on: the line under the playhead, else
     /// the selected (anchor) cue.
     pub(super) fn play_line_cue(&self) -> Option<&Cue> {
-        active_cue(&self.cues, self.current_ms())
+        self.active_cue_at(self.current_ms())
             .and_then(|index| self.cues.get(index))
             .or_else(|| self.anchor_cue())
     }
@@ -697,6 +825,9 @@ impl Editor {
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
+                self.anchor_index.set(None);
+                self.cues_bi_sorted.set(None);
+                self.cue_table_rows_dirty = true;
                 self.subtitle_path = Some(path.clone());
                 self.subtitle_format =
                     SubtitleFormat::from_path(&path).unwrap_or(SubtitleFormat::Ass);
@@ -726,10 +857,15 @@ impl Editor {
                 self.status = format!("Error opening subtitles: {error:#}").into();
             }
         }
+        let active = self.active_cue_at(self.current_ms());
+        self.last_active_cue.set(active);
+        self.active_cue
+            .update(cx, |active_cue, cx| active_cue.set(active, cx));
         // The cue the editor pointed at may be gone, or its id may now name a
         // different cue, so always reload.
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
+        self.sync_playhead(cx);
         self.notify_style_manager(cx);
         cx.notify();
     }
@@ -751,6 +887,9 @@ impl Editor {
         self.cues = vec![first_cue];
         self.selected_ids = [first_id].into_iter().collect();
         self.anchor_id = Some(first_id);
+        self.anchor_index.set(Some(0));
+        self.cues_bi_sorted.set(None);
+        self.cue_table_rows_dirty = true;
         self.subtitle_path = None;
         self.subtitle_format = SubtitleFormat::Ass;
         self.modified = false;
@@ -771,8 +910,13 @@ impl Editor {
         self.ass_rendered_at = None;
         self.ass_load_state = AssLoadState::Full;
         self.status = "New subtitle file".into();
+        let active = self.active_cue_at(self.current_ms());
+        self.last_active_cue.set(active);
+        self.active_cue
+            .update(cx, |active_cue, cx| active_cue.set(active, cx));
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
+        self.sync_playhead(cx);
         self.notify_style_manager(cx);
         cx.notify();
     }
@@ -816,6 +960,10 @@ impl Render for Editor {
                 video_pane::initial_display_size(viewport, player.video_size());
         }
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
+        self.sync_workspace_layout(cx);
+        self.sync_status_view(cx);
+        self.sync_playhead(cx);
+
         // The zoom list needs about 240 px; open it upward when the table
         // under the transport bar is shorter than that.
         {
@@ -896,7 +1044,6 @@ impl Render for Editor {
                             .flex_col()
                             .overflow_hidden()
                             .child(self.video_row(&layout, cx))
-                            .child(video_pane::bar_spacer(layout.pin_bar))
                             .child(controls_slot),
                     )
                     .child(
@@ -942,8 +1089,7 @@ impl Render for Editor {
                             .border_color(rgb(BORDER))
                             .child(self.dictionary_panel()),
                     ),
-            )
-            .child(div().w_full().h(px(STATUS_H)).flex_none());
+            );
 
         let root = if self.row_menu.is_some() {
             root.child(deferred(self.row_context_menu(cx)).priority(3))

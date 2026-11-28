@@ -74,6 +74,8 @@ impl Editor {
     /// seek rebuilds from the cue model instead of trusting the old track.
     pub(in crate::editor) fn refresh_ass_after_edit(&mut self) {
         self.modified = true;
+        self.cue_table_rows_dirty = true;
+        self.cues_bi_sorted.set(None);
         // Everything downstream rebuilds from the cue model on the next seek.
         self.ass_full_text = None;
         self.ass_load_state = AssLoadState::Stale;
@@ -83,14 +85,16 @@ impl Editor {
             self.ass_rendered_at = None;
             if !self.ass_script.is_empty() {
                 self.ass_script = Arc::new(String::new());
-                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
             }
+            self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
             return;
         }
 
         // Playback is fine with the same visible-only publish: the next frame
         // promotes the track to the whole file through `refresh_ass_for_time`.
-        self.publish_visible_ass_at(self.current_ms());
+        if !self.publish_visible_ass_at(self.current_ms()) {
+            self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        }
     }
 
     /// Publishes a visual tool's tag changes and reloads the cue editor so its

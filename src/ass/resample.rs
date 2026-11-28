@@ -331,6 +331,7 @@ pub fn resample(
     };
 
     resample_styles(&mut script.header, state, converter.as_ref());
+    script.refresh_styles();
     resample_events(script, cues, state, converter.as_ref());
 
     script.set_play_res(settings.dest_x, settings.dest_y);

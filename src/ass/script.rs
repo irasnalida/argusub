@@ -5,6 +5,8 @@
 //! format and per-event fields, which lets an edited cue be regenerated for
 //! libass without dropping its style, margins or override blocks.
 
+use std::sync::Arc;
+
 use anyhow::{Result, bail};
 
 use super::style::AssStyleSet;
@@ -31,6 +33,8 @@ pub struct AssScript {
     pub(crate) header: String,
     /// The resolution the generated coordinates are expressed in.
     pub(crate) play_res: (u32, u32),
+    /// Cached parsed styles from `[V4+ Styles]`, kept in step with `header`.
+    pub(crate) styles: Arc<AssStyleSet>,
     pub(crate) event_format: Vec<String>,
     /// `Comment:` lines from the `[Events]` section, kept verbatim.
     pub(crate) comments: Vec<String>,
@@ -39,6 +43,16 @@ pub struct AssScript {
 }
 
 impl AssScript {
+    fn parse_styles(header: &str) -> Arc<AssStyleSet> {
+        let _bench = crate::bench::timer(crate::bench::Stat::StyleHeaderParseTime);
+        crate::bench::count(crate::bench::Stat::StyleHeaderParse);
+        Arc::new(AssStyleSet::from_header(header))
+    }
+
+    pub(crate) fn refresh_styles(&mut self) {
+        self.styles = Self::parse_styles(&self.header);
+    }
+
     /// A blank subtitle file matching Aegisub's new-file defaults: the Default
     /// style and an event format, with no events.
     pub fn new_file(width: u32, height: u32) -> Self {
@@ -61,9 +75,11 @@ impl AssScript {
              [Events]\n\
              Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         );
+        let styles = Self::parse_styles(&header);
         Self {
             header,
             play_res: (width, height),
+            styles,
             event_format: DEFAULT_EVENT_FORMAT
                 .iter()
                 .map(|field| (*field).to_string())
@@ -94,9 +110,11 @@ impl AssScript {
              [Events]\n\
              Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         );
+        let styles = Self::parse_styles(&header);
         Self {
             header,
             play_res: (width, height),
+            styles,
             event_format: DEFAULT_EVENT_FORMAT
                 .iter()
                 .map(|field| (*field).to_string())
@@ -214,11 +232,14 @@ impl AssScript {
         self.set_script_info("YCbCr Matrix", value);
     }
 
-    /// The script's styles, parsed from the `[V4+ Styles]` block.
+    /// The script's styles, cached from the `[V4+ Styles]` block.
     pub fn styles(&self) -> AssStyleSet {
-        let _bench = crate::bench::timer(crate::bench::Stat::StyleHeaderParseTime);
-        crate::bench::count(crate::bench::Stat::StyleHeaderParse);
-        AssStyleSet::from_header(&self.header)
+        (*self.styles).clone()
+    }
+
+    /// Borrows the script's cached styles without cloning.
+    pub fn styles_ref(&self) -> &AssStyleSet {
+        &self.styles
     }
 
     /// A non-text `Dialogue` field of `cue`, in `[Events]` `Format:` order.
@@ -240,6 +261,7 @@ impl AssScript {
     /// Replaces the script's `[V4+ Styles]` block, leaving other sections untouched.
     pub fn set_styles(&mut self, styles: &AssStyleSet) {
         styles.write_into_header(&mut self.header);
+        self.styles = Arc::new(styles.clone());
     }
 
     /// Parses an ASS/SSA file into its reusable script skeleton and cue model.
@@ -284,6 +306,7 @@ impl AssScript {
 
         let header = format!("{}\n", lines[..=format_index].join("\n"));
         let play_res = parse_play_res(&header);
+        let styles = Self::parse_styles(&header);
 
         let next_section = lines
             .iter()
@@ -323,6 +346,7 @@ impl AssScript {
             Self {
                 header,
                 play_res,
+                styles,
                 event_format,
                 comments,
                 tail,

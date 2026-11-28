@@ -6,7 +6,6 @@ use std::time::Duration;
 use gpui_kit::Context;
 
 use crate::editor::Editor;
-use crate::subtitles::active_cue;
 use crate::trace::trace;
 
 use super::playhead::PlayheadState;
@@ -50,15 +49,20 @@ impl Editor {
                         last = None;
                         return true;
                     };
-                    let state = PlayheadState::of(player);
-                    if last != Some(state) {
-                        last = Some(state);
+                    let base = PlayheadState::of_player(player);
+                    if last.is_none_or(|prev| !prev.same_video_frame(&base)) {
+                        last = Some(base);
+                        let active = this.active_cue_at(base.position_ms);
+                        this.last_active_cue.set(active);
+                        let state = this.build_playhead_state(base, active);
+                        this.last_playhead_state.set(state);
                         crate::bench::count(crate::bench::Stat::PlaybackNotify);
                         this.playhead
                             .update(cx, |playhead, cx| playhead.set(state, cx));
-                        let active = active_cue(&this.cues, state.position_ms);
-                        this.active_cue
+                        let active_changed = this
+                            .active_cue
                             .update(cx, |active_cue, cx| active_cue.set(active, cx));
+                        this.sync_status_view(cx);
 
                         // The window layout needs the parsed stream size once.
                         // After that, playhead changes stay inside the clock's
@@ -68,12 +72,11 @@ impl Editor {
                             && state.video_size.1 > 0
                         {
                             cx.notify();
-                        }
-                        // Drawings with \move animate with the playhead. The
-                        // overlay still lives in the editor, so only that tool
-                        // asks for a full editor frame here.
-                        if !state.paused && this.overlay_follows_playhead() {
-                            cx.notify();
+                        } else if active_changed
+                            || (!state.paused && this.overlay_follows_playhead())
+                        {
+                            this.sync_vector_shape();
+                            this.sync_visual_overlay_now(cx);
                         }
                     }
 

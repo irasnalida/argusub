@@ -8,7 +8,7 @@ use gpui_kit::{
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-use crate::{actions::*, subtitles::active_cue, theme::*, trace::trace, ui::DropdownChanged};
+use crate::{actions::*, theme::*, trace::trace, ui::DropdownChanged};
 
 use super::{Editor, video_pane};
 use crate::editor::playhead::{Playhead, PlayheadState};
@@ -40,16 +40,38 @@ impl Editor {
             .map_or(0, |player| (player.position_us().max(0) / 1000) as u64)
     }
 
-    /// The line the offsets describe: the selected (anchor) cue, else the cue
-    /// under the playhead.
-    fn readout_offsets_at(&self, now_ms: u64) -> Option<(i64, i64)> {
-        let cue = self
-            .anchor_cue()
-            .or_else(|| active_cue(&self.cues, now_ms).and_then(|index| self.cues.get(index)))?;
-        let now = now_ms as i64;
-        // Elapsed since the line started, and time remaining until it ends.
-        // Both are positive while the playhead is inside the line.
-        Some((now - cue.start_ms as i64, cue.end_ms as i64 - now))
+    /// Builds a `PlayheadState` combining the current clock fields with the
+    /// editor's selection, active cue and audio state.
+    pub(in crate::editor) fn build_playhead_state(
+        &self,
+        mut base: PlayheadState,
+        active_index: Option<usize>,
+    ) -> PlayheadState {
+        base.has_video = self.player.is_some();
+        base.anchor_range_ms = self.anchor_cue().map(|cue| (cue.start_ms, cue.end_ms));
+        base.active_range_ms = active_index
+            .and_then(|index| self.cues.get(index))
+            .map(|cue| (cue.start_ms, cue.end_ms));
+        base.volume_pct = (self.volume * 100.0).round() as u32;
+        base.muted = self.muted;
+        base
+    }
+
+    /// Synchronizes `self.playhead` after an editor-side change (selection,
+    /// cue timings, volume/mute or opening a video).
+    pub(in crate::editor) fn sync_playhead(&self, cx: &mut Context<Self>) {
+        let base = match &self.player {
+            Some(player) => PlayheadState::of_player(player),
+            None => PlayheadState::default(),
+        };
+        let active_index = self.last_active_cue.get();
+        let next = self.build_playhead_state(base, active_index);
+        if self.last_playhead_state.get() != next {
+            self.last_playhead_state.set(next);
+            self.playhead.update(cx, |playhead, cx| {
+                playhead.set(next, cx);
+            });
+        }
     }
 
     /// The video zoom, derived from the pane size and the source's size.
@@ -109,19 +131,28 @@ impl Editor {
             let (width, height) = player.video_size();
             width > 0 && height > 0
         });
-        self.video_zoom_dropdown.update(cx, |dropdown, cx| {
-            dropdown.set_selected(selected, cx);
-            dropdown.set_enabled(enabled, cx);
-            dropdown.set_menu_above(menu_above, cx);
-        });
+        let needs_update = {
+            let dropdown = self.video_zoom_dropdown.read(cx);
+            dropdown.selected() != selected
+                || dropdown.is_enabled() != enabled
+                || dropdown.menu_above() != menu_above
+        };
+        if needs_update {
+            self.video_zoom_dropdown.update(cx, |dropdown, cx| {
+                dropdown.set_selected(selected, cx);
+                dropdown.set_enabled(enabled, cx);
+                dropdown.set_menu_above(menu_above, cx);
+            });
+        }
     }
 }
 
-/// The transport controls and global timeline. Its render reads the playback
-/// clock, so playhead-only changes rebuild this view and not the whole editor.
+/// The transport controls and global timeline. Its render reads only the
+/// playback clock, so editor notifications never rebuild this view.
 pub(crate) struct PlaybackControlsView {
     editor: WeakEntity<Editor>,
     playhead: Entity<Playhead>,
+    zoom: Entity<crate::ui::Dropdown>,
     global_bounds: Arc<Mutex<Bounds<Pixels>>>,
 }
 
@@ -129,11 +160,13 @@ impl PlaybackControlsView {
     pub(in crate::editor) fn new(
         editor: WeakEntity<Editor>,
         playhead: Entity<Playhead>,
+        zoom: Entity<crate::ui::Dropdown>,
         global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     ) -> Self {
         Self {
             editor,
             playhead,
+            zoom,
             global_bounds,
         }
     }
@@ -418,22 +451,20 @@ impl Render for PlaybackControlsView {
         crate::bench::count(crate::bench::Stat::PlaybackControlsRender);
 
         let head = self.playhead.read(cx).state();
-        let Some(editor) = self.editor.upgrade() else {
-            return div();
-        };
-        let (has_video, can_play_line, can_set_time, offsets, volume, muted, zoom) = {
-            let editor = editor.read(cx);
-            let has_video = editor.player.is_some();
-            (
-                has_video,
-                has_video && editor.play_line_cue().is_some(),
-                has_video && editor.anchor_cue().is_some(),
-                editor.readout_offsets_at(head.position_ms),
-                editor.volume,
-                editor.muted,
-                editor.video_zoom_dropdown.clone(),
-            )
-        };
+        let has_video = head.has_video;
+        let can_play_line =
+            has_video && (head.active_range_ms.is_some() || head.anchor_range_ms.is_some());
+        let can_set_time = has_video && head.anchor_range_ms.is_some();
+        let offsets = head
+            .anchor_range_ms
+            .or(head.active_range_ms)
+            .map(|(start, end)| {
+                let now = head.position_ms as i64;
+                (now - start as i64, end as i64 - now)
+            });
+        let volume = head.volume_pct as f32 / 100.0;
+        let muted = head.muted;
+        let zoom = self.zoom.clone();
 
         div()
             .w_full()

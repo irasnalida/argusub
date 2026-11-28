@@ -7,7 +7,38 @@
 use gpui_kit::Context;
 use gpui_video::VideoSurface;
 
-/// The clock values a frame of playback carries.
+/// Layout inputs that determine where the workspace places the transport bar
+/// and the video overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WorkspaceLayoutState {
+    pub has_video: bool,
+    pub video_display_size: Option<(f32, f32)>,
+    pub video_source_size: (u32, u32),
+}
+
+/// Notified only when the video pane's size or zoom changes, so `WorkspaceView`
+/// never depends on `Editor`.
+#[derive(Default)]
+pub(crate) struct WorkspaceLayout {
+    state: WorkspaceLayoutState,
+}
+
+impl WorkspaceLayout {
+    pub fn state(&self) -> WorkspaceLayoutState {
+        self.state
+    }
+
+    pub fn set(&mut self, state: WorkspaceLayoutState, cx: &mut Context<Self>) -> bool {
+        if self.state == state {
+            return false;
+        }
+        self.state = state;
+        cx.notify();
+        true
+    }
+}
+
+/// The clock and transport values a frame of playback carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::editor) struct PlayheadState {
     pub frame: usize,
@@ -17,10 +48,15 @@ pub(in crate::editor) struct PlayheadState {
     pub ended: bool,
     pub video_size: (u32, u32),
     pub scaled_size: (u32, u32),
+    pub has_video: bool,
+    pub anchor_range_ms: Option<(u64, u64)>,
+    pub active_range_ms: Option<(u64, u64)>,
+    pub volume_pct: u32,
+    pub muted: bool,
 }
 
 impl PlayheadState {
-    pub fn of(player: &VideoSurface) -> Self {
+    pub fn of_player(player: &VideoSurface) -> Self {
         Self {
             frame: player.current_frame(),
             frame_count: player.frame_count(),
@@ -29,7 +65,25 @@ impl PlayheadState {
             ended: player.ended(),
             video_size: player.video_size(),
             scaled_size: player.scaled_size(),
+            has_video: true,
+            anchor_range_ms: None,
+            active_range_ms: None,
+            volume_pct: 50,
+            muted: false,
         }
+    }
+
+    /// Compares only the decoder-driven clock fields so the UI ticker can tell
+    /// when a new video frame was presented.
+    pub fn same_video_frame(&self, other: &Self) -> bool {
+        self.frame == other.frame
+            && self.frame_count == other.frame_count
+            && self.position_ms == other.position_ms
+            && self.paused == other.paused
+            && self.ended == other.ended
+            && self.video_size == other.video_size
+            && self.scaled_size == other.scaled_size
+            && self.has_video == other.has_video
     }
 }
 
