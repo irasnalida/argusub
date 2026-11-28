@@ -19,8 +19,8 @@ use crate::{
 
 use super::Editor;
 pub(in crate::editor) use super::video_layout::{
-    MIN_VIDEO_PANE_W, VIDEO_ZOOM_LEVELS, VIDEO_ZOOM_STEP, VideoPaneLayout, bar_spacer,
-    initial_display_size, zoom_at, zoom_index, zoom_labels, zoomed_size,
+    VIDEO_ZOOM_STEP, VideoPaneLayout, bar_spacer, initial_display_size, zoom_at, zoom_index,
+    zoom_labels, zoomed_size,
 };
 /// Aegisub's default `Colour/Visual Tools/*` colours.
 const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
@@ -3139,6 +3139,7 @@ fn paint_tool_icon(tool: VisualTool, bounds: Bounds<Pixels>, window: &mut Window
 
 #[cfg(test)]
 mod tests {
+    use super::super::video_layout::{MIN_VIDEO_PANE_W, VIDEO_ZOOM_LEVELS};
     use super::*;
 
     fn view(width: f32, height: f32) -> Size<Pixels> {

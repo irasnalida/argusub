@@ -1,4 +1,4 @@
-﻿//! The subtitle editor window. Playback and the subtitle table are implemented;
+//! The subtitle editor window. Playback and the subtitle table are implemented;
 //! the timeline panel is still a placeholder and the dictionary sits beside the
 //! cue table.
 //!
@@ -23,8 +23,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context as _;
-
 use gpui_kit::base::input::{EditorState, InputEvent};
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
@@ -34,18 +32,15 @@ use gpui_kit::{
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
+use crate::editor::io::load::load_subtitles;
 use crate::{
-    ass::{
-        self, AssStyleSet, ResampleSettings, SubtitleFormat, TextEncoding, rename_style_in_text,
-        resample,
-    },
+    ass::{self, SubtitleFormat, TextEncoding},
     dictionary,
-    subtitles::{Cue, CueField, active_cue, parse_srt},
+    subtitles::{Cue, CueField, active_cue},
     theme::*,
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
-pub(crate) use controls::{PlaybackControlsView, StatusView};
 use cue_toolbar::CueColorPopup;
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
@@ -54,7 +49,9 @@ use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
 use panels::cue_editor::{
     self, context_menu as cue_context_menu, highlight as ass_highlight, toolbar as cue_toolbar,
 };
-use panels::{controls, dictionary as dictionary_panel, video_pane};
+pub(crate) use panels::playback_controls::PlaybackControlsView;
+pub(crate) use panels::status_bar::StatusView;
+use panels::{dictionary as dictionary_panel, video_pane};
 use playhead::{ActiveCue, Playhead, PlayheadState};
 
 #[cfg(all(feature = "automation", debug_assertions))]
@@ -217,7 +214,7 @@ pub struct Editor {
     /// Whether the playhead has reached the requested line since arming the
     /// stop above, so a seek from beyond the line cannot trip it immediately.
     play_line_armed: bool,
-    /// Output gain (0Ã¢â‚¬â€œ1) and mute. Kept here rather than read from the surface
+    /// Output gain (0ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1) and mute. Kept here rather than read from the surface
     /// so they survive opening another video.
     pub(super) volume: f32,
     pub(super) muted: bool,
@@ -784,257 +781,6 @@ impl Editor {
     ///
     /// This is the cheap path: libass re-parses one or two events instead of the
     /// whole file, which is what makes typing in a long subtitle file responsive.
-    fn publish_visible_ass_at(&mut self, time_ms: u64) -> bool {
-        let Some(builder) = self.ass_builder.as_ref() else {
-            return false;
-        };
-        let text = builder.render_visible(&self.cues, time_ms, false);
-        let unchanged = self.ass_rendered_at == Some(time_ms)
-            && self
-                .ass_last_visible_text
-                .as_deref()
-                .is_some_and(|last| last == text.as_str());
-        if unchanged {
-            trace!("libass: unchanged visible @{time_ms}ms");
-            return false;
-        }
-
-        trace!(
-            "libass: visible @{time_ms}ms ({} events)",
-            dialogue_count(&text)
-        );
-        crate::bench::count(crate::bench::Stat::AssPublish);
-        let text = Arc::new(text);
-        self.ass_script = text.clone();
-        self.ass_last_visible_text = Some(text);
-        self.ass_rendered_at = Some(time_ms);
-        self.ass_load_state = AssLoadState::VisibleAt(time_ms);
-        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-        true
-    }
-
-    /// Publishes the whole script, caching it for later seeks.
-    fn publish_full_ass_at(&mut self, time_ms: u64) -> bool {
-        let Some(builder) = self.ass_builder.clone() else {
-            return false;
-        };
-        let full = match self.ass_full_text.clone() {
-            Some(text) => text,
-            None => {
-                let text = Arc::new(builder.render(&self.cues, false));
-                self.ass_full_text = Some(text.clone());
-                text
-            }
-        };
-        trace!(
-            "libass: full @{time_ms}ms ({} events)",
-            dialogue_count(&full)
-        );
-        crate::bench::count(crate::bench::Stat::AssPublish);
-
-        self.ass_last_visible_text =
-            Some(Arc::new(builder.render_visible(&self.cues, time_ms, false)));
-        self.ass_rendered_at = Some(time_ms);
-        self.ass_script = full;
-        self.ass_load_state = AssLoadState::Full;
-        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-        true
-    }
-
-    /// Publishes the events visible at the current frame after an edit.
-    ///
-    /// The track is marked stale even when nothing visible changed, so a later
-    /// seek rebuilds from the cue model instead of trusting the old track.
-    fn refresh_ass_after_edit(&mut self) {
-        self.modified = true;
-        // Everything downstream rebuilds from the cue model on the next seek.
-        self.ass_full_text = None;
-        self.ass_load_state = AssLoadState::Stale;
-
-        if self.cues.is_empty() {
-            self.ass_last_visible_text = None;
-            self.ass_rendered_at = None;
-            if !self.ass_script.is_empty() {
-                self.ass_script = Arc::new(String::new());
-                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-            }
-            return;
-        }
-
-        // Playback is fine with the same visible-only publish: the next frame
-        // promotes the track to the whole file through `refresh_ass_for_time`.
-        self.publish_visible_ass_at(self.current_ms());
-    }
-
-    /// Publishes a visual tool's tag changes and reloads the cue editor so its
-    /// text shows the new overrides.
-    pub(super) fn refresh_ass_after_visual_edit(&mut self) {
-        self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
-    }
-
-    /// Applies a rewritten `[V4+ Styles]` block, optionally renaming a style in the cues.
-    pub(super) fn apply_style_change(
-        &mut self,
-        styles: &AssStyleSet,
-        rename: Option<(String, String)>,
-        cx: &mut Context<Self>,
-    ) {
-        {
-            let Some(builder) = self.ass_builder.as_mut() else {
-                return;
-            };
-            if rename.is_none() && builder.styles() == *styles {
-                return;
-            }
-            builder.set_styles(styles);
-        }
-
-        if let Some((old, new)) = rename {
-            for cue in &mut self.cues {
-                if cue.style.eq_ignore_ascii_case(&old) {
-                    cue.style = new.clone();
-                }
-                cue.text = rename_style_in_text(&cue.text, &old, &new);
-                cue.translation = rename_style_in_text(&cue.translation, &old, &new);
-                cue.prefix = rename_style_in_text(&cue.prefix, &old, &new);
-                if let Some(meta) = &mut cue.ass {
-                    meta.body = rename_style_in_text(&meta.body, &old, &new);
-                }
-            }
-        }
-
-        self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
-        trace!("style: applied {} style(s)", styles.styles.len());
-        cx.notify();
-    }
-
-    /// Rescales the script, its styles and the cue overrides in one step.
-    pub(super) fn resample_subtitles(
-        &mut self,
-        settings: ResampleSettings,
-        cx: &mut Context<Self>,
-    ) -> Result<(u32, u32), String> {
-        let Some(mut builder) = self.ass_builder.clone() else {
-            return Err("Load subtitles before resampling".into());
-        };
-        let mut cues = self.cues.clone();
-        let report = resample(&mut builder, &mut cues, &settings)?;
-
-        self.ass_builder = Some(builder);
-        self.cues = cues;
-        self.ass_play_res = report.destination;
-        // The resampled header describes itself; `sync_ass` must not rebuild it
-        // at the video size, which would throw the new styles away.
-        self.ass_generated = false;
-        self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
-        self.status = format!(
-            "Resampled subtitles to {}x{}",
-            report.destination.0, report.destination.1
-        )
-        .into();
-        trace!(
-            "resample: {}x{} -> {}x{} (matrix converted: {})",
-            settings.source_x,
-            settings.source_y,
-            report.destination.0,
-            report.destination.1,
-            report.matrix_converted
-        );
-        self.notify_style_manager(cx);
-        cx.notify();
-        Ok(report.destination)
-    }
-
-    /// Refreshes the Style Manager after a change it did not initiate itself.
-    ///
-    /// Never call this from inside a manager update: entities cannot be re-entered.
-    pub(super) fn notify_style_manager(&mut self, cx: &mut Context<Self>) {
-        let Some(handle) = self.style_manager_window else {
-            return;
-        };
-        let Some(builder) = &self.ass_builder else {
-            return;
-        };
-        let styles = builder.styles();
-        handle
-            .update(cx, |manager, _, cx| manager.set_current_styles(styles, cx))
-            .ok();
-    }
-
-    /// Advances the load state as playback or seeking moves the clock.
-    fn refresh_ass_for_time(&mut self) {
-        if self.ass_builder.is_none() {
-            return;
-        }
-        let time = self.current_ms();
-        match self.ass_load_state {
-            AssLoadState::Stale => {
-                // A visible publish after an edit already compared the set at
-                // this time, so a matching stamp means there is nothing to do.
-                if self.cues.is_empty() || self.ass_rendered_at == Some(time) {
-                    return;
-                }
-                self.publish_visible_ass_at(time);
-            }
-            // Seeking needs the whole file again; the visible track only covers
-            // the frame it was published for.
-            AssLoadState::VisibleAt(loaded) if loaded != time => {
-                self.publish_full_ass_at(time);
-            }
-            _ => {}
-        }
-    }
-
-    /// Hands the current script to the video surface, which owns the renderer.
-    fn sync_ass(&mut self) {
-        // A generated script's PlayRes has to match the video, which is unknown
-        // until the decoder has parsed the stream.
-        if self.ass_generated
-            && let Some(player) = &self.player
-        {
-            let size = player.video_size();
-            if size.0 > 0 && size.1 > 0 && size != self.ass_play_res {
-                trace!("script: rebuilt for {}x{}", size.0, size.1);
-                self.ass_play_res = size;
-                self.ass_builder = Some(if self.subtitle_path.is_none() && !self.modified {
-                    // Aegisub's blank new file keeps its own Default style.
-                    ass::AssScript::new_file(size.0, size.1)
-                } else {
-                    ass::AssScript::default_for(size.0, size.1)
-                });
-                self.ass_full_text = None;
-                self.ass_last_visible_text = None;
-                self.ass_rendered_at = None;
-                self.publish_full_ass_at(self.current_ms());
-            }
-        }
-
-        self.refresh_ass_for_time();
-
-        if self.ass_script_applied == self.ass_script_gen {
-            return;
-        }
-        if let Some(player) = &self.player {
-            let script = (!self.ass_script.is_empty()).then(|| self.ass_script.clone());
-            player.set_subtitles(script);
-            trace!(
-                "overlay: published script ({} bytes)",
-                self.ass_script.len()
-            );
-        }
-        self.ass_script_applied = self.ass_script_gen;
-    }
-
-    /// Watches the decoder thread, which updates its state without notifying
-    /// GPUI, and redraws once per presented frame.
-    ///
-    /// Polling faster than the old fixed 33 ms keeps the libass overlay within a
-    /// few milliseconds of the video instead of letting a line change wait for
-    /// the next tick, and the redraw only happens when the presented frame or
-    /// playback state actually changed.
     fn start_ui_ticker(&mut self, cx: &mut Context<Self>) {
         self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
         let generation = self.play_ticker_gen;
@@ -1281,72 +1027,6 @@ impl Render for Editor {
         } else {
             root
         }
-    }
-}
-
-/// The number of `Dialogue:` lines in a script, used by the trace output.
-fn dialogue_count(script: &str) -> usize {
-    script
-        .lines()
-        .filter(|line| line.starts_with("Dialogue:"))
-        .count()
-}
-
-/// A subtitle file plus the ASS script libass should draw for it.
-struct LoadedSubtitles {
-    /// The first script handed to libass, built from the cue model so the
-    /// overlay and the table agree from the first frame.
-    script: Arc<String>,
-    /// Header and event format used to regenerate the script after edits.
-    builder: ass::AssScript,
-    cues: Vec<Cue>,
-    /// The script was generated from the cues, so its PlayRes must follow the video size.
-    generated: bool,
-}
-
-/// Builds the ASS script libass draws from a subtitle file: SRT cues are
-/// converted to a generated script, while ASS/SSA files keep their own header,
-/// event fields and tail so edits can be regenerated losslessly.
-fn load_subtitles(path: &Path, video_size: (u32, u32)) -> anyhow::Result<LoadedSubtitles> {
-    let (width, height) = if video_size.0 > 0 && video_size.1 > 0 {
-        video_size
-    } else {
-        (1920, 1080)
-    };
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match extension.as_str() {
-        "srt" => {
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("reading subtitle file {}", path.display()))?;
-            let cues = parse_srt(&String::from_utf8_lossy(&bytes));
-            let builder = ass::AssScript::default_for(width, height);
-            let script = builder.render(&cues, false);
-            Ok(LoadedSubtitles {
-                script: Arc::new(script),
-                builder,
-                cues,
-                generated: true,
-            })
-        }
-        "ass" | "ssa" => {
-            let text = ass::read_text(path)?;
-            let (builder, cues) = ass::AssScript::parse(&text)?;
-            // Start from the cue model so bilingual `<tr>` projects draw the
-            // translation immediately. The tail keeps `[Fonts]`/`[Graphics]`
-            // for libass's embedded-font extraction.
-            let script = builder.render(&cues, true);
-            Ok(LoadedSubtitles {
-                script: Arc::new(script),
-                builder,
-                cues,
-                generated: false,
-            })
-        }
-        other => anyhow::bail!("unsupported subtitle format: {other}"),
     }
 }
 
