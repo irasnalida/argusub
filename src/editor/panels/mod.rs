@@ -10,4 +10,5 @@ pub(in crate::editor) mod playback_controls;
 pub(in crate::editor) mod status_bar;
 pub(in crate::editor) mod titlebar;
 pub(in crate::editor) mod top_toolbar;
+pub(in crate::editor) mod video_layout;
 pub(in crate::editor) mod video_pane;
