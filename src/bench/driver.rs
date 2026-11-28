@@ -1,4 +1,4 @@
-//! Runs one benchmark scenario and prints a JSON report.
+﻿//! Runs one benchmark scenario and prints a JSON report.
 //!
 //! The harness lives in the application binary because the interesting work is
 //! `Editor::render`; a standalone criterion benchmark would not have a window,
@@ -23,13 +23,12 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, LayoutStats, Modifiers, MouseMoveEvent, PlatformInput, Point,
-    WindowHandle, px,
+    App, AsyncApp, LayoutStats, Modifiers, MouseMoveEvent, PlatformInput, Point, WindowHandle, px,
 };
 use serde_json::{Value, json};
 
 use super::{Stat, count, counters_json, reset};
-use crate::editor::Editor;
+use crate::workspace::WorkspaceView;
 
 /// Which workload to measure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -219,8 +218,7 @@ fn parse_scenario(value: &str) -> Result<Scenario, String> {
 }
 
 /// Starts the benchmark on `window` and exits the application when it ends.
-pub fn start(window: WindowHandle<Editor>, options: Options, cx: &mut App) {
-    let window: AnyWindowHandle = window.into();
+pub fn start(window: WindowHandle<WorkspaceView>, options: Options, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = run(window, &options, cx).await;
         match result {
@@ -255,7 +253,7 @@ pub fn start(window: WindowHandle<Editor>, options: Options, cx: &mut App) {
 }
 
 async fn run(
-    window: AnyWindowHandle,
+    window: WindowHandle<WorkspaceView>,
     options: &Options,
     cx: &mut AsyncApp,
 ) -> Result<(Value, bool)> {
@@ -288,9 +286,8 @@ async fn run(
             warm_up(window, options.warmup, cx)?;
             let bounds = window
                 .update(cx, |root, _, cx| {
-                    root.downcast::<Editor>()
-                        .ok()
-                        .and_then(|editor| editor.read(cx).bench_video_bounds())
+                    let editor = root.editor();
+                    editor.read(cx).bench_video_bounds()
                 })?
                 .ok_or_else(|| anyhow!("no video bounds; open a video for the hover benchmark"))?;
             if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
@@ -323,9 +320,8 @@ async fn run(
         Scenario::Playback => {
             wait_until_ready(window, cx).await?;
             let started_playing = window.update(cx, |root, _, cx| {
-                root.downcast::<Editor>()
-                    .ok()
-                    .is_some_and(|editor| editor.update(cx, |editor, _| editor.bench_play()))
+                let editor = root.editor();
+                editor.update(cx, |editor, _| editor.bench_play())
             })?;
             if !started_playing {
                 bail!("the video did not become ready to play");
@@ -358,10 +354,8 @@ async fn run(
     let elapsed = run_started.elapsed();
     let stats = window.update(cx, |_, window, _| window.layout_stats())?;
     let config = window.update(cx, |root, window, cx| {
-        root.downcast::<Editor>()
-            .ok()
-            .map(|editor| editor.read(cx).bench_config(window))
-            .unwrap_or(Value::Null)
+        let editor = root.editor();
+        editor.read(cx).bench_config(window)
     })?;
 
     let report = json!({
@@ -380,34 +374,33 @@ async fn run(
     Ok((report, timed_out))
 }
 
-fn warm_up(window: AnyWindowHandle, frames: usize, cx: &mut AsyncApp) -> Result<()> {
+fn warm_up(window: WindowHandle<WorkspaceView>, frames: usize, cx: &mut AsyncApp) -> Result<()> {
     for _ in 0..frames {
         draw(window, cx)?;
     }
     Ok(())
 }
 
-fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+fn draw(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, cx| {
         window.draw(cx).clear(cx);
     })?;
     Ok(())
 }
 
-fn notify_root_and_draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+fn notify_root_and_draw(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |root, window, cx| {
-        if let Ok(editor) = root.downcast::<Editor>() {
-            editor.update(cx, |_, cx| {
-                count(Stat::HarnessNotify);
-                cx.notify();
-            });
-        }
+        let editor = root.editor();
+        editor.update(cx, |_, cx| {
+            count(Stat::HarnessNotify);
+            cx.notify();
+        });
         window.draw(cx).clear(cx);
     })?;
     Ok(())
 }
 
-fn reset_counters(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+fn reset_counters(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, _| {
         reset();
         window.reset_layout_stats();
@@ -415,13 +408,12 @@ fn reset_counters(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     Ok(())
 }
 
-async fn wait_until_ready(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+async fn wait_until_ready(window: WindowHandle<WorkspaceView>, cx: &mut AsyncApp) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let ready = window.update(cx, |root, _, cx| {
-            root.downcast::<Editor>()
-                .ok()
-                .is_some_and(|editor| editor.read(cx).bench_ready())
+            let editor = root.editor();
+            editor.read(cx).bench_ready()
         })?;
         if ready {
             return Ok(());

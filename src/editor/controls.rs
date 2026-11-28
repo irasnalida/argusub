@@ -1,14 +1,17 @@
 //! The transport controls and the status bar under the video.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent,
-    PathBuilder, Pixels, Point, Rgba, ScrollEvent, Size, Window, canvas, div, fill, prelude::*, px,
-    rgb,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, MouseButton, MouseDownEvent,
+    PathBuilder, Pixels, Point, Render, Rgba, ScrollEvent, Size, WeakEntity, Window, canvas, div,
+    fill, prelude::*, px, rgb,
 };
 use gpui_video::CacheStats;
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use crate::{actions::*, subtitles::active_cue, theme::*, trace::trace, ui::DropdownChanged};
 
+use super::playhead::{Playhead, PlayheadState};
 use super::{Editor, video_pane};
 
 /// The icon painted inside a transport button.
@@ -40,250 +43,14 @@ impl Editor {
 
     /// The line the offsets describe: the selected (anchor) cue, else the cue
     /// under the playhead.
-    fn readout_offsets(&self) -> Option<(i64, i64)> {
-        let cue = self.anchor_cue().or_else(|| {
-            active_cue(&self.cues, self.current_ms()).and_then(|index| self.cues.get(index))
-        })?;
-        let now = self.current_ms() as i64;
+    fn readout_offsets_at(&self, now_ms: u64) -> Option<(i64, i64)> {
+        let cue = self
+            .anchor_cue()
+            .or_else(|| active_cue(&self.cues, now_ms).and_then(|index| self.cues.get(index)))?;
+        let now = now_ms as i64;
         // Elapsed since the line started, and time remaining until it ends.
         // Both are positive while the playhead is inside the line.
         Some((now - cue.start_ms as i64, cue.end_ms as i64 - now))
-    }
-
-    /// Global overview bar (0 to 100% video progress).
-    pub(super) fn global_timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (current_frame, total_frames) = match &self.player {
-            Some(player) => (player.current_frame(), player.frame_count()),
-            None => (0, 0),
-        };
-        let click_bounds = self.global_bounds.clone();
-        let canvas_bounds = self.global_bounds.clone();
-
-        div()
-            .id("global-timeline")
-            .h(px(GLOBAL_H))
-            .w_full()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                    let bounds = *click_bounds.lock();
-                    if bounds.size.width > px(0.) {
-                        let offset = f32::from(event.position.x - bounds.origin.x);
-                        let ratio = (offset / f32::from(bounds.size.width)).clamp(0.0, 1.0);
-                        if let Some(player) = &this.player {
-                            let total = player.frame_count();
-                            if total > 0 {
-                                let target = (ratio * (total - 1) as f32).round() as usize;
-                                trace!("seek: timeline frame {target}");
-                                this.play_until_ms = None;
-                                player.seek_to_frame(target);
-                            }
-                        }
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                canvas(
-                    move |bounds, _window, _cx| {
-                        *canvas_bounds.lock() = bounds;
-                        bounds
-                    },
-                    move |bounds, _prepaint, window, _cx| {
-                        window.paint_quad(fill(bounds, rgb(0x14161b)));
-                        if total_frames == 0 {
-                            return;
-                        }
-                        let ratio = (current_frame as f32 / total_frames as f32).clamp(0.0, 1.0);
-                        let played_width = bounds.size.width * ratio;
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: bounds.origin,
-                                size: Size {
-                                    width: played_width,
-                                    height: bounds.size.height,
-                                },
-                            },
-                            rgb(0x2563eb),
-                        ));
-
-                        let thumb_x =
-                            (bounds.origin.x + played_width - px(1.5)).max(bounds.origin.x);
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: Point {
-                                    x: thumb_x,
-                                    y: bounds.origin.y,
-                                },
-                                size: Size {
-                                    width: px(3.),
-                                    height: bounds.size.height,
-                                },
-                            },
-                            rgb(0xffffff),
-                        ));
-                    },
-                )
-                .size_full(),
-            )
-    }
-
-    pub(super) fn transport(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_video = self.player.is_some();
-        let is_playing = self.player.as_ref().is_some_and(|player| !player.paused());
-        let can_play_line = has_video && self.play_line_cue().is_some();
-        let can_set_time = has_video && self.anchor_cue().is_some();
-
-        let (time, frame) = match &self.player {
-            Some(player) => (
-                format_clock((player.position_us().max(0) / 1000) as u64),
-                player.current_frame(),
-            ),
-            None => (format_clock(0), 0),
-        };
-        let offsets = self.readout_offsets();
-
-        div()
-            .h(px(TRANSPORT_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .bg(rgb(PANEL))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .overflow_hidden()
-            .child(icon_button(
-                "transport-play",
-                if is_playing {
-                    Glyph::Pause
-                } else {
-                    Glyph::Play
-                },
-                has_video,
-                true,
-                is_playing,
-                cx.listener(|this, _, window, cx| this.on_toggle_play(&TogglePlay, window, cx)),
-            ))
-            .child(icon_button(
-                "transport-play-line",
-                Glyph::PlayLine,
-                can_play_line,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.on_play_current_line(&PlayCurrentLine, window, cx)
-                }),
-            ))
-            .child(divider())
-            .child(icon_button(
-                "transport-back-10",
-                Glyph::StepBack10,
-                has_video,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.on_step_back10(&StepBack10, window, cx)),
-            ))
-            .child(icon_button(
-                "transport-back",
-                Glyph::StepBack,
-                has_video,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.on_step_back(&StepBack, window, cx)),
-            ))
-            .child(icon_button(
-                "transport-forward",
-                Glyph::StepForward,
-                has_video,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.on_step_forward(&StepForward, window, cx)),
-            ))
-            .child(icon_button(
-                "transport-forward-10",
-                Glyph::StepForward10,
-                has_video,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.on_step_forward10(&StepForward10, window, cx)
-                }),
-            ))
-            .child(divider())
-            .child(icon_button(
-                "transport-set-start",
-                Glyph::SetStart,
-                can_set_time,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.on_set_start_time(&SetStartTime, window, cx)
-                }),
-            ))
-            .child(icon_button(
-                "transport-set-end",
-                Glyph::SetEnd,
-                can_set_time,
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.on_set_end_time(&SetEndTime, window, cx)),
-            ))
-            .child(
-                div()
-                    .ml_3()
-                    .flex_none()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_family(TAG_FONT)
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if has_video { TEXT } else { TEXT_DIM }))
-                            .child(time),
-                    )
-                    .child(divider())
-                    .child(frame_value(frame, has_video))
-                    .child(divider())
-                    .child(
-                        div()
-                            .ml_1()
-                            .flex()
-                            .items_baseline()
-                            .gap_3()
-                            .child(offset_value(offsets.map(|(start, _)| start)))
-                            .child(offset_value(offsets.map(|(_, end)| end))),
-                    ),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(divider())
-                    .child(volume_control(
-                        has_video,
-                        self.volume,
-                        self.muted,
-                        cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
-                        cx.listener(|this, event: &ScrollEvent, _, cx| {
-                            this.adjust_volume(event, cx)
-                        }),
-                    ))
-                    .child(divider())
-                    .child(
-                        div()
-                            .w(px(80.))
-                            .flex_none()
-                            .child(self.video_zoom_dropdown.clone()),
-                    ),
-            )
     }
 
     /// The video zoom, derived from the pane size and the source's size.
@@ -345,19 +112,372 @@ impl Editor {
             dropdown.set_menu_above(menu_above, cx);
         });
     }
+}
 
-    pub(super) fn status_bar(&self) -> impl IntoElement {
-        let (is_playing, is_hw, src_size, scaled_size, stats, fps) = match &self.player {
+/// The transport controls and global timeline. Its render reads the playback
+/// clock, so playhead-only changes rebuild this view and not the whole editor.
+pub(crate) struct PlaybackControlsView {
+    editor: WeakEntity<Editor>,
+    playhead: Entity<Playhead>,
+    global_bounds: Arc<Mutex<Bounds<Pixels>>>,
+}
+
+impl PlaybackControlsView {
+    pub(super) fn new(
+        editor: WeakEntity<Editor>,
+        playhead: Entity<Playhead>,
+        global_bounds: Arc<Mutex<Bounds<Pixels>>>,
+    ) -> Self {
+        Self {
+            editor,
+            playhead,
+            global_bounds,
+        }
+    }
+
+    fn global_timeline(&self, head: PlayheadState, cx: &mut Context<Self>) -> AnyElement {
+        let click_bounds = self.global_bounds.clone();
+        let canvas_bounds = self.global_bounds.clone();
+        let editor = self.editor.clone();
+        let (current_frame, total_frames) = (head.frame, head.frame_count);
+
+        div()
+            .id("global-timeline")
+            .h(px(GLOBAL_H))
+            .w_full()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, event: &MouseDownEvent, _window, cx| {
+                    let bounds = *click_bounds.lock();
+                    if bounds.size.width > px(0.) {
+                        let offset = f32::from(event.position.x - bounds.origin.x);
+                        let ratio = (offset / f32::from(bounds.size.width)).clamp(0.0, 1.0);
+                        let _ = editor.update(cx, |editor, cx| {
+                            if let Some(player) = &editor.player {
+                                let total = player.frame_count();
+                                if total > 0 {
+                                    let target = (ratio * (total - 1) as f32).round() as usize;
+                                    trace!("seek: timeline frame {target}");
+                                    editor.play_until_ms = None;
+                                    player.seek_to_frame(target);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        *canvas_bounds.lock() = bounds;
+                        bounds
+                    },
+                    move |bounds, _prepaint, window, _cx| {
+                        window.paint_quad(fill(bounds, rgb(0x14161b)));
+                        if total_frames == 0 {
+                            return;
+                        }
+                        let ratio = (current_frame as f32 / total_frames as f32).clamp(0.0, 1.0);
+                        let played_width = bounds.size.width * ratio;
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: bounds.origin,
+                                size: Size {
+                                    width: played_width,
+                                    height: bounds.size.height,
+                                },
+                            },
+                            rgb(0x2563eb),
+                        ));
+
+                        let thumb_x =
+                            (bounds.origin.x + played_width - px(1.5)).max(bounds.origin.x);
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: Point {
+                                    x: thumb_x,
+                                    y: bounds.origin.y,
+                                },
+                                size: Size {
+                                    width: px(3.),
+                                    height: bounds.size.height,
+                                },
+                            },
+                            rgb(0xffffff),
+                        ));
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transport(
+        &self,
+        head: PlayheadState,
+        has_video: bool,
+        can_play_line: bool,
+        can_set_time: bool,
+        offsets: Option<(i64, i64)>,
+        volume: f32,
+        muted: bool,
+        zoom: Entity<crate::ui::Dropdown>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_playing = has_video && !head.paused;
+        let time = format_clock(head.position_ms);
+        let frame = head.frame;
+
+        let toggle = self.editor.clone();
+        let play_line = self.editor.clone();
+        let back10 = self.editor.clone();
+        let back = self.editor.clone();
+        let forward = self.editor.clone();
+        let forward10 = self.editor.clone();
+        let set_start = self.editor.clone();
+        let set_end = self.editor.clone();
+        let mute = self.editor.clone();
+        let volume_scroll = self.editor.clone();
+
+        div()
+            .h(px(TRANSPORT_H))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .bg(rgb(PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .overflow_hidden()
+            .child(icon_button(
+                "transport-play",
+                if is_playing {
+                    Glyph::Pause
+                } else {
+                    Glyph::Play
+                },
+                has_video,
+                true,
+                is_playing,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = toggle.update(cx, |editor, cx| {
+                        editor.on_toggle_play(&TogglePlay, window, cx)
+                    });
+                }),
+            ))
+            .child(icon_button(
+                "transport-play-line",
+                Glyph::PlayLine,
+                can_play_line,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = play_line.update(cx, |editor, cx| {
+                        editor.on_play_current_line(&PlayCurrentLine, window, cx)
+                    });
+                }),
+            ))
+            .child(divider())
+            .child(icon_button(
+                "transport-back-10",
+                Glyph::StepBack10,
+                has_video,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = back10.update(cx, |editor, cx| {
+                        editor.on_step_back10(&StepBack10, window, cx)
+                    });
+                }),
+            ))
+            .child(icon_button(
+                "transport-back",
+                Glyph::StepBack,
+                has_video,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ =
+                        back.update(cx, |editor, cx| editor.on_step_back(&StepBack, window, cx));
+                }),
+            ))
+            .child(icon_button(
+                "transport-forward",
+                Glyph::StepForward,
+                has_video,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = forward.update(cx, |editor, cx| {
+                        editor.on_step_forward(&StepForward, window, cx)
+                    });
+                }),
+            ))
+            .child(icon_button(
+                "transport-forward-10",
+                Glyph::StepForward10,
+                has_video,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = forward10.update(cx, |editor, cx| {
+                        editor.on_step_forward10(&StepForward10, window, cx)
+                    });
+                }),
+            ))
+            .child(divider())
+            .child(icon_button(
+                "transport-set-start",
+                Glyph::SetStart,
+                can_set_time,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = set_start.update(cx, |editor, cx| {
+                        editor.on_set_start_time(&SetStartTime, window, cx)
+                    });
+                }),
+            ))
+            .child(icon_button(
+                "transport-set-end",
+                Glyph::SetEnd,
+                can_set_time,
+                false,
+                false,
+                cx.listener(move |_, _, window, cx| {
+                    let _ = set_end.update(cx, |editor, cx| {
+                        editor.on_set_end_time(&SetEndTime, window, cx)
+                    });
+                }),
+            ))
+            .child(
+                div()
+                    .ml_3()
+                    .flex_none()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(TAG_FONT)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if has_video { TEXT } else { TEXT_DIM }))
+                            .child(time),
+                    )
+                    .child(divider())
+                    .child(frame_value(frame, has_video))
+                    .child(divider())
+                    .child(
+                        div()
+                            .ml_1()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .child(offset_value(offsets.map(|(start, _)| start)))
+                            .child(offset_value(offsets.map(|(_, end)| end))),
+                    ),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(divider())
+                    .child(volume_control(
+                        has_video,
+                        volume,
+                        muted,
+                        cx.listener(move |_, _, _, cx| {
+                            let _ = mute.update(cx, |editor, cx| editor.toggle_mute(cx));
+                        }),
+                        cx.listener(move |_, event: &ScrollEvent, _, cx| {
+                            let _ = volume_scroll
+                                .update(cx, |editor, cx| editor.adjust_volume(event, cx));
+                        }),
+                    ))
+                    .child(divider())
+                    .child(div().w(px(80.)).flex_none().child(zoom)),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for PlaybackControlsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let head = self.playhead.read(cx).state();
+        let Some(editor) = self.editor.upgrade() else {
+            return div();
+        };
+        let (has_video, can_play_line, can_set_time, offsets, volume, muted, zoom) = {
+            let editor = editor.read(cx);
+            let has_video = editor.player.is_some();
+            (
+                has_video,
+                has_video && editor.play_line_cue().is_some(),
+                has_video && editor.anchor_cue().is_some(),
+                editor.readout_offsets_at(head.position_ms),
+                editor.volume,
+                editor.muted,
+                editor.video_zoom_dropdown.clone(),
+            )
+        };
+
+        div()
+            .w_full()
+            .flex_none()
+            .child(self.global_timeline(head, cx))
+            .child(self.transport(
+                head,
+                has_video,
+                can_play_line,
+                can_set_time,
+                offsets,
+                volume,
+                muted,
+                zoom,
+                cx,
+            ))
+    }
+}
+
+/// The status bar. Reads the clock for the playhead state and the editor for
+/// decoder statistics that the clock does not carry.
+pub(crate) struct StatusView {
+    editor: WeakEntity<Editor>,
+    playhead: Entity<Playhead>,
+}
+
+impl StatusView {
+    pub(super) fn new(editor: WeakEntity<Editor>, playhead: Entity<Playhead>) -> Self {
+        Self { editor, playhead }
+    }
+}
+
+impl Render for StatusView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let head = self.playhead.read(cx).state();
+        let Some(editor) = self.editor.upgrade() else {
+            return div();
+        };
+        let editor = editor.read(cx);
+        let has_video = editor.player.is_some();
+        let (is_hw, stats, fps) = match &editor.player {
             Some(player) => (
-                !player.paused(),
                 player.hardware_decoding(),
-                player.video_size(),
-                player.scaled_size(),
                 player.cache_stats(),
                 player.fps(),
             ),
-            None => (false, false, (0, 0), (0, 0), CacheStats::default(), 0.0),
+            None => (false, CacheStats::default(), 0.0),
         };
+        let is_playing = has_video && !head.paused;
+        let (src_size, scaled_size) = (head.video_size, head.scaled_size);
 
         let (mode_label, mode_bg, mode_fg) = if is_playing {
             if is_hw {
@@ -369,9 +489,9 @@ impl Editor {
             ("SW-CACHE", rgb(0x064e3b), rgb(0x6ee7b7))
         };
 
-        let status = match &self.player {
-            Some(player) => player.error().unwrap_or_else(|| self.status.to_string()),
-            None => self.status.to_string(),
+        let status = match &editor.player {
+            Some(player) => player.error().unwrap_or_else(|| editor.status.to_string()),
+            None => editor.status.to_string(),
         };
 
         div()
@@ -407,7 +527,7 @@ impl Editor {
                             .child(mode_label),
                     )
                     .child(div().text_color(rgb(TEXT_DIM)).child(format!(
-                        "{}x{} → {}x{}",
+                        "{}x{} -> {}x{}",
                         src_size.0, src_size.1, scaled_size.0, scaled_size.1
                     )))
                     .child(

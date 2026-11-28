@@ -1,4 +1,4 @@
-//! App-specific half of the debug automation bridge.
+﻿//! App-specific half of the debug automation bridge.
 //!
 //! The protocol, transport and input dispatch live in `gpui-automation`. This
 //! module supplies Argusub's state and action names, plus custom commands that
@@ -14,6 +14,7 @@ use image::{RgbaImage, imageops};
 use serde_json::{Value, json};
 
 use super::Editor;
+use crate::workspace::WorkspaceView;
 
 pub(crate) fn start(window: AnyWindowHandle, cx: &mut App) {
     gpui_automation::start(window, Hooks, cx);
@@ -23,10 +24,10 @@ struct Hooks;
 
 impl gpui_automation::Hooks for Hooks {
     fn state(&self, root: &AnyView, window: &Window, cx: &App) -> Value {
-        let Ok(editor) = root.clone().downcast::<Editor>() else {
+        let Ok(root) = root.clone().downcast::<WorkspaceView>() else {
             return Value::Null;
         };
-        editor.read(cx).automation_state(window, cx)
+        root.read(cx).editor().read(cx).automation_state(window, cx)
     }
 
     fn action(&mut self, name: &str, _root: &AnyView, window: &mut Window, cx: &mut App) -> bool {
@@ -236,8 +237,9 @@ fn save_combined_screenshot(
 
     let editor = root
         .clone()
-        .downcast::<Editor>()
+        .downcast::<WorkspaceView>()
         .map_err(|_| "the main window is not an Editor".to_string())?;
+    let editor = editor.read(cx).editor();
     let (video_path, position_ms, bounds) = {
         let editor = editor.read(cx);
         let video_path = editor

@@ -1666,6 +1666,18 @@ impl Editor {
         }
     }
 
+    /// Whether the overlay's drawing follows `\move` as the playhead advances.
+    /// The ticker keeps notifying the editor while this is true; the other
+    /// visual tools only need pointer and cue-boundary updates.
+    pub(super) fn overlay_follows_playhead(&self) -> bool {
+        self.visual_tool == VisualTool::Draw
+            && self.visual_active_cue().is_some_and(|cue| {
+                self.ass_builder
+                    .as_ref()
+                    .is_some_and(|script| vector_draw::uses_move(cue, script, &script.styles()))
+            })
+    }
+
     /// The vector shape state prepared for the overlay painter.
     fn vector_view(&self, hover: Option<visual_tool::Point>) -> Option<VectorView> {
         let state = self.vector_shape.as_ref()?;

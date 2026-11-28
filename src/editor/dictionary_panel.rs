@@ -5,13 +5,20 @@ use std::time::Instant;
 use gpui_kit::{AnyElement, Context, IntoElement, div, prelude::*, px, rgb};
 
 use crate::{
-    dictionary::{self, Dictionary, is_han},
-    subtitles::{Cue, active_cue},
+    dictionary::{self, Dictionary, Token, is_han},
+    subtitles::Cue,
     theme::*,
     trace::trace,
 };
 
 use super::Editor;
+
+/// Tokens for the selected cue, kept until the selection or its text changes.
+pub(super) struct DictionaryCache {
+    cue_id: u64,
+    text: String,
+    tokens: Vec<Token>,
+}
 
 impl Editor {
     /// Load CC-CEDICT in the background when the editor starts.
@@ -38,6 +45,7 @@ impl Editor {
                             started.elapsed().as_millis()
                         );
                         editor.dictionary = Some(std::sync::Arc::new(dictionary));
+                        editor.dictionary_cache = None;
                     }
                     Err(error) => {
                         trace!("dictionary: {error}");
@@ -50,12 +58,12 @@ impl Editor {
         .detach();
     }
 
-    pub(super) fn dictionary_panel(&self) -> AnyElement {
+    pub(super) fn dictionary_panel(&mut self) -> AnyElement {
         if let Some(error) = &self.dictionary_error {
             return message(format!("Could not load CC-CEDICT:\n{error}"), true);
         }
 
-        let Some(dictionary) = &self.dictionary else {
+        let Some(dictionary) = self.dictionary.clone() else {
             let label = if self.dictionary_loading {
                 "Loading CC-CEDICT…"
             } else {
@@ -64,21 +72,20 @@ impl Editor {
             return message(label.to_string(), false);
         };
 
-        let Some(cue) = self.dictionary_cue() else {
+        // Only the manually selected cue is looked up. The active cue under
+        // the playhead changes on its own, and tokenizing it there made the
+        // dictionary re-run on almost every playback frame.
+        let Some((cue_id, text)) = self
+            .dictionary_cue()
+            .map(|cue| (cue.id, dictionary_text(cue).to_owned()))
+        else {
             return message("Select a cue to see its words.".to_string(), false);
         };
-        let text = dictionary_text(cue);
         if text.trim().is_empty() {
             return message("This cue has no Chinese text.".to_string(), false);
         }
 
-        let tokens = {
-            let _bench = crate::bench::timer(crate::bench::Stat::DictionaryTokenizeTime);
-            crate::bench::count(crate::bench::Stat::DictionaryTokenize);
-            let tokens = dictionary.tokenize(text);
-            crate::bench::add(crate::bench::Stat::DictionaryTokens, tokens.len() as u64);
-            tokens
-        };
+        let tokens = self.cached_dictionary_tokens(cue_id, &text, &dictionary);
         let mut list = div()
             .id("dictionary-tokens")
             .flex_1()
@@ -89,7 +96,7 @@ impl Editor {
             .flex_col();
         let mut rows = 0;
 
-        for token in &tokens {
+        for token in tokens {
             if token.entries.is_empty() {
                 if token.text.chars().any(is_han) {
                     list = list.child(unknown_row(&token.text));
@@ -97,7 +104,7 @@ impl Editor {
                 }
                 continue;
             }
-            list = list.child(token_row(&token.text, dictionary, &token.entries));
+            list = list.child(token_row(&token.text, dictionary.as_ref(), &token.entries));
             rows += 1;
         }
 
@@ -108,14 +115,39 @@ impl Editor {
         list.into_any_element()
     }
 
+    fn cached_dictionary_tokens(
+        &mut self,
+        cue_id: u64,
+        text: &str,
+        dictionary: &Dictionary,
+    ) -> &[Token] {
+        let stale = self
+            .dictionary_cache
+            .as_ref()
+            .is_none_or(|cache| cache.cue_id != cue_id || cache.text != text);
+        if stale {
+            let _bench = crate::bench::timer(crate::bench::Stat::DictionaryTokenizeTime);
+            crate::bench::count(crate::bench::Stat::DictionaryTokenize);
+            let tokens = dictionary.tokenize(text);
+            crate::bench::add(crate::bench::Stat::DictionaryTokens, tokens.len() as u64);
+            self.dictionary_cache = Some(DictionaryCache {
+                cue_id,
+                text: text.to_owned(),
+                tokens,
+            });
+        }
+        &self
+            .dictionary_cache
+            .as_ref()
+            .expect("dictionary cache was just filled")
+            .tokens
+    }
+
     fn dictionary_cue(&self) -> Option<&Cue> {
         self.selected_ids
             .iter()
             .next()
             .and_then(|id| self.cues.iter().find(|cue| cue.id == *id))
-            .or_else(|| {
-                active_cue(&self.cues, self.current_ms()).and_then(|index| self.cues.get(index))
-            })
     }
 }
 

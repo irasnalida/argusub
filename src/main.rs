@@ -9,6 +9,7 @@ mod subtitles;
 mod theme;
 mod trace;
 mod ui;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -205,13 +206,13 @@ fn main() {
 
         let editor_window = cx
             .open_window(options, move |window, cx| {
-                let view = cx.new(|cx| Editor::new(window, cx));
+                let editor = cx.new(|cx| Editor::new(window, cx));
                 if let Some(path) = path.clone() {
-                    view.update(cx, |editor, cx| editor.open(path, window, cx));
+                    editor.update(cx, |editor, cx| editor.open(path, window, cx));
                 }
-                let handle = view.read(cx).focus_handle(cx);
+                let handle = editor.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
-                view
+                cx.new(|cx| workspace::WorkspaceView::new(editor, cx))
             })
             .expect("opening the editor window");
         #[cfg(feature = "bench")]

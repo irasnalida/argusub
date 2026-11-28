@@ -28,7 +28,8 @@ use anyhow::Context as _;
 use gpui_kit::base::input::{EditorState, InputEvent};
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point,
-    Render, SharedString, Subscription, Window, WindowHandle, deferred, div, prelude::*, px, rgb,
+    Render, SharedString, Size, Subscription, Window, WindowHandle, deferred, div, prelude::*, px,
+    rgb,
 };
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
@@ -44,7 +45,9 @@ use crate::{
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
+pub(crate) use controls::{PlaybackControlsView, StatusView};
 use cue_toolbar::CueColorPopup;
+use playhead::{ActiveCue, Playhead, PlayheadState};
 use style_editor::StyleEditorWindow;
 use style_manager::StyleManagerWindow;
 
@@ -68,6 +71,7 @@ mod file_toolbar;
 mod ocr_tool;
 mod panels;
 mod paste_over;
+mod playhead;
 mod properties;
 mod rows;
 mod save;
@@ -96,28 +100,13 @@ enum AssLoadState {
     Full,
 }
 
-/// The decoder state that decides whether the editor needs to redraw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PlaybackSnapshot {
-    frame: usize,
-    position_us: i64,
-    paused: bool,
-    ended: bool,
-    video_size: (u32, u32),
-    scaled_size: (u32, u32),
-}
-
-impl PlaybackSnapshot {
-    fn of(player: &VideoSurface) -> Self {
-        Self {
-            frame: player.current_frame(),
-            position_us: player.position_us(),
-            paused: player.paused(),
-            ended: player.ended(),
-            video_size: player.video_size(),
-            scaled_size: player.scaled_size(),
-        }
-    }
+/// Where the workspace places the playback controls over the editor body.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlaybackSlots {
+    pub pane_w: f32,
+    pub controls_y: f32,
+    pub controls_h: f32,
+    pub pin_bar: bool,
 }
 
 pub struct Editor {
@@ -127,6 +116,15 @@ pub struct Editor {
     /// The main window, used to run file dialogs and open paths later.
     pub(super) main_window: AnyWindowHandle,
     pub(super) player: Option<VideoSurface>,
+    /// The playback clock, notified once per changed frame.
+    playhead: Entity<Playhead>,
+    /// The transport/timeline view, which reads the clock.
+    playback_controls: Entity<PlaybackControlsView>,
+    /// The status bar view, which reads the clock and decoder stats.
+    status_view: Entity<StatusView>,
+    /// The cue under the playhead; notifies `Editor` only at cue boundaries.
+    active_cue: Entity<ActiveCue>,
+    _active_cue_events: Subscription,
     pub(super) status: SharedString,
     pub(super) cues: Vec<Cue>,
     pub(super) selected_ids: BTreeSet<u64>,
@@ -218,6 +216,9 @@ pub struct Editor {
     pub(in crate::editor) dictionary_error: Option<String>,
     /// A dictionary load is already running.
     dictionary_loading: bool,
+    /// Tokens for the selected cue, so the panel only tokenizes when the
+    /// selection or its text changes.
+    dictionary_cache: Option<dictionary_panel::DictionaryCache>,
     /// The OCR crop box currently being dragged.
     pub(in crate::editor) ocr_drag: Option<ocr_tool::OcrDragState>,
     /// Where the video sits in window coordinates, recorded by its overlay.
@@ -236,7 +237,6 @@ pub struct Editor {
     /// so they survive opening another video.
     pub(super) volume: f32,
     pub(super) muted: bool,
-    global_bounds: Arc<Mutex<Bounds<Pixels>>>,
     video_path: Option<PathBuf>,
     /// The ASS script the video surface should draw; empty when there are no subtitles.
     ass_script: Arc<String>,
@@ -332,6 +332,15 @@ impl Editor {
             |this, _, event: &DropdownScrolled, cx| this.step_video_zoom(event.steps, cx),
         )
         .detach();
+
+        let global_bounds = Arc::new(Mutex::new(Bounds::default()));
+        let playhead = cx.new(|_| Playhead::default());
+        let active_cue = cx.new(|_| ActiveCue::default());
+        let _active_cue_events = cx.observe(&active_cue, |_, _, cx| cx.notify());
+        let playback_controls = cx.new(|_| {
+            PlaybackControlsView::new(weak_editor.clone(), playhead.clone(), global_bounds.clone())
+        });
+        let status_view = cx.new(|_| StatusView::new(weak_editor.clone(), playhead.clone()));
 
         // Dialog windows clear their handle here when closed, so a later open
         // creates a fresh one instead of trying to activate a dead window.
@@ -446,6 +455,11 @@ impl Editor {
             table_focus: cx.focus_handle(),
             main_window: window.window_handle(),
             player: None,
+            playhead,
+            playback_controls,
+            status_view,
+            active_cue,
+            _active_cue_events,
             status: "Press Ctrl+Shift+O to open a video".into(),
             cues: vec![first_cue],
             selected_ids: [first_id].into_iter().collect(),
@@ -495,6 +509,7 @@ impl Editor {
             dictionary: None,
             dictionary_error: None,
             dictionary_loading: false,
+            dictionary_cache: None,
             ocr_drag: None,
             visual_bounds: Arc::new(Mutex::new(Bounds::default())),
             cue_editor_bounds: Arc::new(Mutex::new(Bounds::default())),
@@ -503,7 +518,6 @@ impl Editor {
             play_line_armed: false,
             volume: 0.5,
             muted: false,
-            global_bounds: Arc::new(Mutex::new(Bounds::default())),
             video_path: None,
             ass_script: blank_script,
             ass_full_text: None,
@@ -525,6 +539,35 @@ impl Editor {
     pub(super) fn anchor_cue(&self) -> Option<&Cue> {
         let id = self.anchor_id?;
         self.cues.iter().find(|cue| cue.id == id)
+    }
+
+    /// The clock views the workspace places outside the editor body.
+    pub(crate) fn playback_views(&self) -> (Entity<PlaybackControlsView>, Entity<StatusView>) {
+        (self.playback_controls.clone(), self.status_view.clone())
+    }
+
+    /// Where the playback controls sit for the current viewport.
+    pub(crate) fn playback_slots(&self, viewport: Size<Pixels>) -> PlaybackSlots {
+        let display_size = self.video_display_size.or_else(|| {
+            self.player
+                .as_ref()
+                .and_then(|player| video_pane::initial_display_size(viewport, player.video_size()))
+        });
+        let layout = video_pane::VideoPaneLayout::new(viewport, display_size);
+        let controls_h = GLOBAL_H + TRANSPORT_H;
+        let viewport_h = f32::from(viewport.height);
+        let central_h = (viewport_h - TITLEBAR_H - TOOLBAR_H - layout.table_h - STATUS_H).max(0.0);
+        let controls_y = if layout.pin_bar {
+            TITLEBAR_H + TOOLBAR_H + central_h - controls_h
+        } else {
+            TITLEBAR_H + TOOLBAR_H + layout.video.1
+        };
+        PlaybackSlots {
+            pane_w: layout.pane_w,
+            controls_y: controls_y.max(TITLEBAR_H + TOOLBAR_H),
+            controls_h,
+            pin_bar: layout.pin_bar,
+        }
     }
 
     /// The document name shown in the title bar and save prompts.
@@ -1013,7 +1056,7 @@ impl Editor {
         let generation = self.play_ticker_gen;
         cx.spawn(async move |this, cx| {
             // Presented frame and playback state of the last redraw.
-            let mut last: Option<PlaybackSnapshot> = None;
+            let mut last: Option<PlayheadState> = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(4))
@@ -1046,11 +1089,36 @@ impl Editor {
                         last = None;
                         return true;
                     };
-                    let snapshot = PlaybackSnapshot::of(player);
-                    if last != Some(snapshot) {
-                        last = Some(snapshot);
+                    let state = PlayheadState::of(player);
+                    if last != Some(state) {
+                        last = Some(state);
                         crate::bench::count(crate::bench::Stat::PlaybackNotify);
-                        cx.notify();
+                        this.playhead
+                            .update(cx, |playhead, cx| playhead.set(state, cx));
+                        let active = active_cue(&this.cues, state.position_ms);
+                        this.active_cue
+                            .update(cx, |active_cue, cx| active_cue.set(active, cx));
+
+                        // The window layout needs the parsed stream size once.
+                        // After that, playhead changes stay inside the clock's
+                        // views and do not rebuild the editor.
+                        if this.video_display_size.is_none()
+                            && state.video_size.0 > 0
+                            && state.video_size.1 > 0
+                        {
+                            cx.notify();
+                        }
+                        // Drawings with \move animate with the playhead. The
+                        // overlay still lives in the editor, so only that tool
+                        // asks for a full editor frame here.
+                        if !state.paused && this.overlay_follows_playhead() {
+                            cx.notify();
+                        }
+                    }
+
+                    {
+                        let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
+                        this.sync_ass();
                     }
                     true
                 });
@@ -1096,12 +1164,8 @@ impl Render for Editor {
             self.sync_video_zoom_dropdown(layout.table_h < 240.0, cx);
         }
 
-        // Bring the video surface's subtitle script up to date before building
-        // the tree; the video thread composites it into the frame itself.
-        {
-            let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
-            self.sync_ass();
-        }
+        // The video surface's subtitle script is kept current by the ticker;
+        // these syncs only run when the editor itself renders.
         {
             let _bench = crate::bench::timer(crate::bench::Stat::SyncVectorShapeTime);
             self.sync_vector_shape();
@@ -1111,19 +1175,8 @@ impl Render for Editor {
             self.sync_cue_style_dropdown(cx);
         }
 
-        let controls = div()
-            .w_full()
-            .flex_none()
-            .child(self.global_timeline(cx))
-            .child(self.transport(cx));
-        // Native video surfaces are composited above GPUI's base content, so
-        // the pinned controls have to be painted as a deferred overlay. They
-        // draw above the video and the visual tools, which defer at priority 0.
-        let controls = if layout.pin_bar {
-            deferred(controls).priority(1).into_any_element()
-        } else {
-            controls.into_any_element()
-        };
+        // The workspace places the live controls over this reserved slot.
+        let controls_slot = div().w_full().h(px(GLOBAL_H + TRANSPORT_H)).flex_none();
 
         let root = div()
             .key_context("SubtitleEditor")
@@ -1185,7 +1238,7 @@ impl Render for Editor {
                             .overflow_hidden()
                             .child(self.video_row(&layout, cx))
                             .child(video_pane::bar_spacer(layout.pin_bar))
-                            .child(controls),
+                            .child(controls_slot),
                     )
                     .child(
                         div()
@@ -1235,7 +1288,7 @@ impl Render for Editor {
                             .child(self.dictionary_panel()),
                     ),
             )
-            .child(self.status_bar());
+            .child(div().w_full().h(px(STATUS_H)).flex_none());
 
         let root = if self.row_menu.is_some() {
             root.child(deferred(self.row_context_menu(cx)).priority(3))

@@ -59,6 +59,7 @@ pub enum Stat {
 
     // Invalidation sources.
     PlaybackNotify,
+    ActiveCueNotify,
     HoverNotify,
     #[allow(dead_code)]
     HarnessNotify,
@@ -176,6 +177,7 @@ pub fn counters_json() -> serde_json::Value {
         "ass_publishes": count_of(Stat::AssPublish),
         "notifies": {
             "playback": count_of(Stat::PlaybackNotify),
+            "active_cue": count_of(Stat::ActiveCueNotify),
             "hover": count_of(Stat::HoverNotify),
             "harness": count_of(Stat::HarnessNotify),
         },
