@@ -24,6 +24,7 @@ pub(super) fn cue_editor_style() -> InputEditorStyle {
         border: rgb(BORDER).into(),
         selection: rgba(0x3b82f659).into(),
         caret: rgb(TEXT).into(),
+        highlight_styles: super::ass_highlight::resolver(),
         ..Default::default()
     }
 }

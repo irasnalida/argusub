@@ -3,6 +3,7 @@
 //! [`parse`] reads `[Events]` dialogue lines into cues for the table; [`renderer`] draws
 //! the same script over the video through libass.
 
+pub(crate) mod override_tags;
 mod resample;
 mod script;
 mod style;

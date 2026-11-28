@@ -18,6 +18,14 @@ pub const ROW_ACTIVE: u32 = 0x3a3620;
 pub const UI_FONT: &str = "Inter";
 pub const TAG_FONT: &str = "Consolas";
 
+// ASS override tags in the cue editor's syntax highlighting.
+pub const ASS_TAG_NAME: u32 = ACCENT_TEXT;
+pub const ASS_TAG_PARAM: u32 = 0x9ece6a;
+pub const ASS_TAG_COLOR: u32 = 0xe0af68;
+pub const ASS_TAG_PUNCT: u32 = TEXT_DIM;
+pub const ASS_TAG_ESCAPE: u32 = 0x7dcfff;
+pub const ASS_TAG_ERROR: u32 = 0xf87171;
+
 // Layout (px). The render() height math uses these.
 pub const TITLEBAR_H: f32 = 32.;
 pub const SIDE_W: f32 = 342.;

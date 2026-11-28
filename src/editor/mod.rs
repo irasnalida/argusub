@@ -50,6 +50,7 @@ use style_manager::StyleManagerWindow;
 
 use properties::PropertiesWindow;
 
+mod ass_highlight;
 #[cfg(all(feature = "automation", debug_assertions))]
 pub(crate) mod automation_hooks;
 mod commands;
@@ -267,6 +268,7 @@ impl Editor {
         cue_source_editor.update(cx, |state, cx| {
             state.set_editor_style(cue_editor::cue_editor_style());
             state.set_readonly(true, cx);
+            ass_highlight::install(state, cx);
         });
         let _cue_source_editor_events = cx
             .subscribe(&cue_source_editor, |this, _, event: &InputEvent, cx| {
@@ -283,6 +285,7 @@ impl Editor {
         cue_translation_editor.update(cx, |state, cx| {
             state.set_editor_style(cue_editor::cue_editor_style());
             state.set_readonly(true, cx);
+            ass_highlight::install(state, cx);
         });
         let _cue_translation_editor_events = cx.subscribe(
             &cue_translation_editor,
