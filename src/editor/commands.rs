@@ -1,4 +1,4 @@
-//! Playback commands and the action handlers that invoke them.
+﻿//! Playback commands and the action handlers that invoke them.
 
 use std::path::PathBuf;
 
@@ -7,7 +7,8 @@ use gpui_kit::{Context, ExternalPaths, PathPromptOptions, ScrollDelta, ScrollEve
 use crate::actions::*;
 use crate::trace::trace;
 
-use super::{AssLoadState, Editor, file_drop};
+use super::{AssLoadState, Editor};
+use crate::editor::io::file_drop;
 
 impl Editor {
     /// Clicking the speaker: mute or restore, keeping the last level.

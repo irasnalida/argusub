@@ -1,4 +1,4 @@
-//! The subtitle editor window. Playback and the subtitle table are implemented;
+﻿//! The subtitle editor window. Playback and the subtitle table are implemented;
 //! the timeline panel is still a placeholder and the dictionary sits beside the
 //! cue table.
 //!
@@ -62,11 +62,11 @@ pub(crate) use support::automation_hooks;
 pub(crate) use support::shortcuts_catalog;
 mod commands;
 mod dialogs;
-mod file_drop;
+mod io;
 mod panels;
 mod playhead;
 mod rows;
-mod save;
+
 mod support;
 mod tools;
 
@@ -215,7 +215,7 @@ pub struct Editor {
     /// Whether the playhead has reached the requested line since arming the
     /// stop above, so a seek from beyond the line cannot trip it immediately.
     play_line_armed: bool,
-    /// Output gain (0â€“1) and mute. Kept here rather than read from the surface
+    /// Output gain (0Ã¢â‚¬â€œ1) and mute. Kept here rather than read from the surface
     /// so they survive opening another video.
     pub(super) volume: f32,
     pub(super) muted: bool,

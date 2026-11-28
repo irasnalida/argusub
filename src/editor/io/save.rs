@@ -61,12 +61,12 @@ impl Editor {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
     }
 
-    pub(super) fn save_current(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn save_current(&mut self, cx: &mut Context<Self>) {
         self.save_current_then(None, cx);
     }
 
     /// Save for the current document, then run `pending` if the write succeeds.
-    pub(super) fn save_current_then(
+    pub(in crate::editor) fn save_current_then(
         &mut self,
         pending: Option<PendingAction>,
         cx: &mut Context<Self>,
@@ -88,7 +88,7 @@ impl Editor {
         self.save_as_then(pending, self.default_save_format(), cx);
     }
 
-    pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn save_as(&mut self, cx: &mut Context<Self>) {
         if self.ass_builder.is_none() {
             self.status = "Open subtitles before saving".into();
             cx.notify();
@@ -109,7 +109,11 @@ impl Editor {
     }
 
     /// Writes an exported copy after the Export dialog has chosen its options.
-    pub(super) fn export_to_file(&mut self, options: WriteOptions, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn export_to_file(
+        &mut self,
+        options: WriteOptions,
+        cx: &mut Context<Self>,
+    ) {
         if self.ass_builder.is_none() {
             self.status = "Open subtitles before exporting".into();
             cx.notify();
@@ -212,7 +216,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn on_save_subtitles(
+    pub(in crate::editor) fn on_save_subtitles(
         &mut self,
         _: &SaveSubtitles,
         _: &mut Window,
@@ -221,7 +225,7 @@ impl Editor {
         self.save_current(cx);
     }
 
-    pub(super) fn on_save_subtitles_as(
+    pub(in crate::editor) fn on_save_subtitles_as(
         &mut self,
         _: &SaveSubtitlesAs,
         _: &mut Window,
@@ -230,7 +234,7 @@ impl Editor {
         self.save_as(cx);
     }
 
-    pub(super) fn on_export_subtitles(
+    pub(in crate::editor) fn on_export_subtitles(
         &mut self,
         _: &ExportSubtitles,
         window: &mut Window,

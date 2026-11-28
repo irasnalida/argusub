@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 /// What a dropped file can be opened as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FileKind {
+pub(in crate::editor) enum FileKind {
     Video,
     Subtitles,
     Unsupported,
@@ -21,7 +21,7 @@ const VIDEO_EXTENSIONS: &[&str] = &[
 /// Subtitle formats `load_subtitles` can read.
 const SUBTITLE_EXTENSIONS: &[&str] = &["ass", "ssa", "srt"];
 
-pub(super) fn classify(path: &Path) -> FileKind {
+pub(in crate::editor) fn classify(path: &Path) -> FileKind {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -45,7 +45,7 @@ pub(super) fn classify(path: &Path) -> FileKind {
 ///
 /// A multi-file drop still opens only one file, matching the single-document
 /// window.
-pub(super) fn first_supported(paths: &[PathBuf]) -> Option<(PathBuf, FileKind)> {
+pub(in crate::editor) fn first_supported(paths: &[PathBuf]) -> Option<(PathBuf, FileKind)> {
     paths.iter().find_map(|path| {
         if !path.is_file() {
             return None;
