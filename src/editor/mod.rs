@@ -58,9 +58,8 @@ use panels::{controls, dictionary as dictionary_panel, video_pane};
 use playhead::{ActiveCue, Playhead, PlayheadState};
 
 #[cfg(all(feature = "automation", debug_assertions))]
-pub(crate) mod automation_hooks;
-#[cfg(feature = "bench")]
-mod bench_support;
+pub(crate) use support::automation_hooks;
+pub(crate) use support::shortcuts_catalog;
 mod commands;
 mod dialogs;
 mod file_drop;
@@ -68,7 +67,7 @@ mod panels;
 mod playhead;
 mod rows;
 mod save;
-mod shortcuts_catalog;
+mod support;
 mod tools;
 
 /// Which event set libass holds, mirroring Aegisub's single-frame state.

@@ -13,7 +13,7 @@ use image::imageops::FilterType;
 use image::{RgbaImage, imageops};
 use serde_json::{Value, json};
 
-use super::Editor;
+use crate::editor::Editor;
 use crate::workspace::WorkspaceView;
 
 pub(crate) fn start(window: AnyWindowHandle, cx: &mut App) {

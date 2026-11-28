@@ -1,4 +1,4 @@
-//! Window- and video-side accessors for the benchmark harness.
+﻿//! Window- and video-side accessors for the benchmark harness.
 //!
 //! These are compiled only with the `bench` feature. The harness itself lives
 //! in `crate::bench`; this module gives it the few pieces of `Editor` state that
@@ -7,7 +7,7 @@
 use gpui_kit::{Bounds, Pixels, Window, px};
 use serde_json::{Value, json};
 
-use super::Editor;
+use crate::editor::Editor;
 
 impl Editor {
     /// Whether the video has parsed far enough to play.

@@ -4,50 +4,50 @@
 //! to update when a chord changes so the Shortcuts page and the menus cannot
 //! drift apart.
 
-pub(super) const NEW_SUBTITLES: &str = "Ctrl+N";
-pub(super) const OPEN_VIDEO: &str = "Ctrl+Shift+O";
-pub(super) const OPEN_SUBTITLES: &str = "Ctrl+O";
-pub(super) const SAVE_SUBTITLES: &str = "Ctrl+S";
-pub(super) const SAVE_SUBTITLES_AS: &str = "Ctrl+Shift+S";
-pub(super) const OPEN_SETTINGS: &str = "Ctrl+,";
-pub(super) const EXIT: &str = "Alt+F4";
+pub(in crate::editor) const NEW_SUBTITLES: &str = "Ctrl+N";
+pub(in crate::editor) const OPEN_VIDEO: &str = "Ctrl+Shift+O";
+pub(in crate::editor) const OPEN_SUBTITLES: &str = "Ctrl+O";
+pub(in crate::editor) const SAVE_SUBTITLES: &str = "Ctrl+S";
+pub(in crate::editor) const SAVE_SUBTITLES_AS: &str = "Ctrl+Shift+S";
+pub(in crate::editor) const OPEN_SETTINGS: &str = "Ctrl+,";
+pub(in crate::editor) const EXIT: &str = "Alt+F4";
 
-pub(super) const PLAY_PAUSE: &str = "Space";
-pub(super) const STEP_BACK: &str = "Left";
-pub(super) const STEP_FORWARD: &str = "Right";
-pub(super) const STEP_BACK_10: &str = "Shift+Left";
-pub(super) const STEP_FORWARD_10: &str = "Shift+Right";
-pub(super) const SET_START_TIME: &str = "Ctrl+3";
-pub(super) const SET_END_TIME: &str = "Ctrl+4";
-pub(super) const SHIFT_TIMES: &str = "Ctrl+I";
+pub(in crate::editor) const PLAY_PAUSE: &str = "Space";
+pub(in crate::editor) const STEP_BACK: &str = "Left";
+pub(in crate::editor) const STEP_FORWARD: &str = "Right";
+pub(in crate::editor) const STEP_BACK_10: &str = "Shift+Left";
+pub(in crate::editor) const STEP_FORWARD_10: &str = "Shift+Right";
+pub(in crate::editor) const SET_START_TIME: &str = "Ctrl+3";
+pub(in crate::editor) const SET_END_TIME: &str = "Ctrl+4";
+pub(in crate::editor) const SHIFT_TIMES: &str = "Ctrl+I";
 
-pub(super) const SELECT_UP: &str = "Up";
-pub(super) const SELECT_DOWN: &str = "Down";
-pub(super) const SELECT_UP_EXTEND: &str = "Shift+Up";
-pub(super) const SELECT_DOWN_EXTEND: &str = "Shift+Down";
-pub(super) const DELETE: &str = "Del";
-pub(super) const DELETE_ALT: &str = "Ctrl+Delete";
-pub(super) const MOVE_UP: &str = "Alt+Up";
-pub(super) const MOVE_DOWN: &str = "Alt+Down";
-pub(super) const COPY: &str = "Ctrl+C";
-pub(super) const CUT: &str = "Ctrl+X";
-pub(super) const PASTE: &str = "Ctrl+V";
-pub(super) const PASTE_OVER: &str = "Ctrl+Shift+V";
-pub(super) const SELECT_ALL: &str = "Ctrl+A";
-pub(super) const DISMISS_MENU: &str = "Esc";
+pub(in crate::editor) const SELECT_UP: &str = "Up";
+pub(in crate::editor) const SELECT_DOWN: &str = "Down";
+pub(in crate::editor) const SELECT_UP_EXTEND: &str = "Shift+Up";
+pub(in crate::editor) const SELECT_DOWN_EXTEND: &str = "Shift+Down";
+pub(in crate::editor) const DELETE: &str = "Del";
+pub(in crate::editor) const DELETE_ALT: &str = "Ctrl+Delete";
+pub(in crate::editor) const MOVE_UP: &str = "Alt+Up";
+pub(in crate::editor) const MOVE_DOWN: &str = "Alt+Down";
+pub(in crate::editor) const COPY: &str = "Ctrl+C";
+pub(in crate::editor) const CUT: &str = "Ctrl+X";
+pub(in crate::editor) const PASTE: &str = "Ctrl+V";
+pub(in crate::editor) const PASTE_OVER: &str = "Ctrl+Shift+V";
+pub(in crate::editor) const SELECT_ALL: &str = "Ctrl+A";
+pub(in crate::editor) const DISMISS_MENU: &str = "Esc";
 
-pub(super) struct ShortcutGroup {
+pub(in crate::editor) struct ShortcutGroup {
     pub title: &'static str,
     pub note: Option<&'static str>,
     pub items: &'static [Shortcut],
 }
 
-pub(super) struct Shortcut {
+pub(in crate::editor) struct Shortcut {
     pub action: &'static str,
     pub keys: &'static [&'static str],
 }
 
-pub(super) const GROUPS: &[ShortcutGroup] = &[
+pub(in crate::editor) const GROUPS: &[ShortcutGroup] = &[
     ShortcutGroup {
         title: "FILE",
         note: None,
