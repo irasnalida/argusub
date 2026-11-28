@@ -139,6 +139,10 @@ Scenarios:
   Requires a video; `playback` is the default when one is given, `notify`
   otherwise.
 
+`playback` waits up to `--bench-timeout-ms` (120 s by default, `-TimeoutMs` in
+the wrapper) for the requested frames. Increase it for long clips or high
+frame counts.
+
 The report is JSON on stdout and in `--bench-out <path>`. The fields to compare
 between branches:
 

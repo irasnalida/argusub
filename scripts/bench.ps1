@@ -16,6 +16,7 @@ param(
     [int] $Frames = 240,
     [int] $Warmup = 10,
     [int] $SettleMs = 1000,
+    [int] $TimeoutMs = 120000,
     [string] $Out,
     [string] $Tag,
     [switch] $DebugBuild,
@@ -44,6 +45,7 @@ try {
         "--bench-frames", "$Frames",
         "--bench-warmup", "$Warmup",
         "--bench-settle-ms", "$SettleMs",
+        "--bench-timeout-ms", "$TimeoutMs",
         "--bench-out", $Out
     )
     if ($Video) {

@@ -73,6 +73,7 @@ pub struct Options {
     pub frames: usize,
     pub warmup: usize,
     pub settle_ms: u64,
+    pub timeout_ms: u64,
     pub output: Option<PathBuf>,
 }
 
@@ -84,6 +85,7 @@ pub struct Cli {
     frames: usize,
     warmup: usize,
     settle_ms: u64,
+    timeout_ms: u64,
     output: Option<PathBuf>,
 }
 
@@ -95,6 +97,7 @@ impl Default for Cli {
             frames: 120,
             warmup: 10,
             settle_ms: 1_000,
+            timeout_ms: 120_000,
             output: None,
         }
     }
@@ -144,6 +147,12 @@ impl Cli {
                 self.enabled = true;
                 Ok(true)
             }
+            "--bench-timeout-ms" => {
+                let value = value_of(name, inline, next)?;
+                self.timeout_ms = parse_number(name, &value)?;
+                self.enabled = true;
+                Ok(true)
+            }
             "--bench-out" => {
                 let value = value_of(name, inline, next)?;
                 self.output = Some(PathBuf::from(value));
@@ -178,6 +187,7 @@ impl Cli {
             frames: self.frames,
             warmup: self.warmup,
             settle_ms: self.settle_ms,
+            timeout_ms: self.timeout_ms,
             output: self.output,
         })
     }
@@ -328,7 +338,7 @@ async fn run(
             reset_counters(window, cx)?;
             run_started = Instant::now();
 
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let deadline = Instant::now() + Duration::from_millis(options.timeout_ms);
             loop {
                 let frames = window.update(cx, |_, window, _| window.layout_stats().frames)?;
                 if frames >= options.frames as u64 {
@@ -359,6 +369,7 @@ async fn run(
         "requested_frames": options.frames,
         "warmup_frames": options.warmup,
         "settle_ms": options.settle_ms,
+        "timeout_ms": options.timeout_ms,
         "elapsed_ms": elapsed.as_secs_f64() * 1_000.0,
         "frames_drawn": stats.frames,
         "completed": !timed_out && stats.frames >= options.frames as u64,
@@ -531,10 +542,12 @@ mod tests {
         let mut none = args(&[]);
         assert!(cli.parse("--bench", &mut none).unwrap());
         assert!(cli.parse("--bench-frames=7", &mut none).unwrap());
+        assert!(cli.parse("--bench-timeout-ms=45000", &mut none).unwrap());
 
         let mut next = args(&["hover"]);
         assert!(cli.parse("--bench-scenario", &mut next).unwrap());
         assert_eq!(cli.frames, 7);
+        assert_eq!(cli.timeout_ms, 45_000);
         assert_eq!(cli.scenario, Some(Scenario::Hover));
     }
 
