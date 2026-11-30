@@ -108,6 +108,7 @@ impl CueTableRow {
 }
 
 fn sync_rows_cache(rows: &mut Vec<CueTableRow>, cues: &[Cue], dirty: CueTableDirty) {
+    let _bench = crate::bench::timer(crate::bench::Stat::CueTableSyncTime);
     match dirty {
         CueTableDirty::Clean => {}
         CueTableDirty::Indices(indices)
@@ -116,12 +117,15 @@ fn sync_rows_cache(rows: &mut Vec<CueTableRow>, cues: &[Cue], dirty: CueTableDir
                     .iter()
                     .all(|&idx| cues.get(idx).is_some_and(|cue| rows[idx].id == cue.id)) =>
         {
+            let formatted = indices.len() as u64;
             for idx in indices {
                 rows[idx] = CueTableRow::from_cue(&cues[idx]);
             }
+            crate::bench::add(crate::bench::Stat::CueTableRowsFormatted, formatted);
         }
         CueTableDirty::Indices(_) | CueTableDirty::All => {
             *rows = cues.iter().map(CueTableRow::from_cue).collect();
+            crate::bench::add(crate::bench::Stat::CueTableRowsFormatted, rows.len() as u64);
         }
     }
 }

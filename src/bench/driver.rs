@@ -1,4 +1,4 @@
-﻿//! Runs one benchmark scenario and prints a JSON report.
+//! Runs one benchmark scenario and prints a JSON report.
 //!
 //! The harness lives in the application binary because the interesting work is
 //! `Editor::render`; a standalone criterion benchmark would not have a window,
@@ -12,6 +12,8 @@
 //!   steady-state playback ticker path without waiting on real-time decode.
 //! - `hover`: move the pointer over the video and draw. This is the
 //!   pointer-rate path over the video overlay.
+//! - `edit`: mutate the anchor cue and notify `Editor` before every draw,
+//!   measuring the interactive edit / drag path on the cue table and ASS script.
 //! - `playback`: play the video and wait for the application's own frame loop,
 //!   so the ticker, subtitle overlay, and real decode cadence are included.
 //!
@@ -45,6 +47,8 @@ pub enum Scenario {
     Playhead,
     /// Move the pointer over the video before every draw.
     Hover,
+    /// Edit the anchor cue before every draw (typing / visual drag storm).
+    Edit,
     /// Play the video and let the real frame loop drive the draws.
     Playback,
 }
@@ -56,6 +60,7 @@ impl Scenario {
             Self::Notify => "notify",
             Self::Playhead => "playhead",
             Self::Hover => "hover",
+            Self::Edit => "edit",
             Self::Playback => "playback",
         }
     }
@@ -66,6 +71,7 @@ impl Scenario {
             "notify" | "root" | "notify-root" => Some(Self::Notify),
             "playhead" | "tick" | "clock" => Some(Self::Playhead),
             "hover" | "mouse" | "pointer" => Some(Self::Hover),
+            "edit" | "drag" => Some(Self::Edit),
             "playback" | "play" => Some(Self::Playback),
             _ => None,
         }
@@ -220,7 +226,9 @@ fn parse_number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, Stri
 
 fn parse_scenario(value: &str) -> Result<Scenario, String> {
     Scenario::parse(value).ok_or_else(|| {
-        format!("--bench-scenario: {value:?} is not one of idle, notify, playhead, hover, playback")
+        format!(
+            "--bench-scenario: {value:?} is not one of idle, notify, playhead, hover, edit, playback"
+        )
     })
 }
 
@@ -333,6 +341,17 @@ async fn run(
             run_started = Instant::now();
             for frame in 0..options.frames {
                 hover_and_draw(draw_window, center, options.warmup + frame, cx)?;
+            }
+        }
+        Scenario::Edit => {
+            prepare_synthetic(window, draw_window, cx)?;
+            for step in 0..options.warmup {
+                edit_and_draw(draw_window, step + 1, cx)?;
+            }
+            reset_counters(window, cx)?;
+            run_started = Instant::now();
+            for frame in 0..options.frames {
+                edit_and_draw(draw_window, options.warmup + frame + 1, cx)?;
             }
         }
         Scenario::Playback => {
@@ -452,6 +471,18 @@ fn step_playhead_and_draw(window: AnyWindowHandle, step: usize, cx: &mut AsyncAp
         };
         let editor = root.read(cx).editor();
         editor.update(cx, |editor, cx| editor.bench_step_playhead(step, cx));
+    })?;
+    draw(window, cx)?;
+    Ok(())
+}
+
+fn edit_and_draw(window: AnyWindowHandle, step: usize, cx: &mut AsyncApp) -> Result<()> {
+    window.update(cx, |root, _, cx| {
+        let Ok(root) = root.downcast::<WorkspaceView>() else {
+            return;
+        };
+        let editor = root.read(cx).editor();
+        editor.update(cx, |editor, cx| editor.bench_step_edit(step, cx));
     })?;
     draw(window, cx)?;
     Ok(())
@@ -653,6 +684,17 @@ mod tests {
         assert!(cli.parse("--bench-scenario", &mut next).unwrap());
         let options = cli.into_options(false).unwrap();
         assert_eq!(options.scenario, Scenario::Playhead);
+    }
+
+    #[test]
+    fn allows_edit_and_drag_alias_without_a_video() {
+        for flag in ["edit", "drag"] {
+            let mut next = args(&[flag]);
+            let mut cli = Cli::default();
+            assert!(cli.parse("--bench-scenario", &mut next).unwrap());
+            let options = cli.into_options(false).unwrap();
+            assert_eq!(options.scenario, Scenario::Edit);
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-﻿//! Window- and video-side accessors for the benchmark harness.
+//! Window- and video-side accessors for the benchmark harness.
 //!
 //! These are compiled only with the `bench` feature. The harness itself lives
 //! in `crate::bench`; this module gives it the few pieces of `Editor` state that
@@ -7,7 +7,10 @@
 use gpui_kit::{Bounds, Context, Pixels, Window, px};
 use serde_json::{Value, json};
 
-use crate::editor::{Editor, playhead::PlayheadState};
+use crate::{
+    editor::{CueTableDirty, Editor, playhead::PlayheadState},
+    subtitles::CueField,
+};
 
 impl Editor {
     /// Whether a video player is loaded.
@@ -31,7 +34,7 @@ impl Editor {
     }
 
     /// Freezes the background UI ticker and prepares the editor for a synthetic
-    /// frame loop (`idle`, `notify`, `playhead`, or `hover`).
+    /// frame loop (`idle`, `notify`, `playhead`, `hover`, or `edit`).
     pub(crate) fn bench_prepare_synthetic(&mut self, cx: &mut Context<Self>) {
         self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
         if let Some(player) = &self.player
@@ -113,6 +116,32 @@ impl Editor {
             let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
             self.sync_ass();
         }
+    }
+
+    /// Mutates one cue's translation text and marks that row dirty, simulating
+    /// interactive typing or a visual drag updating tags at frame rate.
+    pub(crate) fn bench_step_edit(&mut self, step: usize, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .anchor_cue_index()
+            .or_else(|| (!self.cues.is_empty()).then_some(0))
+        else {
+            cx.notify();
+            return;
+        };
+        let cue = &mut self.cues[index];
+        let pos_x = (step % 1000) as f32;
+        cue.set_editor_text(
+            CueField::Translation,
+            format!("{{\\pos({pos_x:.0},200)}}Benchmark edit {step}"),
+        );
+        self.anchor_id = Some(cue.id);
+        self.anchor_index.set(Some(index));
+        self.refresh_ass_after_visual_edit(CueTableDirty::index(index), cx);
+        {
+            let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
+            self.sync_ass();
+        }
+        cx.notify();
     }
 
     /// Starts playback for the playback scenario. Returns false when there is
