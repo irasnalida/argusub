@@ -96,6 +96,7 @@ pub(in crate::editor) struct VisualOverlayStamp {
     tool: VisualTool,
     vector_mode: VectorMode,
     follow_ms: Option<u64>,
+    hover_reset_gen: u64,
 }
 
 /// Cached geometry painted by [`VisualOverlayView`].
@@ -136,6 +137,57 @@ impl Default for VisualOverlayScene {
     }
 }
 
+/// Live pointer hover state held on [`VisualOverlayView`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OverlayHover {
+    point: Option<visual_tool::Point>,
+    shift: bool,
+    reset_gen: u64,
+}
+
+/// Complete retained scene and hover state rendered by [`VisualOverlayView`].
+#[derive(Clone, Debug, Default, PartialEq)]
+struct VisualOverlayState {
+    hover: OverlayHover,
+    stamp: Option<VisualOverlayStamp>,
+    scene: VisualOverlayScene,
+}
+
+impl VisualOverlayState {
+    /// Applies a scene update from `Editor`, preserving the overlay's own live
+    /// hover state unless `Editor` explicitly reset it or is streaming hover
+    /// during an interaction / hover-dependent vector mode.
+    fn apply_sync(
+        &mut self,
+        stamp: VisualOverlayStamp,
+        next_scene: VisualOverlayScene,
+        next_hover: OverlayHover,
+        interaction_active: bool,
+        hover_dependent_vector: bool,
+    ) -> bool {
+        let hover_reset = self.hover.reset_gen != next_hover.reset_gen;
+        self.stamp = Some(stamp);
+        self.hover.reset_gen = next_hover.reset_gen;
+
+        let sync_hover = hover_reset
+            || interaction_active
+            || (hover_dependent_vector && next_hover.point.is_some());
+        let hover_changed = sync_hover
+            && (self.hover.point != next_hover.point || self.hover.shift != next_hover.shift);
+
+        if self.scene != next_scene || hover_changed || hover_dependent_vector {
+            self.scene = next_scene;
+            if sync_hover {
+                self.hover.point = next_hover.point;
+                self.hover.shift = next_hover.shift;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// The deferred crosshair, coordinate readout and visual typesetting handles
 /// layered above the native video surface.
 ///
@@ -145,10 +197,7 @@ impl Default for VisualOverlayScene {
 pub(crate) struct VisualOverlayView {
     editor: WeakEntity<Editor>,
     visual_bounds: Arc<Mutex<Bounds<Pixels>>>,
-    hover: Option<visual_tool::Point>,
-    shift: bool,
-    stamp: Option<VisualOverlayStamp>,
-    scene: VisualOverlayScene,
+    state: VisualOverlayState,
 }
 
 impl VisualOverlayView {
@@ -156,10 +205,7 @@ impl VisualOverlayView {
         Self {
             editor,
             visual_bounds,
-            hover: None,
-            shift: false,
-            stamp: None,
-            scene: VisualOverlayScene::default(),
+            state: VisualOverlayState::default(),
         }
     }
 
@@ -175,10 +221,10 @@ impl VisualOverlayView {
     }
 
     fn hover_needs_editor(&self) -> bool {
-        self.scene.interaction_active
-            || (self.scene.tool.is_shape_editor()
+        self.state.scene.interaction_active
+            || (self.state.scene.tool.is_shape_editor()
                 && matches!(
-                    self.scene.vector_mode,
+                    self.state.scene.vector_mode,
                     VectorMode::Convert | VectorMode::Insert
                 ))
     }
@@ -186,22 +232,23 @@ impl VisualOverlayView {
 
 impl Render for VisualOverlayView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let display = self.scene.display;
-        let play_res = self.scene.play_res;
-        let precise = self.scene.precise;
-        let tool = self.scene.tool;
-        let hover = self.hover.filter(|point| {
+        let scene = &self.state.scene;
+        let display = scene.display;
+        let play_res = scene.play_res;
+        let precise = scene.precise;
+        let tool = scene.tool;
+        let hover = self.state.hover.point.filter(|point| {
             point.x >= 0.0 && point.y >= 0.0 && point.x <= display.0 && point.y <= display.1
         });
-        let shift = self.shift;
-        let lines = self.scene.lines.clone();
-        let rotate = self.scene.rotate;
-        let scale = self.scene.scale;
-        let clip = self.scene.clip;
-        let vector = self.scene.vector.clone();
-        let crop = self.scene.crop;
-        let guide = self.scene.guide;
-        let interaction_active = self.scene.interaction_active;
+        let shift = self.state.hover.shift;
+        let lines = scene.lines.clone();
+        let rotate = scene.rotate;
+        let scale = scene.scale;
+        let clip = scene.clip;
+        let vector = scene.vector.clone();
+        let crop = scene.crop;
+        let guide = scene.guide;
+        let interaction_active = scene.interaction_active;
 
         let active = match tool {
             VisualTool::Cross | VisualTool::Drag => {
@@ -265,9 +312,11 @@ impl Render for VisualOverlayView {
                 let Some(local) = this.local_point(event.position) else {
                     return;
                 };
-                this.shift = event.modifiers.shift;
-                let changed = this.hover != Some(local);
-                this.hover = Some(local);
+                let shift = event.modifiers.shift;
+                let changed =
+                    this.state.hover.point != Some(local) || this.state.hover.shift != shift;
+                this.state.hover.point = Some(local);
+                this.state.hover.shift = shift;
                 if this.hover_needs_editor() {
                     let event = event.clone();
                     let _ = this
@@ -282,8 +331,8 @@ impl Render for VisualOverlayView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     let local = this.local_point(event.position);
-                    this.shift = event.modifiers.shift;
-                    this.hover = local;
+                    this.state.hover.shift = event.modifiers.shift;
+                    this.state.hover.point = local;
                     let event = event.clone();
                     let _ = this.editor.update(cx, |editor, cx| {
                         editor.visual_hover = local;
@@ -305,9 +354,15 @@ impl Render for VisualOverlayView {
                 }),
             )
             .on_mouse_exit(cx.listener(|this, _, _, cx| {
-                if !this.scene.interaction_active && this.hover.take().is_some() {
-                    let _ = this.editor.update(cx, |editor, _| {
+                if !this.state.scene.interaction_active && this.state.hover.point.take().is_some() {
+                    this.state.hover.shift = false;
+                    let notify_editor = this.hover_needs_editor();
+                    let _ = this.editor.update(cx, |editor, cx| {
                         editor.visual_hover = None;
+                        editor.visual_shift = false;
+                        if notify_editor {
+                            cx.notify();
+                        }
                     });
                     cx.notify();
                 }
@@ -502,7 +557,7 @@ impl Editor {
         self.visual_hold = None;
         self.visual_clip = None;
         self.ocr_drag = None;
-        self.visual_hover = None;
+        self.clear_visual_hover();
         self.vector_shape = None;
         self.drawing_preset = None;
         if tool == VisualTool::Draw {
@@ -639,6 +694,14 @@ impl Editor {
             .collect()
     }
 
+    /// Clears `Editor`-side hover and marks the overlay to drop its live hover
+    /// on the next sync (tool change, zoom change, or opening a video).
+    pub(in crate::editor) fn clear_visual_hover(&mut self) {
+        self.visual_hover = None;
+        self.visual_shift = false;
+        self.visual_hover_reset_gen = self.visual_hover_reset_gen.wrapping_add(1);
+    }
+
     /// Synchronizes [`VisualOverlayView`] with the current cue, tool and
     /// playhead state, skipping `visual_lines` when nothing that affects the
     /// overlay has changed.
@@ -668,6 +731,7 @@ impl Editor {
             && matches!(self.vector_mode, VectorMode::Convert | VectorMode::Insert);
         let follow_ms =
             (self.overlay_follows_playhead() || interaction_active).then(|| self.current_ms());
+        let reset_gen = self.visual_hover_reset_gen;
         let stamp = VisualOverlayStamp {
             script_gen: self.ass_script_gen,
             active_cue: self.last_active_cue.get(),
@@ -678,6 +742,7 @@ impl Editor {
             tool,
             vector_mode: self.vector_mode,
             follow_ms,
+            hover_reset_gen: reset_gen,
         };
 
         if !interaction_active
@@ -688,7 +753,16 @@ impl Editor {
         }
         self.last_overlay_stamp.set(Some(stamp));
 
-        let hover = self.visual_hover.filter(|point| {
+        let hover_source = if hover_dependent_vector && self.visual_hover.is_none() {
+            self.visual_overlay.update(cx, |overlay, _| {
+                (overlay.state.hover.reset_gen == reset_gen)
+                    .then_some(overlay.state.hover.point)
+                    .flatten()
+            })
+        } else {
+            self.visual_hover
+        };
+        let hover = hover_source.filter(|point| {
             point.x >= 0.0 && point.y >= 0.0 && point.x <= display.0 && point.y <= display.1
         });
         let precise = display.0 > play_res.0 as f32;
@@ -727,21 +801,20 @@ impl Editor {
             guide,
             interaction_active,
         };
-        let next_hover = self.visual_hover;
-        let next_shift = self.visual_shift;
+        let next_hover = OverlayHover {
+            point: self.visual_hover,
+            shift: self.visual_shift,
+            reset_gen,
+        };
 
         self.visual_overlay.update(cx, |overlay, cx| {
-            overlay.stamp = Some(stamp);
-            if overlay.scene != next_scene
-                || (interaction_active
-                    && (overlay.hover != next_hover || overlay.shift != next_shift))
-                || hover_dependent_vector
-            {
-                overlay.scene = next_scene;
-                if interaction_active || hover_dependent_vector || next_hover.is_none() {
-                    overlay.hover = next_hover;
-                    overlay.shift = next_shift;
-                }
+            if overlay.state.apply_sync(
+                stamp,
+                next_scene,
+                next_hover,
+                interaction_active,
+                hover_dependent_vector,
+            ) {
                 cx.notify();
             }
         });
@@ -3515,5 +3588,148 @@ mod tests {
         assert!(is_displayed(&cue, 1_000));
         assert!(is_displayed(&cue, 2_000));
         assert!(!is_displayed(&cue, 2_001));
+    }
+
+    fn test_stamp(active_cue: Option<usize>, hover_reset_gen: u64) -> VisualOverlayStamp {
+        VisualOverlayStamp {
+            script_gen: 1,
+            active_cue,
+            anchor_id: None,
+            selected_count: 0,
+            display_bits: (960.0_f32.to_bits(), 540.0_f32.to_bits()),
+            play_res: (1920, 1080),
+            tool: VisualTool::Cross,
+            vector_mode: VectorMode::default(),
+            follow_ms: None,
+            hover_reset_gen,
+        }
+    }
+
+    fn test_scene(lines_count: usize, interaction_active: bool) -> VisualOverlayScene {
+        let lines = (0..lines_count)
+            .map(|i| VisualLine {
+                cue_id: i as u64 + 1,
+                start: visual_tool::Point::new(10.0, 20.0),
+                end: None,
+                origin: None,
+            })
+            .collect();
+        VisualOverlayScene {
+            display: (960.0, 540.0),
+            lines: Arc::new(lines),
+            interaction_active,
+            ..VisualOverlayScene::default()
+        }
+    }
+
+    #[test]
+    fn scene_sync_preserves_live_hover_across_cue_boundary() {
+        let live = visual_tool::Point::new(120.0, 80.0);
+        let mut state = VisualOverlayState {
+            hover: OverlayHover {
+                point: Some(live),
+                shift: true,
+                reset_gen: 0,
+            },
+            stamp: Some(test_stamp(Some(0), 0)),
+            scene: test_scene(1, false),
+        };
+
+        // Crossing a cue boundary updates the scene while `Editor::visual_hover` is `None`.
+        let next_scene = test_scene(0, false);
+        let changed = state.apply_sync(
+            test_stamp(Some(1), 0),
+            next_scene.clone(),
+            OverlayHover {
+                point: None,
+                shift: false,
+                reset_gen: 0,
+            },
+            false,
+            false,
+        );
+
+        assert!(changed);
+        assert_eq!(state.scene, next_scene);
+        assert_eq!(state.hover.point, Some(live));
+        assert!(state.hover.shift);
+    }
+
+    #[test]
+    fn scene_sync_clears_hover_when_reset_gen_advances() {
+        let live = visual_tool::Point::new(120.0, 80.0);
+        let scene = test_scene(1, false);
+        let mut state = VisualOverlayState {
+            hover: OverlayHover {
+                point: Some(live),
+                shift: true,
+                reset_gen: 0,
+            },
+            stamp: Some(test_stamp(Some(0), 0)),
+            scene: scene.clone(),
+        };
+
+        let changed = state.apply_sync(
+            test_stamp(Some(0), 1),
+            scene,
+            OverlayHover {
+                point: None,
+                shift: false,
+                reset_gen: 1,
+            },
+            false,
+            false,
+        );
+
+        assert!(changed);
+        assert_eq!(state.hover.point, None);
+        assert!(!state.hover.shift);
+        assert_eq!(state.hover.reset_gen, 1);
+    }
+
+    #[test]
+    fn scene_sync_streams_hover_during_interaction_and_keeps_vector_hover() {
+        let live = visual_tool::Point::new(120.0, 80.0);
+        let dragged = visual_tool::Point::new(240.0, 160.0);
+        let mut state = VisualOverlayState {
+            hover: OverlayHover {
+                point: Some(live),
+                shift: false,
+                reset_gen: 0,
+            },
+            stamp: Some(test_stamp(Some(0), 0)),
+            scene: test_scene(1, true),
+        };
+
+        let changed = state.apply_sync(
+            test_stamp(Some(0), 0),
+            test_scene(1, true),
+            OverlayHover {
+                point: Some(dragged),
+                shift: true,
+                reset_gen: 0,
+            },
+            true,
+            false,
+        );
+        assert!(changed);
+        assert_eq!(state.hover.point, Some(dragged));
+        assert!(state.hover.shift);
+
+        // Hover-dependent vector mode without an `Editor`-side hover must not wipe `overlay.hover`.
+        let changed = state.apply_sync(
+            test_stamp(Some(1), 0),
+            test_scene(0, false),
+            OverlayHover {
+                point: None,
+                shift: false,
+                reset_gen: 0,
+            },
+            false,
+            true,
+        );
+        assert!(changed);
+        assert_eq!(state.hover.point, Some(dragged));
+        assert!(state.hover.shift);
     }
 }

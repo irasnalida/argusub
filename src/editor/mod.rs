@@ -202,6 +202,10 @@ pub struct Editor {
     pub(in crate::editor) visual_hover: Option<tools::visual_tool::Point>,
     /// Shift was held on the last pointer event, for the mirrored readout.
     pub(in crate::editor) visual_shift: bool,
+    /// Incremented when `Editor` explicitly clears overlay hover (tool switch,
+    /// zoom change, opening a video), so scene syncs do not mistake an un-tracked
+    /// `visual_hover == None` for a clear.
+    pub(in crate::editor) visual_hover_reset_gen: u64,
     /// The handle a drag is currently moving.
     pub(in crate::editor) visual_drag: Option<tools::visual_tool::DragState>,
     /// A rotate or scale hold in progress.
@@ -531,6 +535,7 @@ impl Editor {
             visual_tool: tools::visual_tool::VisualTool::default(),
             visual_hover: None,
             visual_shift: false,
+            visual_hover_reset_gen: 0,
             visual_drag: None,
             visual_hold: None,
             visual_clip: None,
@@ -740,7 +745,7 @@ impl Editor {
                 trace!("open video: {}", path.display());
                 self.video_path = Some(path.clone());
                 self.video_display_size = None;
-                self.visual_hover = None;
+                self.clear_visual_hover();
                 self.visual_drag = None;
                 self.visual_hold = None;
                 self.visual_clip = None;

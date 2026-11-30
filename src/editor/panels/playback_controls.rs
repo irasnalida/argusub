@@ -115,7 +115,7 @@ impl Editor {
         };
         self.video_display_size = Some(size);
         // The readout was recorded against the old pane size.
-        self.visual_hover = None;
+        self.clear_visual_hover();
         trace!("video zoom: {}%", zoom * 100.0);
         cx.notify();
     }
