@@ -8,7 +8,7 @@
 //! that point. With the cursor inside a block, the buttons rewrite that block's
 //! tag instead of splicing a new block into it.
 
-use std::{ops::Range, sync::OnceLock};
+use std::{collections::BTreeSet, ops::Range, sync::OnceLock};
 
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
@@ -24,6 +24,7 @@ use crate::{
 };
 
 use super::Editor;
+use crate::editor::CueTableDirty;
 use crate::editor::dialogs::style_editor::{StyleEditorOwner, open_style_editor};
 use crate::editor::dialogs::style_manager::{StyleTarget, edit_current_style, tool_button};
 use crate::editor::tools::cue_tags::{
@@ -908,16 +909,16 @@ impl Editor {
             self.selected_ids.clone()
         };
 
-        let mut changed = false;
-        for cue in &mut self.cues {
+        let mut dirty = BTreeSet::new();
+        for (index, cue) in self.cues.iter_mut().enumerate() {
             if ids.contains(&cue.id) && cue.style != name {
                 cue.style = name.clone();
-                changed = true;
+                dirty.insert(index);
             }
         }
-        if changed {
+        if !dirty.is_empty() {
             trace!("style: set {} cue(s) to \"{}\"", ids.len(), name);
-            self.refresh_ass_after_edit(cx);
+            self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
             cx.notify();
         }
     }
@@ -1042,24 +1043,16 @@ impl Editor {
     }
 
     fn commit_cue_text(&mut self, text: String, cx: &mut Context<Self>) {
-        let Some(anchor) = self.anchor_id else {
+        let Some(index) = self.anchor_cue_index() else {
             return;
         };
         let field = CueField::Translation;
-        let changed = {
-            let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
-                return;
-            };
-            if cue.editor_text(field) == text {
-                false
-            } else {
-                cue.set_editor_text(field, text);
-                true
-            }
-        };
-        if changed {
-            self.refresh_ass_after_edit(cx);
+        let cue = &mut self.cues[index];
+        if cue.editor_text(field) == text {
+            return;
         }
+        cue.set_editor_text(field, text);
+        self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
     }
 
     /// Keeps the dropdown in step with the script's styles and the anchor cue.

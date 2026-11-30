@@ -5,7 +5,7 @@
 //! applied to another one field by field. Only the fields checked in the dialog
 //! change; everything else on the target line is kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::{
     Bounds, Context, IntoElement, Point, Render, SharedString, Size, TitlebarOptions, WeakEntity,
@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use super::Editor;
+use crate::editor::CueTableDirty;
 use crate::{
     actions::PasteOver,
     ass::set_event_field,
@@ -662,13 +663,14 @@ impl Editor {
             .as_ref()
             .map(|builder| builder.event_format.clone())
             .unwrap_or_default();
-        let mut changed = 0;
+        let mut dirty = BTreeSet::new();
         for (position, index) in targets.iter().enumerate() {
             let source = &sources[position.min(sources.len() - 1)];
             if apply_source(&mut self.cues[*index], source, &fields, &event_format) {
-                changed += 1;
+                dirty.insert(*index);
             }
         }
+        let changed = dirty.len();
 
         trace!(
             "paste over: {} line(s) changed from {} copied line(s)",
@@ -682,7 +684,7 @@ impl Editor {
         }
 
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
         self.status = format!("Pasted over {changed} line(s)").into();
         cx.notify();
         Ok(changed)

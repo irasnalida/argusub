@@ -51,6 +51,7 @@ pub(crate) use model::playhead::{WorkspaceLayout, WorkspaceLayoutState};
 use panels::cue_editor::{
     self, context_menu as cue_context_menu, highlight as ass_highlight, toolbar as cue_toolbar,
 };
+pub(in crate::editor) use panels::cue_table::CueTableDirty;
 pub(crate) use panels::playback_controls::PlaybackControlsView;
 pub(crate) use panels::status_bar::StatusView;
 pub(crate) use panels::video_pane::VisualOverlayView;
@@ -116,8 +117,8 @@ pub struct Editor {
     active_cue: Entity<ActiveCue>,
     /// The virtualized cue table view.
     pub(in crate::editor) cue_table_view: Entity<CueTableView>,
-    /// Set whenever `cues` is replaced or edited so `CueTableView` refreshes its rows.
-    pub(in crate::editor) cue_table_rows_dirty: bool,
+    /// Tracks which rows in `CueTableView` need re-formatting on the next sync.
+    pub(in crate::editor) cue_table_dirty: CueTableDirty,
     /// The deferred visual typesetting overlay above the video surface.
     pub(in crate::editor) visual_overlay: Entity<video_pane::VisualOverlayView>,
     pub(super) status: SharedString,
@@ -486,7 +487,7 @@ impl Editor {
             status_view,
             active_cue,
             cue_table_view,
-            cue_table_rows_dirty: true,
+            cue_table_dirty: CueTableDirty::All,
             visual_overlay,
             status: "Press Ctrl+Shift+O to open a video".into(),
             cues: vec![first_cue],
@@ -575,10 +576,11 @@ impl Editor {
         editor
     }
 
-    /// Index of the anchor cue, using the verified `anchor_index` hint for O(1) lookup.
-    pub(in crate::editor) fn anchor_cue_index(&self) -> Option<usize> {
-        let id = self.anchor_id?;
-        if let Some(index) = self.anchor_index.get()
+    /// Index of the cue with `id`, checking the cached anchor hint before
+    /// scanning `self.cues`.
+    pub(in crate::editor) fn cue_index_by_id(&self, id: u64) -> Option<usize> {
+        if self.anchor_id == Some(id)
+            && let Some(index) = self.anchor_index.get()
             && self.cues.get(index).is_some_and(|cue| cue.id == id)
         {
             return Some(index);
@@ -586,8 +588,15 @@ impl Editor {
         let found = self.cues.iter().position(|cue| cue.id == id);
         let scanned = found.map_or(self.cues.len(), |index| index + 1);
         crate::bench::add(crate::bench::Stat::CuesScanned, scanned as u64);
-        self.anchor_index.set(found);
+        if self.anchor_id == Some(id) {
+            self.anchor_index.set(found);
+        }
         found
+    }
+
+    /// Index of the anchor cue, using the verified `anchor_index` hint for O(1) lookup.
+    pub(in crate::editor) fn anchor_cue_index(&self) -> Option<usize> {
+        self.anchor_id.and_then(|id| self.cue_index_by_id(id))
     }
 
     /// The cue the editor and the selection operations are anchored on.
@@ -832,7 +841,7 @@ impl Editor {
                 self.anchor_id = None;
                 self.anchor_index.set(None);
                 self.cues_bi_sorted.set(None);
-                self.cue_table_rows_dirty = true;
+                self.cue_table_dirty = CueTableDirty::All;
                 self.subtitle_path = Some(path.clone());
                 self.subtitle_format =
                     SubtitleFormat::from_path(&path).unwrap_or(SubtitleFormat::Ass);
@@ -891,7 +900,7 @@ impl Editor {
         self.anchor_id = Some(first_id);
         self.anchor_index.set(Some(0));
         self.cues_bi_sorted.set(None);
-        self.cue_table_rows_dirty = true;
+        self.cue_table_dirty = CueTableDirty::All;
         self.subtitle_path = None;
         self.subtitle_format = SubtitleFormat::Ass;
         self.modified = false;

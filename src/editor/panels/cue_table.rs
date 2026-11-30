@@ -1,6 +1,6 @@
 //! The cue table: a virtualized list of the loaded subtitles.
 
-use std::{collections::BTreeSet, ops::Range, sync::Arc};
+use std::{collections::BTreeSet, ops::Range};
 
 use gpui_kit::{
     Context, Entity, FocusHandle, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render,
@@ -32,11 +32,50 @@ const HEADER_H: f32 = 24.;
 const ROW_H: f32 = 30.;
 const ROW_FONT_SIZE: f32 = 14.;
 
+/// Which rows of `CueTableView` need to be re-formatted on the next sync.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::editor) enum CueTableDirty {
+    #[default]
+    Clean,
+    /// Only the listed cue indices changed in place (length and IDs unchanged).
+    Indices(BTreeSet<usize>),
+    /// Cues were inserted, deleted, reordered, or replaced; rebuild the cache.
+    All,
+}
+
+impl CueTableDirty {
+    pub fn index(index: usize) -> Self {
+        let mut set = BTreeSet::new();
+        set.insert(index);
+        Self::Indices(set)
+    }
+
+    pub fn from_indices(indices: BTreeSet<usize>) -> Self {
+        if indices.is_empty() {
+            Self::Clean
+        } else {
+            Self::Indices(indices)
+        }
+    }
+
+    pub fn is_clean(&self) -> bool {
+        matches!(self, Self::Clean)
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (_, Self::Clean) | (Self::All, _) => {}
+            (_, Self::All) => *self = Self::All,
+            (Self::Clean, other) => *self = other,
+            (Self::Indices(existing), Self::Indices(more)) => existing.extend(more),
+        }
+    }
+}
+
 /// Pre-formatted display fields for one row in the cue table.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::editor) struct CueTableRow {
     pub id: u64,
-    pub index_label: SharedString,
     pub start_ts: SharedString,
     pub end_ts: SharedString,
     pub style: SharedString,
@@ -46,7 +85,7 @@ pub(in crate::editor) struct CueTableRow {
 }
 
 impl CueTableRow {
-    pub fn from_cue(index: usize, cue: &Cue) -> Self {
+    pub fn from_cue(cue: &Cue) -> Self {
         let source = cue
             .editor_text(CueField::Source)
             .replace('\r', "\\r")
@@ -58,13 +97,31 @@ impl CueTableRow {
             .unwrap_or_else(|| SharedString::from("—"));
         Self {
             id: cue.id,
-            index_label: SharedString::from((index + 1).to_string()),
             start_ts: SharedString::from(format_ts(cue.start_ms)),
             end_ts: SharedString::from(format_ts(cue.end_ms)),
             style: SharedString::from(cue.style.clone()),
             cps,
             source: SharedString::from(source),
             translation: SharedString::from(translation),
+        }
+    }
+}
+
+fn sync_rows_cache(rows: &mut Vec<CueTableRow>, cues: &[Cue], dirty: CueTableDirty) {
+    match dirty {
+        CueTableDirty::Clean => {}
+        CueTableDirty::Indices(indices)
+            if rows.len() == cues.len()
+                && indices
+                    .iter()
+                    .all(|&idx| cues.get(idx).is_some_and(|cue| rows[idx].id == cue.id)) =>
+        {
+            for idx in indices {
+                rows[idx] = CueTableRow::from_cue(&cues[idx]);
+            }
+        }
+        CueTableDirty::Indices(_) | CueTableDirty::All => {
+            *rows = cues.iter().map(CueTableRow::from_cue).collect();
         }
     }
 }
@@ -76,7 +133,7 @@ pub(in crate::editor) struct CueTableView {
     editor: WeakEntity<Editor>,
     active_cue: Entity<ActiveCue>,
     table_focus: FocusHandle,
-    rows: Arc<Vec<CueTableRow>>,
+    rows: Vec<CueTableRow>,
     selected_ids: BTreeSet<u64>,
     height: f32,
 }
@@ -91,7 +148,7 @@ impl CueTableView {
             editor,
             active_cue,
             table_focus,
-            rows: Arc::new(Vec::new()),
+            rows: Vec::new(),
             selected_ids: BTreeSet::new(),
             height: TABLE_H,
         }
@@ -231,7 +288,10 @@ impl Render for CueTableView {
                                         },
                                     ),
                                 )
-                                .child(cell(COL_INDEX_W, row.index_label.clone()))
+                                .child(cell(
+                                    COL_INDEX_W,
+                                    SharedString::from((index + 1).to_string()),
+                                ))
                                 .child(
                                     cell(COL_START_W, row.start_ts.clone()).font_family(TAG_FONT),
                                 )
@@ -304,32 +364,25 @@ impl Render for CueTableView {
 
 impl Editor {
     pub(in crate::editor) fn sync_cue_table(&mut self, height: f32, cx: &mut Context<Self>) {
-        let rows_dirty = std::mem::take(&mut self.cue_table_rows_dirty);
+        let dirty = std::mem::take(&mut self.cue_table_dirty);
         let height_bits = height.to_bits();
         let height_changed = self.last_table_height_bits.get() != height_bits;
         let selection_changed = *self.last_table_selected.borrow() != self.selected_ids;
-        if !rows_dirty && !height_changed && !selection_changed {
+        if dirty.is_clean() && !height_changed && !selection_changed {
             return;
         }
         self.last_table_height_bits.set(height_bits);
-        if selection_changed {
-            *self.last_table_selected.borrow_mut() = self.selected_ids.clone();
-        }
-        let rows = rows_dirty.then(|| {
-            Arc::new(
-                self.cues
-                    .iter()
-                    .enumerate()
-                    .map(|(index, cue)| CueTableRow::from_cue(index, cue))
-                    .collect::<Vec<_>>(),
-            )
+        let next_selected = selection_changed.then(|| {
+            let cloned = self.selected_ids.clone();
+            *self.last_table_selected.borrow_mut() = cloned.clone();
+            cloned
         });
-        let selected_ids = self.selected_ids.clone();
+        let cues = &self.cues;
         self.cue_table_view.update(cx, |table, cx| {
-            if let Some(rows) = rows {
-                table.rows = rows;
+            sync_rows_cache(&mut table.rows, cues, dirty);
+            if let Some(selected_ids) = next_selected {
+                table.selected_ids = selected_ids;
             }
-            table.selected_ids = selected_ids;
             table.height = height;
             cx.notify();
         });
@@ -556,5 +609,74 @@ impl Editor {
             .snap_to_window_with_margin(px(4.))
             .child(menu)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_cues() -> Vec<Cue> {
+        vec![
+            Cue::new(10, 0, 1_000, "first"),
+            Cue::new(20, 1_000, 2_000, "second"),
+            Cue::new(30, 2_000, 3_000, "third"),
+        ]
+    }
+
+    #[test]
+    fn dirty_state_merges_clean_indices_and_all() {
+        let mut dirty = CueTableDirty::Clean;
+        dirty.merge(CueTableDirty::Clean);
+        assert_eq!(dirty, CueTableDirty::Clean);
+
+        dirty.merge(CueTableDirty::index(2));
+        dirty.merge(CueTableDirty::index(5));
+        assert_eq!(dirty, CueTableDirty::Indices([2, 5].into_iter().collect()));
+
+        dirty.merge(CueTableDirty::Clean);
+        assert_eq!(dirty, CueTableDirty::Indices([2, 5].into_iter().collect()));
+
+        dirty.merge(CueTableDirty::All);
+        assert_eq!(dirty, CueTableDirty::All);
+
+        dirty.merge(CueTableDirty::index(0));
+        assert_eq!(dirty, CueTableDirty::All);
+    }
+
+    #[test]
+    fn sync_rows_cache_updates_only_dirty_indices_when_layout_matches() {
+        let mut cues = sample_cues();
+        let mut rows = Vec::new();
+        sync_rows_cache(&mut rows, &cues, CueTableDirty::All);
+        assert_eq!(rows.len(), 3);
+
+        let untouched_before = rows[0].clone();
+        cues[1].translation = "edited".into();
+        sync_rows_cache(&mut rows, &cues, CueTableDirty::index(1));
+
+        assert_eq!(rows[0], untouched_before);
+        assert_eq!(rows[1].translation.as_ref(), "edited");
+        assert_eq!(rows[2].source.as_ref(), "third");
+    }
+
+    #[test]
+    fn sync_rows_cache_falls_back_to_full_rebuild_on_len_or_id_mismatch() {
+        let mut cues = sample_cues();
+        let mut rows = Vec::new();
+        sync_rows_cache(&mut rows, &cues, CueTableDirty::All);
+
+        // Reordering changes row IDs at the dirty index without changing length.
+        cues.swap(0, 1);
+        sync_rows_cache(&mut rows, &cues, CueTableDirty::index(0));
+        assert_eq!(rows[0].id, 20);
+        assert_eq!(rows[1].id, 10);
+        assert_eq!(rows[2].id, 30);
+
+        // Length change also forces a rebuild even if `Indices` was passed.
+        cues.push(Cue::new(40, 3_000, 4_000, "fourth"));
+        sync_rows_cache(&mut rows, &cues, CueTableDirty::index(3));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3].id, 40);
     }
 }

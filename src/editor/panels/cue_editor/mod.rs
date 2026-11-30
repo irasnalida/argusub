@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::Editor;
+use crate::editor::CueTableDirty;
 
 pub(in crate::editor) mod context_menu;
 pub(in crate::editor) mod highlight;
@@ -149,23 +150,15 @@ impl Editor {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(anchor) = self.anchor_id else {
+        let Some(index) = self.anchor_cue_index() else {
             return;
         };
-        let changed = {
-            let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == anchor) else {
-                return;
-            };
-            if cue.editor_text(field) == text {
-                false
-            } else {
-                cue.set_editor_text(field, text);
-                true
-            }
-        };
-        if changed {
-            self.refresh_ass_after_edit(cx);
+        let cue = &mut self.cues[index];
+        if cue.editor_text(field) == text {
+            return;
         }
+        cue.set_editor_text(field, text);
+        self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
     }
 
     /// Focuses the source editor, used after inserting a new line.

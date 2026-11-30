@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use super::Editor;
+use crate::editor::CueTableDirty;
 use crate::{
     actions::ShiftTimes,
     ass::format_ass_ts,
@@ -498,14 +499,15 @@ impl Editor {
         if targets.is_empty() {
             return Err("Select at least one line to shift".into());
         }
-        let changed = shift_cue_times(&mut self.cues, &targets, settings.edges, settings.delta_ms);
+        let dirty = shift_cue_times(&mut self.cues, &targets, settings.edges, settings.delta_ms);
+        let changed = dirty.len();
         if changed == 0 {
             self.status = "No line times changed".into();
             cx.notify();
             return Ok(0);
         }
 
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
         let sign = if settings.delta_ms < 0 { "-" } else { "+" };
         let magnitude = settings.delta_ms.unsigned_abs();
         self.status = format!(
@@ -534,7 +536,7 @@ impl Editor {
     }
 }
 
-/// Moves the requested endpoints of every target cue, returning the row count
+/// Moves the requested endpoints of every target cue, returning the indices
 /// that actually changed. Times clamp at zero; the untouched endpoint is left
 /// alone, as Aegisub does.
 fn shift_cue_times(
@@ -542,9 +544,12 @@ fn shift_cue_times(
     targets: &BTreeSet<u64>,
     edges: TimeEdge,
     delta_ms: i64,
-) -> usize {
-    let mut changed = 0;
-    for cue in cues.iter_mut().filter(|cue| targets.contains(&cue.id)) {
+) -> BTreeSet<usize> {
+    let mut dirty = BTreeSet::new();
+    for (index, cue) in cues.iter_mut().enumerate() {
+        if !targets.contains(&cue.id) {
+            continue;
+        }
         let before = (cue.start_ms, cue.end_ms);
         if matches!(edges, TimeEdge::Both | TimeEdge::StartOnly) {
             cue.start_ms = shifted(cue.start_ms, delta_ms);
@@ -553,10 +558,10 @@ fn shift_cue_times(
             cue.end_ms = shifted(cue.end_ms, delta_ms);
         }
         if (cue.start_ms, cue.end_ms) != before {
-            changed += 1;
+            dirty.insert(index);
         }
     }
-    changed
+    dirty
 }
 
 fn shifted(ms: u64, delta_ms: i64) -> u64 {
@@ -589,14 +594,14 @@ mod tests {
         let mut cues = vec![cue(1, 1_000, 2_000), cue(2, 4_000, 5_000)];
         assert_eq!(
             shift_cue_times(&mut cues, &targets(&[1]), TimeEdge::Both, 13_260),
-            1
+            [0].into_iter().collect()
         );
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (14_260, 15_260));
         assert_eq!((cues[1].start_ms, cues[1].end_ms), (4_000, 5_000));
 
         assert_eq!(
             shift_cue_times(&mut cues, &targets(&[1]), TimeEdge::Both, -13_260),
-            1
+            [0].into_iter().collect()
         );
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (1_000, 2_000));
     }
@@ -616,7 +621,7 @@ mod tests {
         let mut cues = vec![cue(1, 100, 900)];
         assert_eq!(
             shift_cue_times(&mut cues, &targets(&[1]), TimeEdge::Both, -5_000),
-            1
+            [0].into_iter().collect()
         );
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (0, 0));
     }
@@ -626,7 +631,7 @@ mod tests {
         let mut cues = vec![cue(1, 1_000, 2_000), cue(2, 4_000, 5_000)];
         assert_eq!(
             shift_cue_times(&mut cues, &targets(&[2]), TimeEdge::Both, 500),
-            1
+            [1].into_iter().collect()
         );
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (1_000, 2_000));
         assert_eq!((cues[1].start_ms, cues[1].end_ms), (4_500, 5_500));
@@ -637,7 +642,7 @@ mod tests {
         let mut cues = vec![cue(1, 1_000, 2_000)];
         assert_eq!(
             shift_cue_times(&mut cues, &targets(&[1]), TimeEdge::Both, 0),
-            0
+            BTreeSet::new()
         );
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (1_000, 2_000));
     }

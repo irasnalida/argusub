@@ -13,7 +13,7 @@ use crate::{
     trace::trace,
 };
 
-use super::Editor;
+use super::{CueTableDirty, Editor};
 
 /// Duration given to a line inserted with no better timing information.
 const DEFAULT_DURATION_MS: u64 = 2_000;
@@ -105,7 +105,7 @@ impl Editor {
         self.cues.insert(index.min(self.cues.len()), cue);
 
         trace!("row: inserted line {id} ({start}ms..{end}ms) at {}", index);
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
         self.select_rows([id].into_iter().collect(), id, window, cx);
         self.focus_cue_editor(window, cx);
         self.status = format!(
@@ -158,7 +158,7 @@ impl Editor {
         }
 
         trace!("row: created drawing line {id} at {index}");
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
         self.select_rows([id].into_iter().collect(), id, window, cx);
         self.status = "Created a drawing line".into();
         cx.notify();
@@ -201,7 +201,7 @@ impl Editor {
         trace!("row: deleted {removed} line(s)");
 
         if let Some(anchor) = new_anchor {
-            self.refresh_ass_after_edit(cx);
+            self.refresh_ass_after_edit(CueTableDirty::All, cx);
             self.select_rows([anchor].into_iter().collect(), anchor, window, cx);
             self.focus_table(window, cx);
         } else {
@@ -215,7 +215,7 @@ impl Editor {
                 fallback_style
             };
             self.cues.push(cue);
-            self.refresh_ass_after_edit(cx);
+            self.refresh_ass_after_edit(CueTableDirty::All, cx);
             self.select_rows([id].into_iter().collect(), id, window, cx);
             self.focus_cue_editor(window, cx);
         }
@@ -246,7 +246,7 @@ impl Editor {
             ids.len(),
             if up { "up" } else { "down" }
         );
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
         self.focus_table(window, cx);
         self.status = format!(
             "Moved {} line(s) {}",
@@ -269,18 +269,21 @@ impl Editor {
             return;
         }
         let now = self.current_ms();
-        let mut changed = false;
-        for cue in &mut self.cues {
+        let mut dirty = BTreeSet::new();
+        for (index, cue) in self.cues.iter_mut().enumerate() {
             if !ids.contains(&cue.id) {
                 continue;
             }
-            changed |= if start {
+            let row_changed = if start {
                 set_cue_start(cue, now)
             } else {
                 set_cue_end(cue, now)
             };
+            if row_changed {
+                dirty.insert(index);
+            }
         }
-        if !changed {
+        if dirty.is_empty() {
             return;
         }
 
@@ -289,7 +292,7 @@ impl Editor {
             if start { "start" } else { "end" },
             ids.len()
         );
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
         let edge = if start { "start" } else { "end" };
         let time = format_ts(now);
         self.status = if ids.len() == 1 {
@@ -429,7 +432,7 @@ impl Editor {
         self.cues.splice(insert_at..insert_at, pasted);
 
         trace!("row: pasted {count} line(s) at {insert_at}");
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
         self.select_rows(ids, anchor, window, cx);
         self.focus_table(window, cx);
         self.status = format!("Pasted {count} line(s)").into();

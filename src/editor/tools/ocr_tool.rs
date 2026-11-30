@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::{Editor, visual_tool::Point};
+use crate::editor::CueTableDirty;
 
 /// The crop box currently being dragged, in video-local display pixels.
 #[derive(Clone, Copy, Debug)]
@@ -125,8 +126,9 @@ impl Editor {
                 self.selected_ids.clear();
                 self.selected_ids.insert(id);
                 self.anchor_id = Some(id);
+                self.anchor_index.set(Some(index));
                 self.cue_editor_stale = true;
-                self.refresh_ass_after_edit(cx);
+                self.refresh_ass_after_edit(CueTableDirty::All, cx);
                 id
             }
         };
@@ -183,26 +185,33 @@ impl Editor {
                     self.selected_ids.clear();
                     self.selected_ids.insert(id);
                     self.anchor_id = Some(id);
+                    self.anchor_index.set(Some(index));
                 }
                 self.status = "OCR complete".into();
                 self.cue_editor_stale = true;
-                self.refresh_ass_after_edit(cx);
+                self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
             }
             Ok(_) => {
-                if is_new {
+                let dirty = if is_new {
                     self.cues.remove(index);
                     self.fix_ocr_selection(index);
-                }
+                    CueTableDirty::All
+                } else {
+                    CueTableDirty::Clean
+                };
                 self.status = "OCR found no text".into();
-                self.refresh_ass_after_edit(cx);
+                self.refresh_ass_after_edit(dirty, cx);
             }
             Err(error) => {
-                if is_new {
+                let dirty = if is_new {
                     self.cues.remove(index);
                     self.fix_ocr_selection(index);
-                }
+                    CueTableDirty::All
+                } else {
+                    CueTableDirty::Clean
+                };
                 self.status = format!("OCR error: {error:#}").into();
-                self.refresh_ass_after_edit(cx);
+                self.refresh_ass_after_edit(dirty, cx);
             }
         }
         cx.notify();
@@ -212,11 +221,13 @@ impl Editor {
         self.selected_ids.clear();
         if self.cues.is_empty() {
             self.anchor_id = None;
+            self.anchor_index.set(None);
         } else {
             let index = removed_index.min(self.cues.len() - 1);
             let id = self.cues[index].id;
             self.selected_ids.insert(id);
             self.anchor_id = Some(id);
+            self.anchor_index.set(Some(index));
         }
         self.cue_editor_stale = true;
     }

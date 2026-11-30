@@ -19,6 +19,7 @@ pub(in crate::editor) use super::video_layout::{
     VIDEO_ZOOM_STEP, VideoPaneLayout, initial_display_size, zoom_at, zoom_index, zoom_labels,
     zoomed_size,
 };
+use crate::editor::CueTableDirty;
 /// Aegisub's default `Colour/Visual Tools/*` colours.
 const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
 const VISUAL_LINE_PRIMARY: u32 = 0xbb0000;
@@ -1155,20 +1156,21 @@ impl Editor {
                         | VectorMode::Freehand
                         | VectorMode::FreehandSmooth
                 ));
-        let mut origin_changed = false;
+        let mut origin_changed = None;
         if needs_origin {
             let cue_id = state.cue_id;
             let display = self.video_display_size;
-            if let (Some(display), Some(script)) = (display, self.ass_builder.as_ref()) {
+            if let Some(index) = self.cue_index_by_id(cue_id)
+                && let (Some(display), Some(script)) = (display, self.ass_builder.as_ref())
+            {
                 let styles = script.styles_ref();
                 let now = self.current_ms();
-                if let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == cue_id) {
-                    let frame = vector_draw::set_origin(cue, script, styles, display, local, now);
-                    state.target = vector_clip::ShapeTarget::Drawing { frame };
-                    state.read_ms = now;
-                    state.text = cue.translation.clone();
-                    origin_changed = true;
-                }
+                let cue = &mut self.cues[index];
+                let frame = vector_draw::set_origin(cue, script, styles, display, local, now);
+                state.target = vector_clip::ShapeTarget::Drawing { frame };
+                state.read_ms = now;
+                state.text = cue.translation.clone();
+                origin_changed = Some(index);
             }
         }
         let pointer = local;
@@ -1301,8 +1303,8 @@ impl Editor {
         if commit {
             self.commit_vector_shape(cx);
         }
-        if origin_changed {
-            self.refresh_ass_after_visual_edit(cx);
+        if let Some(index) = origin_changed {
+            self.refresh_ass_after_visual_edit(CueTableDirty::index(index), cx);
         }
         cx.notify();
     }
@@ -1511,12 +1513,13 @@ impl Editor {
         }
         let position = drag.start_position.offset(delta);
 
-        if drag.all_selected_origins {
+        let dirty = if drag.all_selected_origins {
             // Rotate tools move the origin of every selected line by the same
             // delta, each from its own origin or default position.
             let styles = script.styles_ref();
             let ids = self.visual_target_ids(drag.cue_id);
-            for cue in &mut self.cues {
+            let mut dirty = BTreeSet::new();
+            for (index, cue) in self.cues.iter_mut().enumerate() {
                 if ids.contains(&cue.id) {
                     let geometry = LineGeometry::read(cue, script, styles);
                     let origin = geometry.origin.unwrap_or(geometry.start).offset(delta);
@@ -1525,18 +1528,22 @@ impl Editor {
                         "\\org",
                         &format!("({})", visual_tool::format_point(origin, true)),
                     );
+                    dirty.insert(index);
                 }
             }
+            CueTableDirty::from_indices(dirty)
         } else {
-            let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == drag.cue_id) else {
+            let Some(index) = self.cue_index_by_id(drag.cue_id) else {
                 return;
             };
+            let cue = &mut self.cues[index];
             visual_tool::set_feature_position(cue, drag.kind, drag.line, position, true);
-        }
+            CueTableDirty::index(index)
+        };
 
         drag.moved = true;
         self.visual_drag = Some(drag);
-        self.refresh_ass_after_visual_edit(cx);
+        self.refresh_ass_after_visual_edit(dirty, cx);
         cx.notify();
     }
 
@@ -1555,6 +1562,7 @@ impl Editor {
         };
         let targets = self.visual_target_ids(active.id);
 
+        let mut dirty = BTreeSet::new();
         match hold {
             VisualHold::RotateZ {
                 origin,
@@ -1567,9 +1575,10 @@ impl Editor {
                     angle = visual_tool::snap_angle(angle);
                 }
                 let value = visual_tool::format_angle(visual_tool::normalize_angle(angle));
-                for cue in &mut self.cues {
+                for (index, cue) in self.cues.iter_mut().enumerate() {
                     if targets.contains(&cue.id) {
                         visual_tool::set_override(cue, "\\frz", &value);
+                        dirty.insert(index);
                     }
                 }
             }
@@ -1593,10 +1602,11 @@ impl Editor {
                 }
                 let x = visual_tool::format_angle(visual_tool::normalize_angle(x));
                 let y = visual_tool::format_angle(visual_tool::normalize_angle(y));
-                for cue in &mut self.cues {
+                for (index, cue) in self.cues.iter_mut().enumerate() {
                     if targets.contains(&cue.id) {
                         visual_tool::set_override(cue, "\\frx", &x);
                         visual_tool::set_override(cue, "\\fry", &y);
+                        dirty.insert(index);
                     }
                 }
             }
@@ -1614,16 +1624,17 @@ impl Editor {
                 );
                 let x = (scale.x as i32).to_string();
                 let y = (scale.y as i32).to_string();
-                for cue in &mut self.cues {
+                for (index, cue) in self.cues.iter_mut().enumerate() {
                     if targets.contains(&cue.id) {
                         visual_tool::set_override(cue, "\\fscx", &x);
                         visual_tool::set_override(cue, "\\fscy", &y);
+                        dirty.insert(index);
                     }
                 }
             }
         }
 
-        self.refresh_ass_after_visual_edit(cx);
+        self.refresh_ass_after_visual_edit(CueTableDirty::from_indices(dirty), cx);
         cx.notify();
     }
 
@@ -1650,12 +1661,14 @@ impl Editor {
             return;
         };
         let targets = self.visual_target_ids(active.id);
-        for cue in &mut self.cues {
+        let mut dirty = BTreeSet::new();
+        for (index, cue) in self.cues.iter_mut().enumerate() {
             if targets.contains(&cue.id) {
                 visual_tool::set_clip(cue, script_rect);
+                dirty.insert(index);
             }
         }
-        self.refresh_ass_after_visual_edit(cx);
+        self.refresh_ass_after_visual_edit(CueTableDirty::from_indices(dirty), cx);
         cx.notify();
     }
 
@@ -1682,21 +1695,21 @@ impl Editor {
         let precise = display.0 > play_res.0 as f32;
         let ids = self.visual_target_ids(active_id);
 
-        let mut changed = false;
-        for cue in &mut self.cues {
+        let mut dirty = BTreeSet::new();
+        for (index, cue) in self.cues.iter_mut().enumerate() {
             if ids.contains(&cue.id) {
                 visual_tool::shift_line(cue, script, styles, delta, precise);
-                changed = true;
+                dirty.insert(index);
             }
         }
-        if changed {
+        if !dirty.is_empty() {
             trace!(
                 "visual tool: positioned {} cue(s) by ({:.1}, {:.1})",
                 ids.len(),
                 delta.x,
                 delta.y
             );
-            self.refresh_ass_after_visual_edit(cx);
+            self.refresh_ass_after_visual_edit(CueTableDirty::from_indices(dirty), cx);
             cx.notify();
         }
     }
@@ -1907,12 +1920,13 @@ impl Editor {
         };
         let cue_id = state.cue_id;
         let empty = state.spline.curves.is_empty();
-        if state.is_clip() {
+        let dirty = if state.is_clip() {
             let Some(active) = self.visual_active_cue() else {
                 return;
             };
             let targets = self.visual_target_ids(active.id);
-            for cue in &mut self.cues {
+            let mut dirty = BTreeSet::new();
+            for (index, cue) in self.cues.iter_mut().enumerate() {
                 if !targets.contains(&cue.id) {
                     continue;
                 }
@@ -1921,29 +1935,33 @@ impl Editor {
                 } else {
                     vector_clip::save(cue, state, script, display);
                 }
+                dirty.insert(index);
             }
+            CueTableDirty::from_indices(dirty)
         } else {
             if empty {
                 self.drawing_guides.remove(&cue_id);
             }
-            if let Some(cue) = self.cues.iter_mut().find(|cue| cue.id == cue_id) {
+            if let Some(index) = self.cue_index_by_id(cue_id) {
+                let cue = &mut self.cues[index];
                 if empty {
                     vector_draw::clear(cue);
                 } else {
                     vector_draw::save(cue, state);
                 }
+                CueTableDirty::index(index)
+            } else {
+                CueTableDirty::Clean
             }
-        }
+        };
         if let Some(text) = self
-            .cues
-            .iter()
-            .find(|cue| cue.id == cue_id)
-            .map(|cue| cue.translation.clone())
+            .cue_index_by_id(cue_id)
+            .map(|index| self.cues[index].translation.clone())
             && let Some(state) = self.vector_shape.as_mut()
         {
             state.text = text;
         }
-        self.refresh_ass_after_visual_edit(cx);
+        self.refresh_ass_after_visual_edit(dirty, cx);
         cx.notify();
     }
 

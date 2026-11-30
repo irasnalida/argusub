@@ -1,14 +1,13 @@
 //! ASS script generation and publishing to the video surface.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use gpui_kit::Context;
 
 use crate::ass::{self, AssStyleSet, ResampleSettings, rename_style_in_text, resample};
 use crate::trace::trace;
 
-use crate::editor::AssLoadState;
-use crate::editor::Editor;
+use crate::editor::{AssLoadState, CueTableDirty, Editor};
 
 impl Editor {
     pub(in crate::editor) fn publish_visible_ass_at(&mut self, time_ms: u64) -> bool {
@@ -72,9 +71,13 @@ impl Editor {
     ///
     /// The track is marked stale even when nothing visible changed, so a later
     /// seek rebuilds from the cue model instead of trusting the old track.
-    pub(in crate::editor) fn refresh_ass_after_edit(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn refresh_ass_after_edit(
+        &mut self,
+        dirty: CueTableDirty,
+        cx: &mut Context<Self>,
+    ) {
         self.modified = true;
-        self.cue_table_rows_dirty = true;
+        self.cue_table_dirty.merge(dirty);
         self.cues_bi_sorted.set(None);
         // Everything downstream rebuilds from the cue model on the next seek.
         self.ass_full_text = None;
@@ -103,9 +106,13 @@ impl Editor {
 
     /// Publishes a visual tool's tag changes and reloads the cue editor so its
     /// text shows the new overrides.
-    pub(in crate::editor) fn refresh_ass_after_visual_edit(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn refresh_ass_after_visual_edit(
+        &mut self,
+        dirty: CueTableDirty,
+        cx: &mut Context<Self>,
+    ) {
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(dirty, cx);
     }
 
     /// Applies a rewritten `[V4+ Styles]` block, optionally renaming a style in the cues.
@@ -125,22 +132,47 @@ impl Editor {
             builder.set_styles(styles);
         }
 
-        if let Some((old, new)) = rename {
-            for cue in &mut self.cues {
+        let dirty = if let Some((old, new)) = rename {
+            let mut indices = BTreeSet::new();
+            for (index, cue) in self.cues.iter_mut().enumerate() {
+                let mut changed = false;
                 if cue.style.eq_ignore_ascii_case(&old) {
                     cue.style = new.clone();
+                    changed = true;
                 }
-                cue.text = rename_style_in_text(&cue.text, &old, &new);
-                cue.translation = rename_style_in_text(&cue.translation, &old, &new);
-                cue.prefix = rename_style_in_text(&cue.prefix, &old, &new);
+                let next_text = rename_style_in_text(&cue.text, &old, &new);
+                if next_text != cue.text {
+                    cue.text = next_text;
+                    changed = true;
+                }
+                let next_translation = rename_style_in_text(&cue.translation, &old, &new);
+                if next_translation != cue.translation {
+                    cue.translation = next_translation;
+                    changed = true;
+                }
+                let next_prefix = rename_style_in_text(&cue.prefix, &old, &new);
+                if next_prefix != cue.prefix {
+                    cue.prefix = next_prefix;
+                    changed = true;
+                }
                 if let Some(meta) = &mut cue.ass {
-                    meta.body = rename_style_in_text(&meta.body, &old, &new);
+                    let next_body = rename_style_in_text(&meta.body, &old, &new);
+                    if next_body != meta.body {
+                        meta.body = next_body;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    indices.insert(index);
                 }
             }
-        }
+            CueTableDirty::from_indices(indices)
+        } else {
+            CueTableDirty::Clean
+        };
 
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(dirty, cx);
         trace!("style: applied {} style(s)", styles.styles.len());
         cx.notify();
     }
@@ -164,7 +196,7 @@ impl Editor {
         // at the video size, which would throw the new styles away.
         self.ass_generated = false;
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit(cx);
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
         self.status = format!(
             "Resampled subtitles to {}x{}",
             report.destination.0, report.destination.1
