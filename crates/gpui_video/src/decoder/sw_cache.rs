@@ -452,12 +452,12 @@ impl SwCacheEngine {
     }
 
     fn update_stats(&self, shared: &Shared) {
-        shared
-            .cache_frames
-            .store(self.cache.len(), Ordering::Relaxed);
-        shared
-            .cache_bytes
-            .store(self.cache_bytes, Ordering::Relaxed);
+        let frames = self.cache.len();
+        let prev_frames = shared.cache_frames.swap(frames, Ordering::Relaxed);
+        let prev_bytes = shared.cache_bytes.swap(self.cache_bytes, Ordering::Relaxed);
+        if prev_frames != frames || prev_bytes != self.cache_bytes {
+            shared.notify();
+        }
     }
 }
 

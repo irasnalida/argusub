@@ -30,6 +30,8 @@ mod decoder;
 #[cfg(target_os = "windows")]
 mod hw;
 #[cfg(target_os = "windows")]
+mod notify;
+#[cfg(target_os = "windows")]
 mod overlay_gpu;
 #[cfg(target_os = "windows")]
 mod render;
@@ -44,5 +46,7 @@ pub use decoder::CacheStats;
 pub use decoder::ColorInfo;
 #[cfg(target_os = "windows")]
 pub use decoder::{CapturedFrame, capture_frame};
+#[cfg(target_os = "windows")]
+pub use notify::{ChangedFuture, VideoEvents};
 #[cfg(target_os = "windows")]
 pub use surface::{VideoElement, VideoSurface, video};

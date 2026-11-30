@@ -202,7 +202,7 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,overlay\n";
 
     #[test]
     fn warms_up_and_renders_a_script() {
-        let shared = Shared::new((640, 360));
+        let shared = Shared::new((640, 360), None);
         publish(&shared, Some(SCRIPT));
         let mut overlay = SubtitleOverlay::new();
 
@@ -224,7 +224,7 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,overlay\n";
 
     #[test]
     fn clearing_the_script_removes_the_overlay() {
-        let shared = Shared::new((640, 360));
+        let shared = Shared::new((640, 360), None);
         publish(&shared, Some(SCRIPT));
         let mut overlay = SubtitleOverlay::new();
 

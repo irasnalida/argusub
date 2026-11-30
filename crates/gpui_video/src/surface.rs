@@ -22,6 +22,7 @@ use windows::{
 
 use crate::{
     decoder::{self, CacheStats, Command, Shared},
+    notify::{Notifier, VideoEvents},
     render::Renderer,
 };
 
@@ -40,9 +41,18 @@ pub struct VideoSurface(Rc<Inner>);
 
 struct Inner {
     surface: WindowCompositionSurface,
+    /// Shared across `reopen` so active [`VideoEvents`] listeners stay wired
+    /// across video switches without re-subscribing.
+    notifier: Arc<Notifier>,
     /// Replaced in place by `reopen`, so every clone keeps pointing at the
     /// current decoder session.
     playback: RefCell<Playback>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.notifier.close();
+    }
 }
 
 impl Inner {
@@ -61,9 +71,14 @@ struct Playback {
 }
 
 impl Playback {
-    fn into_surface(self, surface: WindowCompositionSurface) -> VideoSurface {
+    fn into_surface(
+        self,
+        surface: WindowCompositionSurface,
+        notifier: Arc<Notifier>,
+    ) -> VideoSurface {
         VideoSurface(Rc::new(Inner {
             surface,
+            notifier,
             playback: RefCell::new(self),
         }))
     }
@@ -94,8 +109,9 @@ impl VideoSurface {
     fn open_with(window: &Window, path: impl Into<PathBuf>, autoplay: bool) -> Result<Self> {
         let composition = window.enable_window_composition()?;
         let surface = composition.create_native_surface()?;
-        match Self::attach(&surface, path, autoplay) {
-            Ok(playback) => Ok(playback.into_surface(surface)),
+        let notifier = Arc::new(Notifier::new());
+        match Self::attach(&surface, path, autoplay, notifier.clone()) {
+            Ok(playback) => Ok(playback.into_surface(surface, notifier)),
             Err(error) => {
                 composition.remove_surface(surface.id()).ok();
                 Err(error)
@@ -119,30 +135,39 @@ impl VideoSurface {
     /// swap chain. The returned surface shares this one's playback.
     pub fn reopen(&self, path: impl Into<PathBuf>, autoplay: bool) -> Result<Self> {
         let path = path.into();
-        let mut playback = self.0.playback.borrow_mut();
-        if playback.thread.is_none() {
-            return Err(anyhow!("the video thread is not running"));
+        {
+            let mut playback = self.0.playback.borrow_mut();
+            if playback.thread.is_none() {
+                return Err(anyhow!("the video thread is not running"));
+            }
+
+            playback.shared.stop.store(true, Ordering::Relaxed);
+            playback.commands.send(Command::Stop).ok();
+            let renderer = playback
+                .thread
+                .take()
+                .expect("checked above")
+                .join()
+                .map_err(|_| anyhow!("the video thread panicked"))?;
+
+            let size = match playback.shared.display_size() {
+                (0, 0) => INITIAL_SIZE,
+                size => size,
+            };
+            let shared = Arc::new(Shared::new(size, Some(self.0.notifier.clone())));
+            let (commands, thread) = Self::spawn_session(path, renderer, shared.clone(), autoplay)?;
+            playback.shared = shared;
+            playback.commands = commands;
+            playback.thread = Some(thread);
         }
-
-        playback.shared.stop.store(true, Ordering::Relaxed);
-        playback.commands.send(Command::Stop).ok();
-        let renderer = playback
-            .thread
-            .take()
-            .expect("checked above")
-            .join()
-            .map_err(|_| anyhow!("the video thread panicked"))?;
-
-        let size = match playback.shared.display_size() {
-            (0, 0) => INITIAL_SIZE,
-            size => size,
-        };
-        let shared = Arc::new(Shared::new(size));
-        let (commands, thread) = Self::spawn_session(path, renderer, shared.clone(), autoplay)?;
-        playback.shared = shared;
-        playback.commands = commands;
-        playback.thread = Some(thread);
+        self.0.notifier.notify();
         Ok(VideoSurface(self.0.clone()))
+    }
+
+    /// Returns an async event stream that resolves whenever playback state,
+    /// stream metadata, presented frame, cache stats, or error status changes.
+    pub fn events(&self) -> VideoEvents {
+        VideoEvents::new(self.0.notifier.clone())
     }
 
     /// Starts a decoder session and returns its command sender and thread. The
@@ -166,11 +191,12 @@ impl VideoSurface {
         surface: &WindowCompositionSurface,
         path: impl Into<PathBuf>,
         autoplay: bool,
+        notifier: Arc<Notifier>,
     ) -> Result<Playback> {
         let path = path.into();
         let renderer = Renderer::new(INITIAL_SIZE.0, INITIAL_SIZE.1)?;
         let swap_chain = renderer.swap_chain().clone();
-        let shared = Arc::new(Shared::new(INITIAL_SIZE));
+        let shared = Arc::new(Shared::new(INITIAL_SIZE, Some(notifier)));
         let (commands, thread) = Self::spawn_session(path, renderer, shared.clone(), autoplay)?;
 
         let attached = (|| -> Result<()> {
@@ -367,6 +393,7 @@ impl VideoSurface {
     pub fn close(&self, window: &Window) -> Result<()> {
         self.0.shared().stop.store(true, Ordering::Relaxed);
         self.send(Command::Stop);
+        self.0.notifier.close();
         window
             .enable_window_composition()?
             .remove_surface(self.0.surface.id())

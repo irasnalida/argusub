@@ -92,6 +92,7 @@ impl Editor {
             self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
             self.sync_active_cue(cx);
             self.sync_playhead(cx);
+            self.sync_ass();
             return;
         }
 
@@ -102,6 +103,7 @@ impl Editor {
         }
         self.sync_active_cue(cx);
         self.sync_playhead(cx);
+        self.sync_ass();
     }
 
     /// Publishes a visual tool's tag changes and reloads the cue editor so its
@@ -257,6 +259,7 @@ impl Editor {
 
     /// Hands the current script to the video surface, which owns the renderer.
     pub(in crate::editor) fn sync_ass(&mut self) {
+        let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
         // A generated script's PlayRes has to match the video, which is unknown
         // until the decoder has parsed the stream.
         if self.ass_generated

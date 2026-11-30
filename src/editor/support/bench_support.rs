@@ -33,8 +33,8 @@ impl Editor {
         })
     }
 
-    /// Freezes the background UI ticker and prepares the editor for a synthetic
-    /// frame loop (`idle`, `notify`, `playhead`, `hover`, or `edit`).
+    /// Freezes the background video listener and prepares the editor for a
+    /// synthetic frame loop (`idle`, `notify`, `playhead`, `hover`, or `edit`).
     pub(crate) fn bench_prepare_synthetic(&mut self, cx: &mut Context<Self>) {
         self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
         if let Some(player) = &self.player
@@ -49,7 +49,7 @@ impl Editor {
     }
 
     /// Advances the playback clock by one synthetic frame using the same
-    /// invalidation path as the real UI ticker.
+    /// invalidation path as the real video listener.
     pub(crate) fn bench_step_playhead(&mut self, step: usize, cx: &mut Context<Self>) {
         let fps = self
             .player
@@ -112,10 +112,7 @@ impl Editor {
             self.sync_vector_shape();
             self.sync_visual_overlay_now(cx);
         }
-        {
-            let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
-            self.sync_ass();
-        }
+        self.sync_ass();
     }
 
     /// Mutates one cue's translation text and marks that row dirty, simulating
@@ -137,10 +134,6 @@ impl Editor {
         self.anchor_id = Some(cue.id);
         self.anchor_index.set(Some(index));
         self.refresh_ass_after_visual_edit(CueTableDirty::index(index), cx);
-        {
-            let _bench = crate::bench::timer(crate::bench::Stat::SyncAssTime);
-            self.sync_ass();
-        }
         cx.notify();
     }
 

@@ -36,6 +36,7 @@ use parking_lot::Mutex;
 use crate::subtitle_overlay::SubtitleOverlay;
 use crate::{
     audio::AudioPlayer,
+    notify::Notifier,
     overlay_gpu::OverlayFrame,
     render::{Colors, Matrix, Renderer},
 };
@@ -84,7 +85,7 @@ pub fn capture_frame(path: &Path, at_ms: u64) -> Result<CapturedFrame> {
     let target_us = (at_ms as i64).saturating_mul(1_000);
     let frame_index =
         pts_us_to_frame(target_us, engine.fps).min(engine.frame_count.saturating_sub(1));
-    let shared = Shared::new((0, 0));
+    let shared = Shared::new((0, 0), None);
     let frame = engine
         .get_or_decode_frame(frame_index, &shared)?
         .context("the video has no decodable frame")?;
@@ -130,10 +131,11 @@ pub(crate) struct Shared {
     #[cfg(feature = "subtitles")]
     pub(crate) subtitles_gen: AtomicU64,
     pub(crate) error: Mutex<Option<String>>,
+    notifier: Option<Arc<Notifier>>,
 }
 
 impl Shared {
-    pub(crate) fn new(size: (u32, u32)) -> Self {
+    pub(crate) fn new(size: (u32, u32), notifier: Option<Arc<Notifier>>) -> Self {
         Self {
             stop: AtomicBool::new(false),
             playing: AtomicBool::new(false),
@@ -162,6 +164,13 @@ impl Shared {
             #[cfg(feature = "subtitles")]
             subtitles_gen: AtomicU64::new(0),
             error: Mutex::new(None),
+            notifier,
+        }
+    }
+
+    pub(crate) fn notify(&self) {
+        if let Some(notifier) = &self.notifier {
+            notifier.notify();
         }
     }
 
@@ -221,6 +230,7 @@ pub(crate) struct Control {
 impl Control {
     fn apply(&mut self, command: Command, shared: &Shared, fps: f64, frame_count: usize) {
         let max_frame = frame_count.saturating_sub(1);
+        let mut changed = false;
         match command {
             Command::Play => {
                 if !self.playing {
@@ -229,12 +239,14 @@ impl Control {
                     self.ended = false;
                     shared.playing.store(true, Ordering::Relaxed);
                     shared.ended.store(false, Ordering::Relaxed);
+                    changed = true;
                 }
             }
             Command::Pause => {
                 if self.playing {
                     self.playing = false;
                     shared.playing.store(false, Ordering::Relaxed);
+                    changed = true;
                 }
             }
             Command::TogglePlay => {
@@ -245,21 +257,25 @@ impl Control {
                     shared.ended.store(false, Ordering::Relaxed);
                 }
                 shared.playing.store(self.playing, Ordering::Relaxed);
+                changed = true;
             }
             Command::SeekUs(target_us) => {
                 let target_frame = pts_us_to_frame(target_us.max(0), fps).min(max_frame);
                 self.seek_to(target_frame, shared, fps);
+                changed = true;
             }
             Command::SeekFrame(frame) => {
                 self.playing = false;
                 shared.playing.store(false, Ordering::Relaxed);
                 self.seek_to(frame.min(max_frame), shared, fps);
+                changed = true;
             }
             Command::StepFrames(delta) => {
                 self.playing = false;
                 shared.playing.store(false, Ordering::Relaxed);
                 let next = (self.current_frame as isize + delta).max(0) as usize;
                 self.seek_to(next.min(max_frame), shared, fps);
+                changed = true;
             }
             Command::SetLooping(looping) => {
                 self.looping = looping;
@@ -274,6 +290,9 @@ impl Control {
             Command::Stop => {
                 self.stop = true;
             }
+        }
+        if changed {
+            shared.notify();
         }
     }
 
@@ -308,12 +327,14 @@ pub(crate) fn run(
         fail(&shared, format!("{error:#}"));
     }
     shared.playing.store(false, Ordering::Relaxed);
+    shared.notify();
     renderer
 }
 
 fn fail(shared: &Shared, message: String) {
     log::error!("video playback failed: {message}");
     *shared.error.lock() = Some(message);
+    shared.notify();
 }
 
 fn session(
@@ -402,6 +423,7 @@ fn session(
     shared.scaled_width.store(scaled_width, Ordering::Relaxed);
     shared.scaled_height.store(scaled_height, Ordering::Relaxed);
     sw_engine.update_display_box(display_box, shared);
+    shared.notify();
 
     let mut presenter = FramePresenter::default();
     let mut anchor: Option<(Instant, i64)> = None;
@@ -426,8 +448,11 @@ fn session(
         let size = shared.display_size();
         if size != (0, 0) && size != control.display_box {
             control.display_box = size;
-            if sw_engine.update_display_box(size, shared) && !control.playing {
-                control.presented_frame = None;
+            if sw_engine.update_display_box(size, shared) {
+                shared.notify();
+                if !control.playing {
+                    control.presented_frame = None;
+                }
             }
         }
 
@@ -479,6 +504,7 @@ fn session(
                         .current_frame
                         .store(cached.frame_index, Ordering::Relaxed);
                     control.presented_frame = Some(cached.frame_index);
+                    shared.notify();
                 }
                 // Still drain commands so rapid stepping stays responsive.
                 while let Ok(command) = commands.try_recv() {
@@ -579,11 +605,13 @@ fn session(
                         control.presented_frame = Some(frame_idx);
                         shared.current_frame.store(frame_idx, Ordering::Relaxed);
                         shared.position_us.store(pts_us, Ordering::Relaxed);
+                        shared.notify();
                     }
                     timing::Wait::Late => {
                         control.current_frame = frame_idx;
                         shared.current_frame.store(frame_idx, Ordering::Relaxed);
                         shared.position_us.store(pts_us, Ordering::Relaxed);
+                        shared.notify();
                     }
                     timing::Wait::Interrupted => {}
                 }
@@ -603,6 +631,7 @@ fn session(
                     }
                     shared.playing.store(false, Ordering::Relaxed);
                     shared.ended.store(true, Ordering::Relaxed);
+                    shared.notify();
                 }
             }
         }
@@ -748,7 +777,7 @@ mod tests {
 
     #[test]
     fn subtitle_change_invalidates_a_paused_frame() {
-        let shared = Shared::new((640, 360));
+        let shared = Shared::new((640, 360), None);
 
         let mut paused = control(false);
         paused.apply(Command::SubtitlesChanged, &shared, 25.0, 100);

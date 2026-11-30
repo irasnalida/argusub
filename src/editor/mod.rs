@@ -243,8 +243,8 @@ pub struct Editor {
     /// open just to its left.
     cue_editor_bounds: Arc<Mutex<Bounds<Pixels>>>,
     play_ticker_gen: u64,
-    /// End of the line "play current line" is playing, in milliseconds. The UI
-    /// ticker pauses once the clock passes it; any manual transport clears it.
+    /// End of the line "play current line" is playing, in milliseconds. The
+    /// video listener pauses once the clock passes it; any manual transport clears it.
     play_until_ms: Option<u64>,
     /// Whether the playhead has reached the requested line since arming the
     /// stop above, so a seek from beyond the line cannot trip it immediately.
@@ -769,7 +769,7 @@ impl Editor {
                 // Keep the loaded subtitle, but the new surface has to be given
                 // its script on the next render.
                 self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-                self.start_ui_ticker(cx);
+                self.start_video_listener(cx);
 
                 // A sibling subtitle is a convenience only when no document is
                 // open; opening a video never replaces the current subtitles.
@@ -801,6 +801,7 @@ impl Editor {
                 self.sync_active_cue(cx);
                 self.sync_playhead(cx);
                 self.load_cue_editor(window, cx);
+                self.sync_ass();
                 self.notify_style_manager(cx);
             }
             Err(error) => {
@@ -882,6 +883,7 @@ impl Editor {
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
         self.sync_playhead(cx);
+        self.sync_ass();
         self.notify_style_manager(cx);
         cx.notify();
     }
@@ -930,6 +932,7 @@ impl Editor {
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
         self.sync_playhead(cx);
+        self.sync_ass();
         self.notify_style_manager(cx);
         cx.notify();
     }
@@ -984,7 +987,7 @@ impl Render for Editor {
             self.sync_video_zoom_dropdown(layout.table_h < 240.0, cx);
         }
 
-        // The video surface's subtitle script is kept current by the ticker;
+        // The video surface's subtitle script is kept current by video events and edits;
         // these syncs only run when the editor itself renders.
         {
             let _bench = crate::bench::timer(crate::bench::Stat::SyncVectorShapeTime);

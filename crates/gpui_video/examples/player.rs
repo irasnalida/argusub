@@ -104,14 +104,9 @@ mod player {
                     let video = VideoSurface::open(window, &path)
                         .expect("failed to open the video; is FFmpeg able to read the file?");
                     cx.new(|cx| {
-                        // The decoding mode is only known once the first frame
-                        // arrives, and nothing notifies the view about it, so
-                        // refresh the status line now and then.
+                        let mut events = video.events();
                         cx.spawn(async move |this, cx| {
-                            loop {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(500))
-                                    .await;
+                            while events.changed().await {
                                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                                     break;
                                 }
