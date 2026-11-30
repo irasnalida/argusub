@@ -150,7 +150,6 @@ struct OverlayHover {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct VisualOverlayState {
     hover: OverlayHover,
-    stamp: Option<VisualOverlayStamp>,
     scene: VisualOverlayScene,
 }
 
@@ -160,14 +159,12 @@ impl VisualOverlayState {
     /// during an interaction / hover-dependent vector mode.
     fn apply_sync(
         &mut self,
-        stamp: VisualOverlayStamp,
         next_scene: VisualOverlayScene,
         next_hover: OverlayHover,
         interaction_active: bool,
         hover_dependent_vector: bool,
     ) -> bool {
         let hover_reset = self.hover.reset_gen != next_hover.reset_gen;
-        self.stamp = Some(stamp);
         self.hover.reset_gen = next_hover.reset_gen;
 
         let sync_hover = hover_reset
@@ -810,7 +807,6 @@ impl Editor {
 
         self.visual_overlay.update(cx, |overlay, cx| {
             if overlay.state.apply_sync(
-                stamp,
                 next_scene,
                 next_hover,
                 interaction_active,
@@ -3615,21 +3611,6 @@ mod tests {
         assert!(!is_displayed(&cue, 2_001));
     }
 
-    fn test_stamp(active_cue: Option<usize>, hover_reset_gen: u64) -> VisualOverlayStamp {
-        VisualOverlayStamp {
-            script_gen: 1,
-            active_cue,
-            anchor_id: None,
-            selected_count: 0,
-            display_bits: (960.0_f32.to_bits(), 540.0_f32.to_bits()),
-            play_res: (1920, 1080),
-            tool: VisualTool::Cross,
-            vector_mode: VectorMode::default(),
-            follow_ms: None,
-            hover_reset_gen,
-        }
-    }
-
     fn test_scene(lines_count: usize, interaction_active: bool) -> VisualOverlayScene {
         let lines = (0..lines_count)
             .map(|i| VisualLine {
@@ -3656,14 +3637,12 @@ mod tests {
                 shift: true,
                 reset_gen: 0,
             },
-            stamp: Some(test_stamp(Some(0), 0)),
             scene: test_scene(1, false),
         };
 
         // Crossing a cue boundary updates the scene while `Editor::visual_hover` is `None`.
         let next_scene = test_scene(0, false);
         let changed = state.apply_sync(
-            test_stamp(Some(1), 0),
             next_scene.clone(),
             OverlayHover {
                 point: None,
@@ -3690,12 +3669,10 @@ mod tests {
                 shift: true,
                 reset_gen: 0,
             },
-            stamp: Some(test_stamp(Some(0), 0)),
             scene: scene.clone(),
         };
 
         let changed = state.apply_sync(
-            test_stamp(Some(0), 1),
             scene,
             OverlayHover {
                 point: None,
@@ -3722,12 +3699,10 @@ mod tests {
                 shift: false,
                 reset_gen: 0,
             },
-            stamp: Some(test_stamp(Some(0), 0)),
             scene: test_scene(1, true),
         };
 
         let changed = state.apply_sync(
-            test_stamp(Some(0), 0),
             test_scene(1, true),
             OverlayHover {
                 point: Some(dragged),
@@ -3743,7 +3718,6 @@ mod tests {
 
         // Hover-dependent vector mode without an `Editor`-side hover must not wipe `overlay.hover`.
         let changed = state.apply_sync(
-            test_stamp(Some(1), 0),
             test_scene(0, false),
             OverlayHover {
                 point: None,
