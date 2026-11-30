@@ -133,7 +133,7 @@ impl Editor {
             state.set_value(new_text.clone(), window, cx);
             state.set_selected_range(range, cx);
         });
-        self.commit_cue_field(menu.field, new_text);
+        self.commit_cue_field(menu.field, new_text, cx);
         self.refocus_cue_editor(menu.field, window, cx);
 
         trace!(

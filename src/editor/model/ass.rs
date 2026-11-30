@@ -1,4 +1,4 @@
-﻿//! ASS script generation and publishing to the video surface.
+//! ASS script generation and publishing to the video surface.
 
 use std::sync::Arc;
 
@@ -72,7 +72,7 @@ impl Editor {
     ///
     /// The track is marked stale even when nothing visible changed, so a later
     /// seek rebuilds from the cue model instead of trusting the old track.
-    pub(in crate::editor) fn refresh_ass_after_edit(&mut self) {
+    pub(in crate::editor) fn refresh_ass_after_edit(&mut self, cx: &mut Context<Self>) {
         self.modified = true;
         self.cue_table_rows_dirty = true;
         self.cues_bi_sorted.set(None);
@@ -87,6 +87,8 @@ impl Editor {
                 self.ass_script = Arc::new(String::new());
             }
             self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+            self.sync_active_cue(cx);
+            self.sync_playhead(cx);
             return;
         }
 
@@ -95,13 +97,15 @@ impl Editor {
         if !self.publish_visible_ass_at(self.current_ms()) {
             self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
         }
+        self.sync_active_cue(cx);
+        self.sync_playhead(cx);
     }
 
     /// Publishes a visual tool's tag changes and reloads the cue editor so its
     /// text shows the new overrides.
-    pub(in crate::editor) fn refresh_ass_after_visual_edit(&mut self) {
+    pub(in crate::editor) fn refresh_ass_after_visual_edit(&mut self, cx: &mut Context<Self>) {
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_edit(cx);
     }
 
     /// Applies a rewritten `[V4+ Styles]` block, optionally renaming a style in the cues.
@@ -136,7 +140,7 @@ impl Editor {
         }
 
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_edit(cx);
         trace!("style: applied {} style(s)", styles.styles.len());
         cx.notify();
     }
@@ -160,7 +164,7 @@ impl Editor {
         // at the video size, which would throw the new styles away.
         self.ass_generated = false;
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_edit(cx);
         self.status = format!(
             "Resampled subtitles to {}x{}",
             report.destination.0, report.destination.1

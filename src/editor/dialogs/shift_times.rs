@@ -505,7 +505,7 @@ impl Editor {
             return Ok(0);
         }
 
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_edit(cx);
         let sign = if settings.delta_ms < 0 { "-" } else { "+" };
         let magnitude = settings.delta_ms.unsigned_abs();
         self.status = format!(

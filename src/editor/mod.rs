@@ -616,21 +616,16 @@ impl Editor {
     /// Index of the cue containing `ms` (end-exclusive), using binary search
     /// when the cues are bi-sorted.
     pub(in crate::editor) fn active_cue_at(&self, ms: u64) -> Option<usize> {
-        if self.cues_are_bi_sorted() {
-            let mut scanned = 0u64;
-            let upper = self.cues.partition_point(|cue| {
-                scanned += 1;
-                cue.start_ms <= ms
-            });
-            let lower = self.cues[..upper].partition_point(|cue| {
-                scanned += 1;
-                cue.end_ms <= ms
-            });
-            crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
-            (lower < upper).then_some(lower)
-        } else {
-            active_cue(&self.cues, ms)
-        }
+        active_cue_in(&self.cues, self.cues_are_bi_sorted(), ms)
+    }
+
+    /// Recomputes the active cue under `self.current_ms()` and publishes any
+    /// index change to `self.active_cue` and `self.last_active_cue`.
+    pub(in crate::editor) fn sync_active_cue(&self, cx: &mut Context<Self>) -> bool {
+        let active = self.active_cue_at(self.current_ms());
+        self.last_active_cue.set(active);
+        self.active_cue
+            .update(cx, |active_cue, cx| active_cue.set(active, cx))
     }
 
     pub(in crate::editor) fn sync_workspace_layout(&self, cx: &mut Context<Self>) {
@@ -789,6 +784,8 @@ impl Editor {
                     self.ass_last_visible_text = None;
                     self.ass_rendered_at = None;
                 }
+                self.sync_active_cue(cx);
+                self.sync_playhead(cx);
                 self.load_cue_editor(window, cx);
                 self.notify_style_manager(cx);
             }
@@ -865,10 +862,7 @@ impl Editor {
                 self.status = format!("Error opening subtitles: {error:#}").into();
             }
         }
-        let active = self.active_cue_at(self.current_ms());
-        self.last_active_cue.set(active);
-        self.active_cue
-            .update(cx, |active_cue, cx| active_cue.set(active, cx));
+        self.sync_active_cue(cx);
         // The cue the editor pointed at may be gone, or its id may now name a
         // different cue, so always reload.
         self.cue_editor_loaded = None;
@@ -918,10 +912,7 @@ impl Editor {
         self.ass_rendered_at = None;
         self.ass_load_state = AssLoadState::Full;
         self.status = "New subtitle file".into();
-        let active = self.active_cue_at(self.current_ms());
-        self.last_active_cue.set(active);
-        self.active_cue
-            .update(cx, |active_cue, cx| active_cue.set(active, cx));
+        self.sync_active_cue(cx);
         self.cue_editor_loaded = None;
         self.load_cue_editor(window, cx);
         self.sync_playhead(cx);
@@ -1113,6 +1104,24 @@ impl Render for Editor {
     }
 }
 
+fn active_cue_in(cues: &[Cue], bi_sorted: bool, ms: u64) -> Option<usize> {
+    if bi_sorted {
+        let mut scanned = 0u64;
+        let upper = cues.partition_point(|cue| {
+            scanned += 1;
+            cue.start_ms <= ms
+        });
+        let lower = cues[..upper].partition_point(|cue| {
+            scanned += 1;
+            cue.end_ms <= ms
+        });
+        crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
+        (lower < upper).then_some(lower)
+    } else {
+        active_cue(cues, ms)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1147,5 +1156,34 @@ fontname: test.ttf
         assert!(!loaded.script.contains("<tr>"));
         // The first script still carries the tail so libass can extract fonts.
         assert!(loaded.script.contains("[Fonts]"));
+    }
+
+    #[test]
+    fn active_cue_updates_when_timings_or_order_change() {
+        let mut cues = vec![
+            Cue::new(1, 0, 2_000, "first"),
+            Cue::new(2, 2_000, 4_000, "second"),
+        ];
+        assert_eq!(active_cue_in(&cues, true, 0), Some(0));
+
+        // Shortening the active cue to 0..0 while paused at t = 0 leaves no active row.
+        cues[0].end_ms = 0;
+        let bi_sorted = cues
+            .windows(2)
+            .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
+        assert!(bi_sorted);
+        assert_eq!(active_cue_in(&cues, bi_sorted, 0), None);
+
+        // Moving an active cue down breaks bi-sorted order; linear scan finds its new index.
+        let mut reordered = vec![
+            Cue::new(1, 0, 2_000, "first"),
+            Cue::new(2, 2_000, 4_000, "second"),
+        ];
+        reordered.swap(0, 1);
+        let bi_sorted = reordered
+            .windows(2)
+            .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
+        assert!(!bi_sorted);
+        assert_eq!(active_cue_in(&reordered, bi_sorted, 0), Some(1));
     }
 }

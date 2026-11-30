@@ -126,7 +126,7 @@ impl Editor {
                 self.selected_ids.insert(id);
                 self.anchor_id = Some(id);
                 self.cue_editor_stale = true;
-                self.refresh_ass_after_edit();
+                self.refresh_ass_after_edit(cx);
                 id
             }
         };
@@ -186,7 +186,7 @@ impl Editor {
                 }
                 self.status = "OCR complete".into();
                 self.cue_editor_stale = true;
-                self.refresh_ass_after_edit();
+                self.refresh_ass_after_edit(cx);
             }
             Ok(_) => {
                 if is_new {
@@ -194,7 +194,7 @@ impl Editor {
                     self.fix_ocr_selection(index);
                 }
                 self.status = "OCR found no text".into();
-                self.refresh_ass_after_edit();
+                self.refresh_ass_after_edit(cx);
             }
             Err(error) => {
                 if is_new {
@@ -202,7 +202,7 @@ impl Editor {
                     self.fix_ocr_selection(index);
                 }
                 self.status = format!("OCR error: {error:#}").into();
-                self.refresh_ass_after_edit();
+                self.refresh_ass_after_edit(cx);
             }
         }
         cx.notify();

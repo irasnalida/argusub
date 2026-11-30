@@ -917,7 +917,7 @@ impl Editor {
         }
         if changed {
             trace!("style: set {} cue(s) to \"{}\"", ids.len(), name);
-            self.refresh_ass_after_edit();
+            self.refresh_ass_after_edit(cx);
             cx.notify();
         }
     }
@@ -1037,11 +1037,11 @@ impl Editor {
             state.set_selected_range(range, cx);
             state.focus(window, cx);
         });
-        self.commit_cue_text(text);
+        self.commit_cue_text(text, cx);
         cx.notify();
     }
 
-    fn commit_cue_text(&mut self, text: String) {
+    fn commit_cue_text(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(anchor) = self.anchor_id else {
             return;
         };
@@ -1058,7 +1058,7 @@ impl Editor {
             }
         };
         if changed {
-            self.refresh_ass_after_edit();
+            self.refresh_ass_after_edit(cx);
         }
     }
 

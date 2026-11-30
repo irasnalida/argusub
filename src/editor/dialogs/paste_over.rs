@@ -682,7 +682,7 @@ impl Editor {
         }
 
         self.cue_editor_stale = true;
-        self.refresh_ass_after_edit();
+        self.refresh_ass_after_edit(cx);
         self.status = format!("Pasted over {changed} line(s)").into();
         cx.notify();
         Ok(changed)

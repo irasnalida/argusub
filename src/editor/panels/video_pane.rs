@@ -1302,7 +1302,7 @@ impl Editor {
             self.commit_vector_shape(cx);
         }
         if origin_changed {
-            self.refresh_ass_after_visual_edit();
+            self.refresh_ass_after_visual_edit(cx);
         }
         cx.notify();
     }
@@ -1536,7 +1536,7 @@ impl Editor {
 
         drag.moved = true;
         self.visual_drag = Some(drag);
-        self.refresh_ass_after_visual_edit();
+        self.refresh_ass_after_visual_edit(cx);
         cx.notify();
     }
 
@@ -1623,7 +1623,7 @@ impl Editor {
             }
         }
 
-        self.refresh_ass_after_visual_edit();
+        self.refresh_ass_after_visual_edit(cx);
         cx.notify();
     }
 
@@ -1655,7 +1655,7 @@ impl Editor {
                 visual_tool::set_clip(cue, script_rect);
             }
         }
-        self.refresh_ass_after_visual_edit();
+        self.refresh_ass_after_visual_edit(cx);
         cx.notify();
     }
 
@@ -1696,7 +1696,7 @@ impl Editor {
                 delta.x,
                 delta.y
             );
-            self.refresh_ass_after_visual_edit();
+            self.refresh_ass_after_visual_edit(cx);
             cx.notify();
         }
     }
@@ -1943,7 +1943,7 @@ impl Editor {
         {
             state.text = text;
         }
-        self.refresh_ass_after_visual_edit();
+        self.refresh_ass_after_visual_edit(cx);
         cx.notify();
     }
 

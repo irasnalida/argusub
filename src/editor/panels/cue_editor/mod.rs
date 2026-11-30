@@ -138,12 +138,17 @@ impl Editor {
         }
         let summary = excerpt(&text);
         trace!("edit: cue {} {} \"{}\"", anchor, field.label(), summary);
-        self.commit_cue_field(field, text);
+        self.commit_cue_field(field, text, cx);
         cx.notify();
     }
 
     /// Writes one field back to the anchor cue and refreshes the overlay.
-    pub(in crate::editor) fn commit_cue_field(&mut self, field: CueField, text: String) {
+    pub(in crate::editor) fn commit_cue_field(
+        &mut self,
+        field: CueField,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         let Some(anchor) = self.anchor_id else {
             return;
         };
@@ -159,7 +164,7 @@ impl Editor {
             }
         };
         if changed {
-            self.refresh_ass_after_edit();
+            self.refresh_ass_after_edit(cx);
         }
     }
 
