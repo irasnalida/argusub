@@ -459,7 +459,7 @@ impl Editor {
 
         div()
             .w_full()
-            .h(px(layout.video.1))
+            .h(px(layout.visible_video_h))
             .flex_none()
             .flex()
             .overflow_hidden()
@@ -3501,9 +3501,11 @@ mod tests {
         let layout = VideoPaneLayout::new(view(1280., 820.), Some((960., 408.)));
         assert_eq!(layout.pane_w, 1000.);
 
-        // It clamps oversized videos so the cue editor keeps its minimum width.
+        // Oversized videos keep their fixed size while the pane column caps so the
+        // cue editor keeps its minimum width (MIN_CUE_EDITOR_W).
         let layout = VideoPaneLayout::new(view(900., 560.), Some((1920., 816.)));
-        assert_eq!(layout.pane_w, 620.);
+        assert_eq!(layout.video, (1920., 816.));
+        assert_eq!(layout.pane_w, 900.);
     }
 
     #[test]
@@ -3511,10 +3513,15 @@ mod tests {
         let layout = VideoPaneLayout::new(view(1280., 820.), Some((960., 410.)));
         // 820 - (32 + 30 + 25) - 410 - (10 + 32) = 281
         assert_eq!(layout.table_h, 281.);
+        assert_eq!(layout.visible_video_h, 410.);
 
-        // Oversized video height is clamped so the table keeps at least MIN_TABLE_H.
-        let clamped = VideoPaneLayout::new(view(1280., 820.), Some((1920., 1080.)));
-        assert!(clamped.table_h >= 150.);
+        // Tall fixed videos shrink the table down to 0 first, then clip vertically
+        // while keeping the fixed video dimensions untouched.
+        let clipped = VideoPaneLayout::new(view(1280., 820.), Some((1920., 1080.)));
+        assert_eq!(clipped.video, (1920., 1080.));
+        assert_eq!(clipped.table_h, 0.);
+        // 820 - (32 + 30 + 25) - (10 + 32) = 691
+        assert_eq!(clipped.visible_video_h, 691.);
     }
 
     #[test]

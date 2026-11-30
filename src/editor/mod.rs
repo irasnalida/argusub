@@ -91,6 +91,7 @@ enum AssLoadState {
 pub(crate) struct PlaybackSlots {
     pub has_video: bool,
     pub video: (f32, f32),
+    pub visible_video_h: f32,
     pub pane_w: f32,
     pub controls_y: f32,
     pub controls_h: f32,
@@ -677,10 +678,12 @@ impl Editor {
             .or_else(|| video_pane::initial_display_size(viewport, state.video_source_size));
         let layout = video_pane::VideoPaneLayout::new(viewport, display_size);
         let controls_h = GLOBAL_H + TRANSPORT_H;
-        let controls_y = (TITLEBAR_H + TOOLBAR_H + layout.video.1).max(TITLEBAR_H + TOOLBAR_H);
+        let controls_y =
+            (TITLEBAR_H + TOOLBAR_H + layout.visible_video_h).max(TITLEBAR_H + TOOLBAR_H);
         PlaybackSlots {
             has_video: state.has_video,
             video: layout.video,
+            visible_video_h: layout.visible_video_h,
             pane_w: layout.pane_w,
             controls_y,
             controls_h,

@@ -63,14 +63,22 @@ impl Render for WorkspaceView {
             .child(controls);
 
         if slots.has_video {
+            let clip_w = (slots.pane_w - TOOLBAR_W).max(0.);
             main_area = main_area.child(
                 div()
                     .absolute()
                     .left(px(TOOLBAR_W))
                     .top(px(TITLEBAR_H + TOOLBAR_H))
-                    .w(px(slots.video.0))
-                    .h(px(slots.video.1))
-                    .child(self.visual_overlay.clone()),
+                    .w(px(clip_w))
+                    .h(px(slots.visible_video_h))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w(px(slots.video.0))
+                            .h(px(slots.video.1))
+                            .flex_none()
+                            .child(self.visual_overlay.clone()),
+                    ),
             );
         }
 
