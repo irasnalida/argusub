@@ -42,7 +42,7 @@ use crate::{
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
-use cue_toolbar::CueColorPopup;
+use cue_toolbar::{CueColorPopup, CueStyleDropdownState};
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
@@ -56,7 +56,8 @@ pub(crate) use panels::playback_controls::PlaybackControlsView;
 pub(crate) use panels::status_bar::StatusView;
 pub(crate) use panels::video_pane::VisualOverlayView;
 use panels::{
-    cue_table::CueTableView, dictionary as dictionary_panel, status_bar::StatusState, video_pane,
+    cue_table::CueTableView, dictionary as dictionary_panel,
+    playback_controls::VideoZoomDropdownState, status_bar::StatusState, video_pane,
 };
 use playhead::{ActiveCue, Playhead, PlayheadState};
 
@@ -138,6 +139,8 @@ pub struct Editor {
     pub(in crate::editor) last_overlay_stamp: Cell<Option<video_pane::VisualOverlayStamp>>,
     pub(in crate::editor) last_table_height_bits: Cell<u32>,
     pub(in crate::editor) last_table_selected: RefCell<BTreeSet<u64>>,
+    pub(in crate::editor) last_video_zoom_state: Cell<VideoZoomDropdownState>,
+    pub(in crate::editor) last_cue_style_state: Cell<CueStyleDropdownState>,
     /// The source editor under the timeline.
     pub(super) cue_source_editor: Entity<EditorState>,
     /// The translation editor under the timeline. Formatting tools target this.
@@ -502,6 +505,8 @@ impl Editor {
             last_overlay_stamp: Cell::new(None),
             last_table_height_bits: Cell::new(0),
             last_table_selected: RefCell::new(BTreeSet::new()),
+            last_video_zoom_state: Cell::new(VideoZoomDropdownState::default()),
+            last_cue_style_state: Cell::new(CueStyleDropdownState::default()),
             cue_source_editor,
             cue_translation_editor,
             cue_editor_loaded: None,

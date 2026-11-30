@@ -33,6 +33,35 @@ enum Glyph {
 /// leaves room for these plus a little breathing space above and below.
 const TRANSPORT_BUTTON: f32 = 22.;
 
+/// Cached values last pushed to (or emitted by) `Editor::video_zoom_dropdown`,
+/// kept on `Editor` so `Editor::render` never calls `dropdown.read(cx)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::editor) struct VideoZoomDropdownState {
+    pub selected: Option<usize>,
+    pub enabled: bool,
+    pub menu_above: bool,
+}
+
+impl Default for VideoZoomDropdownState {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            enabled: true,
+            menu_above: false,
+        }
+    }
+}
+
+impl VideoZoomDropdownState {
+    fn with_user_selection(self, selected: Option<usize>) -> Self {
+        Self { selected, ..self }
+    }
+
+    fn sync_target(self, next: Self) -> Option<Self> {
+        (self != next).then_some(next)
+    }
+}
+
 impl Editor {
     pub(in crate::editor) fn current_ms(&self) -> u64 {
         self.player
@@ -87,6 +116,11 @@ impl Editor {
         change: &DropdownChanged,
         cx: &mut Context<Self>,
     ) {
+        self.last_video_zoom_state.set(
+            self.last_video_zoom_state
+                .get()
+                .with_user_selection(change.selected),
+        );
         let Some(index) = change.selected else {
             return;
         };
@@ -132,17 +166,17 @@ impl Editor {
             let (width, height) = player.video_size();
             width > 0 && height > 0
         });
-        let needs_update = {
-            let dropdown = self.video_zoom_dropdown.read(cx);
-            dropdown.selected() != selected
-                || dropdown.is_enabled() != enabled
-                || dropdown.menu_above() != menu_above
+        let next = VideoZoomDropdownState {
+            selected,
+            enabled,
+            menu_above,
         };
-        if needs_update {
+        if let Some(next) = self.last_video_zoom_state.get().sync_target(next) {
+            self.last_video_zoom_state.set(next);
             self.video_zoom_dropdown.update(cx, |dropdown, cx| {
-                dropdown.set_selected(selected, cx);
-                dropdown.set_enabled(enabled, cx);
-                dropdown.set_menu_above(menu_above, cx);
+                dropdown.set_selected(next.selected, cx);
+                dropdown.set_enabled(next.enabled, cx);
+                dropdown.set_menu_above(next.menu_above, cx);
             });
         }
     }
@@ -773,4 +807,57 @@ fn format_clock(ms: u64) -> String {
     let minutes = (total_seconds / 60) % 60;
     let hours = total_seconds / 3600;
     format!("{hours}:{minutes:02}:{seconds:02}.{millis:03}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VideoZoomDropdownState;
+
+    #[test]
+    fn video_zoom_dropdown_default_matches_dropdown_new() {
+        let state = VideoZoomDropdownState::default();
+        assert_eq!(state.selected, None);
+        assert!(state.enabled);
+        assert!(!state.menu_above);
+    }
+
+    #[test]
+    fn video_zoom_dropdown_sync_target_skips_unchanged_and_tracks_user_selection() {
+        let initial = VideoZoomDropdownState::default();
+        let disabled = VideoZoomDropdownState {
+            selected: None,
+            enabled: false,
+            menu_above: false,
+        };
+        let synced = initial.sync_target(disabled).expect("initial sync needed");
+        assert_eq!(synced, disabled);
+        assert_eq!(synced.sync_target(disabled), None);
+
+        let active = VideoZoomDropdownState {
+            selected: Some(3),
+            enabled: true,
+            menu_above: true,
+        };
+        let synced = synced.sync_target(active).expect("video open sync needed");
+        assert_eq!(synced, active);
+
+        let picked = synced.with_user_selection(Some(5));
+        assert_eq!(
+            picked.sync_target(VideoZoomDropdownState {
+                selected: Some(5),
+                ..active
+            }),
+            None
+        );
+        assert_eq!(
+            picked.sync_target(VideoZoomDropdownState {
+                selected: Some(4),
+                ..active
+            }),
+            Some(VideoZoomDropdownState {
+                selected: Some(4),
+                ..active
+            })
+        );
+    }
 }

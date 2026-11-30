@@ -34,6 +34,33 @@ use crate::editor::tools::cue_tags::{
 /// Height of one control row. The block is two rows tall.
 const ROW_H: f32 = 28.;
 
+/// Cached values last pushed to (or emitted by) `Editor::cue_style_dropdown`,
+/// kept on `Editor` so `Editor::render` never calls `dropdown.read(cx)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::editor) struct CueStyleDropdownState {
+    pub selected: Option<usize>,
+    pub enabled: bool,
+}
+
+impl Default for CueStyleDropdownState {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            enabled: true,
+        }
+    }
+}
+
+impl CueStyleDropdownState {
+    fn with_user_selection(self, selected: Option<usize>) -> Self {
+        Self { selected, ..self }
+    }
+
+    fn sync_target(self, next: Self) -> Option<Self> {
+        (self != next).then_some(next)
+    }
+}
+
 /// The inline toggles, in toolbar order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::editor) enum InlineStyle {
@@ -894,6 +921,11 @@ impl Editor {
         change: &DropdownChanged,
         cx: &mut Context<Self>,
     ) {
+        self.last_cue_style_state.set(
+            self.last_cue_style_state
+                .get()
+                .with_user_selection(change.selected),
+        );
         let Some(index) = change.selected else {
             return;
         };
@@ -1057,9 +1089,6 @@ impl Editor {
 
     /// Keeps the dropdown in step with the script's styles and the anchor cue.
     pub(in crate::editor) fn sync_cue_style_dropdown(&mut self, cx: &mut Context<Self>) {
-        let selected = self
-            .anchor_cue()
-            .and_then(|cue| self.ass_builder.as_ref()?.styles_ref().find(&cue.style));
         let styles = self.ass_builder.as_ref().map(|script| script.styles_ref());
         let enabled = self.anchor_id.is_some() && styles.is_some_and(|set| !set.styles.is_empty());
         let changed = match styles {
@@ -1078,27 +1107,32 @@ impl Editor {
             self.cue_style_names = styles
                 .map(|set| set.names().into_iter().map(str::to_string).collect())
                 .unwrap_or_default();
+        }
+
+        let selected = self
+            .anchor_cue()
+            .and_then(|cue| styles?.find(&cue.style))
+            .filter(|&index| index < self.cue_style_names.len());
+        let next = CueStyleDropdownState { selected, enabled };
+
+        if changed {
             let options = std::sync::Arc::new(
                 self.cue_style_names
                     .iter()
                     .map(|name| SharedString::from(name.clone()))
                     .collect::<Vec<_>>(),
             );
+            self.last_cue_style_state.set(next);
             self.cue_style_dropdown.update(cx, |dropdown, cx| {
-                dropdown.set_options(options, selected, cx);
-                dropdown.set_enabled(enabled, cx);
+                dropdown.set_options(options, next.selected, cx);
+                dropdown.set_enabled(next.enabled, cx);
             });
-        } else {
-            let needs_update = {
-                let dropdown = self.cue_style_dropdown.read(cx);
-                dropdown.selected() != selected || dropdown.is_enabled() != enabled
-            };
-            if needs_update {
-                self.cue_style_dropdown.update(cx, |dropdown, cx| {
-                    dropdown.set_selected(selected, cx);
-                    dropdown.set_enabled(enabled, cx);
-                });
-            }
+        } else if let Some(next) = self.last_cue_style_state.get().sync_target(next) {
+            self.last_cue_style_state.set(next);
+            self.cue_style_dropdown.update(cx, |dropdown, cx| {
+                dropdown.set_selected(next.selected, cx);
+                dropdown.set_enabled(next.enabled, cx);
+            });
         }
     }
 }
@@ -1419,5 +1453,46 @@ mod tests {
         let mut after = OverrideState::new(None);
         after.apply_through(text, 18);
         assert_eq!(after.color(0), cyan);
+    }
+
+    #[test]
+    fn cue_style_dropdown_state_skips_unchanged_and_tracks_user_selection() {
+        let initial = CueStyleDropdownState::default();
+        assert_eq!(initial.selected, None);
+        assert!(initial.enabled);
+
+        let disabled = CueStyleDropdownState {
+            selected: None,
+            enabled: false,
+        };
+        let synced = initial.sync_target(disabled).expect("initial sync needed");
+        assert_eq!(synced, disabled);
+        assert_eq!(synced.sync_target(disabled), None);
+
+        let active = CueStyleDropdownState {
+            selected: Some(0),
+            enabled: true,
+        };
+        let synced = synced.sync_target(active).expect("active sync needed");
+        assert_eq!(synced.sync_target(active), None);
+
+        let picked = synced.with_user_selection(Some(2));
+        assert_eq!(
+            picked.sync_target(CueStyleDropdownState {
+                selected: Some(2),
+                enabled: true,
+            }),
+            None
+        );
+        assert_eq!(
+            picked.sync_target(CueStyleDropdownState {
+                selected: Some(1),
+                enabled: true,
+            }),
+            Some(CueStyleDropdownState {
+                selected: Some(1),
+                enabled: true,
+            })
+        );
     }
 }
