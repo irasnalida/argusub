@@ -47,7 +47,7 @@ use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
 use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
-use model::cue_index::CueTimeIndexCache;
+use model::cue_index::{CueTimeIndexCache, DisplayWindow};
 pub(crate) use model::playhead::{WorkspaceLayout, WorkspaceLayoutState};
 use panels::cue_editor::{
     self, context_menu as cue_context_menu, highlight as ass_highlight, toolbar as cue_toolbar,
@@ -138,6 +138,7 @@ pub struct Editor {
     pub(in crate::editor) last_playhead_state: Cell<PlayheadState>,
     pub(in crate::editor) last_workspace_layout: Cell<WorkspaceLayoutState>,
     pub(in crate::editor) last_status_state: RefCell<StatusState>,
+    pub(in crate::editor) last_overlay_window: Cell<Option<(u64, usize, DisplayWindow)>>,
     pub(in crate::editor) last_overlay_stamp: Cell<Option<video_pane::VisualOverlayStamp>>,
     pub(in crate::editor) last_table_height_bits: Cell<u32>,
     pub(in crate::editor) last_table_selected: RefCell<BTreeSet<u64>>,
@@ -503,6 +504,7 @@ impl Editor {
             last_playhead_state: Cell::new(PlayheadState::default()),
             last_workspace_layout: Cell::new(WorkspaceLayoutState::default()),
             last_status_state: RefCell::new(StatusState::default()),
+            last_overlay_window: Cell::new(None),
             last_overlay_stamp: Cell::new(None),
             last_table_height_bits: Cell::new(0),
             last_table_selected: RefCell::new(BTreeSet::new()),
@@ -639,6 +641,33 @@ impl Editor {
         let scanned = index.collect_at(ms, inclusive_end, &mut out);
         crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
         out
+    }
+
+    /// Maximal `[lo, hi)` playhead window around `ms` across which the set of
+    /// cues displayed on the video does not change, tagged with the index
+    /// generation and cue count it was computed against.
+    pub(in crate::editor) fn overlay_display_window_at(
+        &self,
+        ms: u64,
+    ) -> (u64, usize, DisplayWindow) {
+        let mut cache = self.cue_time_index.borrow_mut();
+        let index = cache.ensure(&self.cues, self.cue_timing_gen);
+        let (window, scanned) = index.display_window_at(ms);
+        crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
+        (self.cue_timing_gen, self.cues.len(), window)
+    }
+
+    /// Whether advancing the playhead to `ms` can change the visual overlay.
+    /// Returns `false` in `O(1)` when `ms` stays inside the cached display
+    /// window for the current `(cue_timing_gen, cues.len())`.
+    pub(in crate::editor) fn overlay_needs_frame_refresh(&self, ms: u64) -> bool {
+        model::playback::should_refresh_overlay_on_frame(
+            self.last_overlay_window.get(),
+            self.cue_timing_gen,
+            self.cues.len(),
+            ms,
+            self.overlay_follows_playhead(),
+        )
     }
 
     /// Recomputes the active cue under `self.current_ms()` and publishes any

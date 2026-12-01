@@ -7,6 +7,24 @@
 
 use crate::subtitles::Cue;
 
+/// Playhead interval `[lo, hi)` across which the set of displayed cues
+/// (`start_ms <= ms && ms <= end_ms`) across the document does not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::editor) struct DisplayWindow {
+    pub lo: u64,
+    pub hi: Option<u64>,
+}
+
+impl DisplayWindow {
+    pub const fn always() -> Self {
+        Self { lo: 0, hi: None }
+    }
+
+    pub fn contains(self, ms: u64) -> bool {
+        ms >= self.lo && self.hi.is_none_or(|hi| ms < hi)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct TimedSpan {
     start_ms: u64,
@@ -17,13 +35,17 @@ struct TimedSpan {
 /// Immutable interval index over a snapshot of `Vec<Cue>`.
 ///
 /// Spans are sorted by `(start_ms, cue_index)` and backed by an iterative
-/// bottom-up segment tree storing the maximum `end_ms` per subtree.
+/// bottom-up segment tree storing the maximum `end_ms` per subtree. Sorted
+/// `starts` and `ends` arrays answer global display-window boundary queries
+/// in `O(log N)` time.
 #[derive(Clone, Debug, Default)]
 pub(in crate::editor) struct CueTimeIndex {
     spans: Vec<TimedSpan>,
     /// Power-of-two leaf capacity; `max_end` has length `2 * cap` when non-empty.
     cap: usize,
     max_end: Vec<u64>,
+    starts: Vec<u64>,
+    ends: Vec<u64>,
 }
 
 impl CueTimeIndex {
@@ -46,9 +68,16 @@ impl CueTimeIndex {
 
         let cap = n.next_power_of_two();
         let mut max_end = vec![0u64; cap * 2];
+        let mut starts = Vec::with_capacity(n);
+        let mut ends = Vec::with_capacity(n);
         for (i, span) in spans.iter().enumerate() {
             max_end[cap + i] = span.end_ms;
+            if span.start_ms <= span.end_ms {
+                starts.push(span.start_ms);
+                ends.push(span.end_ms);
+            }
         }
+        ends.sort_unstable();
         for node in (1..cap).rev() {
             max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
         }
@@ -57,6 +86,8 @@ impl CueTimeIndex {
             spans,
             cap,
             max_end,
+            starts,
+            ends,
         }
     }
 
@@ -143,6 +174,45 @@ impl CueTimeIndex {
         }
         scanned
     }
+
+    /// Maximal `[lo, hi)` playhead window around `ms` across which the set of
+    /// displayed cues (`start_ms <= t && t <= end_ms`) across the whole
+    /// document remains identical.
+    pub fn display_window_at(&self, ms: u64) -> (DisplayWindow, u64) {
+        if self.starts.is_empty() {
+            return (DisplayWindow::always(), 0);
+        }
+        let mut scanned = 0u64;
+        let mut lo = 0u64;
+        let mut hi: Option<u64> = None;
+
+        let s_idx = self.starts.partition_point(|&start| {
+            scanned += 1;
+            start <= ms
+        });
+        if s_idx > 0 {
+            lo = lo.max(self.starts[s_idx - 1]);
+        }
+        if s_idx < self.starts.len() {
+            hi = Some(self.starts[s_idx]);
+        }
+
+        let e_idx = self.ends.partition_point(|&end| {
+            scanned += 1;
+            end < ms
+        });
+        if e_idx > 0 {
+            // `ends[e_idx - 1] < ms`, so `+ 1` is `<= ms` without overflow.
+            lo = lo.max(self.ends[e_idx - 1] + 1);
+        }
+        if e_idx < self.ends.len()
+            && let Some(exit_ms) = self.ends[e_idx].checked_add(1)
+        {
+            hi = Some(hi.map_or(exit_ms, |prev| prev.min(exit_ms)));
+        }
+
+        (DisplayWindow { lo, hi }, scanned)
+    }
 }
 
 /// Lazily rebuilt cache of [`CueTimeIndex`] keyed by `(cue_timing_gen, len)`.
@@ -184,6 +254,7 @@ mod tests {
     fn handles_empty_and_out_of_order_songs_with_overlaps() {
         let empty = CueTimeIndex::build(&[]);
         assert_eq!(empty.first_at(0).0, None);
+        assert_eq!(empty.display_window_at(0).0, DisplayWindow::always());
         let mut out = Vec::new();
         empty.collect_at(0, true, &mut out);
         assert!(out.is_empty());
@@ -263,6 +334,79 @@ mod tests {
             index.collect_at(ms, true, &mut got);
             assert_eq!(got, expected_incl, "collect_at({ms}, true)");
         }
+    }
+
+    #[test]
+    fn display_window_tracks_overlaps_and_end_inclusive_exits() {
+        // Long background sign `0..10_000`, overlapping dialogue `2_000..4_000`,
+        // zero-duration `4_500..4_500`, and inverted `5_000..4_900` (ignored).
+        let mut inverted = cue(4, 5_000, 5_000);
+        inverted.end_ms = 4_900;
+        let cues = vec![
+            cue(1, 0, 10_000),
+            cue(2, 2_000, 4_000),
+            cue(3, 4_500, 4_500),
+            inverted,
+        ];
+        let index = CueTimeIndex::build(&cues);
+
+        assert_eq!(
+            index.display_window_at(0).0,
+            DisplayWindow {
+                lo: 0,
+                hi: Some(2_000)
+            }
+        );
+        // Overlapping cue 2 enters at 2000 and stays displayed through 4000 inclusive.
+        let w_mid = index.display_window_at(2_000).0;
+        assert_eq!(
+            w_mid,
+            DisplayWindow {
+                lo: 2_000,
+                hi: Some(4_001)
+            }
+        );
+        assert!(w_mid.contains(4_000));
+        assert!(!w_mid.contains(4_001));
+
+        // Zero-duration cue 3 is displayed only at t = 4500.
+        assert_eq!(
+            index.display_window_at(4_499).0,
+            DisplayWindow {
+                lo: 4_001,
+                hi: Some(4_500)
+            }
+        );
+        assert_eq!(
+            index.display_window_at(4_500).0,
+            DisplayWindow {
+                lo: 4_500,
+                hi: Some(4_501)
+            }
+        );
+        assert_eq!(
+            index.display_window_at(4_501).0,
+            DisplayWindow {
+                lo: 4_501,
+                hi: Some(10_001)
+            }
+        );
+
+        // At ms = 10_000 cue 1 is still displayed; at 10_001 it exits cleanly.
+        assert_eq!(
+            index.display_window_at(10_000).0,
+            DisplayWindow {
+                lo: 4_501,
+                hi: Some(10_001)
+            }
+        );
+        assert_eq!(
+            index.display_window_at(10_001).0,
+            DisplayWindow {
+                lo: 10_001,
+                hi: None
+            }
+        );
     }
 
     #[test]

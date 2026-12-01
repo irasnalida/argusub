@@ -19,7 +19,7 @@ pub(in crate::editor) use super::video_layout::{
     VIDEO_ZOOM_STEP, VideoPaneLayout, initial_display_size, zoom_at, zoom_index, zoom_labels,
     zoomed_size,
 };
-use crate::editor::CueTableDirty;
+use crate::editor::{CueTableDirty, model::cue_index::DisplayWindow};
 /// Aegisub's default `Colour/Visual Tools/*` colours.
 const VISUAL_LINE_SECONDARY: u32 = 0x6a2013;
 const VISUAL_LINE_PRIMARY: u32 = 0xbb0000;
@@ -89,7 +89,9 @@ struct VectorView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::editor) struct VisualOverlayStamp {
     script_gen: u64,
-    active_cue: Option<usize>,
+    timing_gen: u64,
+    cue_len: usize,
+    display_window: DisplayWindow,
     anchor_id: Option<u64>,
     selected_count: usize,
     display_bits: (u32, u32),
@@ -710,12 +712,17 @@ impl Editor {
             || self.vector_interaction_active();
         let hover_dependent_vector = tool.is_shape_editor()
             && matches!(self.vector_mode, VectorMode::Convert | VectorMode::Insert);
-        let follow_ms =
-            (self.overlay_follows_playhead() || interaction_active).then(|| self.current_ms());
+        let now = self.current_ms();
+        let (timing_gen, cue_len, display_window) = self.overlay_display_window_at(now);
+        self.last_overlay_window
+            .set(Some((timing_gen, cue_len, display_window)));
+        let follow_ms = (self.overlay_follows_playhead() || interaction_active).then_some(now);
         let reset_gen = self.visual_hover_reset_gen;
         let stamp = VisualOverlayStamp {
             script_gen: self.ass_script_gen,
-            active_cue: self.last_active_cue.get(),
+            timing_gen,
+            cue_len,
+            display_window,
             anchor_id: self.anchor_id,
             selected_count: self.selected_ids.len(),
             display_bits: (display.0.to_bits(), display.1.to_bits()),

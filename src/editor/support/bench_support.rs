@@ -87,7 +87,7 @@ impl Editor {
         let frame = step % frame_count.max(1);
         let position_ms = ((frame as f64 * 1000.0) / fps).round() as u64;
         let active = self.active_cue_at(position_ms);
-        let active_changed = self.last_active_cue.replace(active) != active;
+        self.last_active_cue.set(active);
         let base = PlayheadState {
             frame,
             frame_count,
@@ -107,7 +107,7 @@ impl Editor {
         self.cue_table_view
             .update(cx, |table, cx| table.set_playhead_ms(position_ms, cx));
         self.sync_status_view(cx);
-        if active_changed || self.overlay_follows_playhead() {
+        if self.overlay_needs_frame_refresh(position_ms) {
             self.sync_vector_shape();
             self.sync_visual_overlay_now(cx);
         }

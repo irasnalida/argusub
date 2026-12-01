@@ -7,6 +7,7 @@ use gpui_video::VideoSurface;
 use crate::editor::Editor;
 use crate::trace::trace;
 
+use super::cue_index::DisplayWindow;
 use super::playhead::PlayheadState;
 
 impl Editor {
@@ -65,7 +66,7 @@ impl Editor {
         if last.is_none_or(|prev| !prev.same_video_frame(&base)) {
             *last = Some(base);
             let active = self.active_cue_at(base.position_ms);
-            let active_changed = self.last_active_cue.replace(active) != active;
+            self.last_active_cue.set(active);
             let state = self.build_playhead_state(base, active);
             self.last_playhead_state.set(state);
             crate::bench::count(crate::bench::Stat::PlaybackNotify);
@@ -80,10 +81,7 @@ impl Editor {
             if self.video_display_size.is_none() && state.video_size.0 > 0 && state.video_size.1 > 0
             {
                 cx.notify();
-            } else if should_refresh_overlay_on_frame(
-                active_changed,
-                self.overlay_follows_playhead(),
-            ) {
+            } else if self.overlay_needs_frame_refresh(base.position_ms) {
                 self.sync_vector_shape();
                 self.sync_visual_overlay_now(cx);
             }
@@ -97,20 +95,74 @@ impl Editor {
     }
 }
 
-fn should_refresh_overlay_on_frame(active_changed: bool, overlay_follows_playhead: bool) -> bool {
-    active_changed || overlay_follows_playhead
+pub(in crate::editor) fn should_refresh_overlay_on_frame(
+    cached_window: Option<(u64, usize, DisplayWindow)>,
+    timing_gen: u64,
+    cue_len: usize,
+    ms: u64,
+    overlay_follows_playhead: bool,
+) -> bool {
+    overlay_follows_playhead
+        || !cached_window.is_some_and(|(gen_tag, len, window)| {
+            gen_tag == timing_gen && len == cue_len && window.contains(ms)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::should_refresh_overlay_on_frame;
+    use crate::editor::model::cue_index::{CueTimeIndex, DisplayWindow};
+    use crate::subtitles::Cue;
 
     #[test]
-    fn overlay_refreshes_on_cue_boundary_or_paused_playhead_following_step() {
-        assert!(!should_refresh_overlay_on_frame(false, false));
-        assert!(should_refresh_overlay_on_frame(true, false));
+    fn overlay_refreshes_on_display_window_exits_overlaps_and_timing_changes() {
+        let cues = vec![
+            Cue::new(1, 0, 10_000, "sign"),
+            Cue::new(2, 2_000, 4_000, "overlap"),
+        ];
+        let index = CueTimeIndex::build(&cues);
+        let w_initial = index.display_window_at(500).0;
+        let cached = Some((1, cues.len(), w_initial));
+
+        // Inside [0, 2000) the overlay stays valid with O(1) skip.
+        assert!(!should_refresh_overlay_on_frame(cached, 1, 2, 1_999, false));
+        // Entering an overlapping cue refreshes even though the first cue stays active.
+        assert!(should_refresh_overlay_on_frame(cached, 1, 2, 2_000, false));
+
         // Stepping or scrubbing while paused inside a `\move` cue still needs
-        // an overlay sync even when the active cue index did not change.
-        assert!(should_refresh_overlay_on_frame(false, true));
+        // an overlay sync even when inside the same display window.
+        assert!(should_refresh_overlay_on_frame(cached, 1, 2, 1_999, true));
+
+        // Timing or row-count edits invalidate the cached window even at the same ms.
+        assert!(should_refresh_overlay_on_frame(cached, 2, 2, 500, false));
+        assert!(should_refresh_overlay_on_frame(cached, 1, 3, 500, false));
+
+        // Uncached initial frame always refreshes.
+        assert!(should_refresh_overlay_on_frame(None, 1, 2, 500, false));
+
+        // End-inclusive boundary keeps `[2000, 4001)` valid at `end_ms` and exits at `end_ms + 1`.
+        let w_overlap = index.display_window_at(2_000).0;
+        assert_eq!(
+            w_overlap,
+            DisplayWindow {
+                lo: 2_000,
+                hi: Some(4_001)
+            }
+        );
+        let cached_overlap = Some((1, cues.len(), w_overlap));
+        assert!(!should_refresh_overlay_on_frame(
+            cached_overlap,
+            1,
+            2,
+            4_000,
+            false
+        ));
+        assert!(should_refresh_overlay_on_frame(
+            cached_overlap,
+            1,
+            2,
+            4_001,
+            false
+        ));
     }
 }
