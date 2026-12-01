@@ -137,8 +137,12 @@ impl Editor {
         {
             return;
         }
-        let summary = excerpt(&text);
-        trace!("edit: cue {} {} \"{}\"", anchor, field.label(), summary);
+        trace!(
+            "edit: cue {} {} \"{}\"",
+            anchor,
+            field.label(),
+            excerpt(&text)
+        );
         self.commit_cue_field(field, text, cx);
         cx.notify();
     }

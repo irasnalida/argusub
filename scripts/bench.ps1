@@ -10,7 +10,7 @@ param(
     [Parameter(Position = 0)]
     [string] $Video = "",
 
-    [ValidateSet("", "idle", "notify", "playhead", "hover", "playback")]
+    [ValidateSet("", "idle", "notify", "playhead", "hover", "edit", "playback")]
     [string] $Scenario = "",
 
     [int] $Frames = 240,

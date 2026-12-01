@@ -11,8 +11,8 @@ use super::playhead::PlayheadState;
 
 impl Editor {
     pub(in crate::editor) fn start_video_listener(&mut self, cx: &mut Context<Self>) {
-        self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
-        let generation = self.play_ticker_gen;
+        self.video_listener_gen = self.video_listener_gen.wrapping_add(1);
+        let generation = self.video_listener_gen;
         let Some(mut events) = self.player.as_ref().map(VideoSurface::events) else {
             return;
         };
@@ -21,7 +21,7 @@ impl Editor {
             let mut last: Option<PlayheadState> = None;
             while events.changed().await {
                 let keep_going = this.update(cx, |this, cx| {
-                    if this.play_ticker_gen != generation {
+                    if this.video_listener_gen != generation {
                         return false;
                     }
                     this.handle_video_event(&mut last, cx);

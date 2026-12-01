@@ -242,7 +242,8 @@ pub struct Editor {
     /// Where the cue editor panel sits, recorded at prepaint so the tag menu can
     /// open just to its left.
     cue_editor_bounds: Arc<Mutex<Bounds<Pixels>>>,
-    play_ticker_gen: u64,
+    /// Generation counter used to retire superseded background video listeners.
+    video_listener_gen: u64,
     /// End of the line "play current line" is playing, in milliseconds. The
     /// video listener pauses once the clock passes it; any manual transport clears it.
     play_until_ms: Option<u64>,
@@ -557,7 +558,7 @@ impl Editor {
             ocr_drag: None,
             visual_bounds,
             cue_editor_bounds: Arc::new(Mutex::new(Bounds::default())),
-            play_ticker_gen: 0,
+            video_listener_gen: 0,
             play_until_ms: None,
             play_line_armed: false,
             volume: 0.5,

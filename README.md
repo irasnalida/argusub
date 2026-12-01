@@ -103,7 +103,7 @@ in counters around the render path. It is a test-support build: use it for
 relative comparisons, not for shipping.
 
 ```powershell
-# Real playback: ticker, subtitle overlay and decoder cadence included.
+# Real playback: event-driven updates, subtitle overlay and decoder cadence included.
 cargo run --release --features bench -- .\episode.mkv `
     --bench-scenario playback --bench-frames 240
 ```
@@ -135,8 +135,10 @@ Scenarios:
 - `notify`: notify `Editor` before every draw, measuring a full editor
   invalidation on every frame.
 - `playhead`: advance the playback clock before every draw, measuring the
-  steady-state playback ticker path without waiting on real-time video decode.
+  steady-state playback notification path without waiting on real-time video decode.
 - `hover`: move the pointer over the video before every draw.
+- `edit`: mutate the anchor cue and notify `Editor` before every draw,
+  measuring the interactive edit / drag path on the cue table and ASS script.
 - `playback`: play the video and wait for the application's own frame loop.
   Requires a video; `playback` is the default when one is given, `notify`
   otherwise.

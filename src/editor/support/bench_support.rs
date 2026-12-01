@@ -36,7 +36,7 @@ impl Editor {
     /// Freezes the background video listener and prepares the editor for a
     /// synthetic frame loop (`idle`, `notify`, `playhead`, `hover`, or `edit`).
     pub(crate) fn bench_prepare_synthetic(&mut self, cx: &mut Context<Self>) {
-        self.play_ticker_gen = self.play_ticker_gen.wrapping_add(1);
+        self.video_listener_gen = self.video_listener_gen.wrapping_add(1);
         if let Some(player) = &self.player
             && !player.paused()
         {

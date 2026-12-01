@@ -2,7 +2,7 @@
 //!
 //! The editor body still owns most of the UI, but the playback controls and the
 //! status bar are siblings of it here. That keeps `Editor` out of their
-//! dependency path: a playhead tick rebuilds this shell and the two clock
+//! dependency path: a playhead update rebuilds this shell and the two clock
 //! views, while the editor body is reused from the previous frame.
 
 use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px};

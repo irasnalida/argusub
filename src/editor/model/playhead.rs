@@ -1,6 +1,6 @@
 //! Playback clock and active-cue state, kept outside `Editor`.
 //!
-//! The ticker updates these entities once per presented frame. Views that read
+//! The video listener updates these entities once per presented frame. Views that read
 //! them (transport, timeline, status bar) re-render; `Editor` only re-renders
 //! when the document, selection, or active cue actually changes.
 
@@ -73,7 +73,7 @@ impl PlayheadState {
         }
     }
 
-    /// Compares only the decoder-driven clock fields so the UI ticker can tell
+    /// Compares only the decoder-driven clock fields so the listener can tell
     /// when a new video frame was presented.
     pub fn same_video_frame(&self, other: &Self) -> bool {
         self.frame == other.frame
@@ -113,7 +113,7 @@ impl Playhead {
 ///
 /// The table and visual overlay still compute their own row/geometry data from
 /// the clock; this entity exists so `Editor` can re-render at cue boundaries
-/// without rendering on every playhead tick.
+/// without rendering on every playhead update.
 #[derive(Default)]
 pub(in crate::editor) struct ActiveCue {
     index: Option<usize>,

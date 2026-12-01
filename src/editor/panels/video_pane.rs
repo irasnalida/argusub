@@ -1830,7 +1830,7 @@ impl Editor {
     }
 
     /// Whether the overlay's drawing follows `\move` as the playhead advances.
-    /// The ticker keeps notifying the editor while this is true; the other
+    /// The visual overlay refreshes on every frame while this is true; the other
     /// visual tools only need pointer and cue-boundary updates.
     pub(in crate::editor) fn overlay_follows_playhead(&self) -> bool {
         self.visual_tool == VisualTool::Draw

@@ -25,7 +25,11 @@ macro_rules! trace {
 /// Silent in release builds.
 #[cfg(not(debug_assertions))]
 macro_rules! trace {
-    ($($arg:tt)*) => {{}};
+    ($($arg:tt)*) => {
+        if false {
+            let _ = format_args!($($arg)*);
+        }
+    };
 }
 
 pub(crate) use trace;

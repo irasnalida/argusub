@@ -7,15 +7,15 @@
 //! - `idle`: draw frames with no state changes. This is the floor: layout and
 //!   paint only.
 //! - `notify`: notify `Editor` before every draw, measuring a full editor
-//!   invalidation on every frame (cue-boundary / edit storm).
+//!   invalidation on every frame (for example, rapid cue-boundary switches).
 //! - `playhead`: advance the `Playhead` clock before every draw, measuring the
-//!   steady-state playback ticker path without waiting on real-time decode.
+//!   steady-state playback notification path without waiting on real-time decode.
 //! - `hover`: move the pointer over the video and draw. This is the
 //!   pointer-rate path over the video overlay.
 //! - `edit`: mutate the anchor cue and notify `Editor` before every draw,
 //!   measuring the interactive edit / drag path on the cue table and ASS script.
 //! - `playback`: play the video and wait for the application's own frame loop,
-//!   so the ticker, subtitle overlay, and real decode cadence are included.
+//!   so event-driven updates, subtitle overlay, and real decode cadence are included.
 //!
 //! `Window::layout_stats` comes from gpui-fast's test-support API, which the
 //! `bench` feature enables. Counters come from [`super`].
@@ -380,8 +380,7 @@ async fn run(
                         .await;
                 }
             } else {
-                // Let the decoder and the ticker start advancing before the
-                // measured window begins.
+                // Let the decoder start advancing before the measured window begins.
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;

@@ -31,6 +31,9 @@ fn main() {
     let mut bench_cli = bench::Cli::default();
 
     let mut args = std::env::args_os().skip(1);
+    // `bench_cli.parse(&text, &mut args)` borrows `args` mutably when `--features bench`
+    // is enabled, so `for arg in args` does not compile.
+    #[allow(clippy::while_let_on_iterator)]
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
 
