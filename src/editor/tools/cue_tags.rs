@@ -315,7 +315,7 @@ mod tests {
         let text = "{\\pos(10,20)}Hi";
         let (new_text, range) = apply_at_caret(text, 5, &TagTemplate::new(r"\bord2"));
         assert_eq!(new_text, "{\\pos(10,20)\\bord2}Hi");
-        assert_eq!(&new_text[range.clone()], "2");
+        assert_eq!(&new_text[range], "2");
     }
 
     #[test]

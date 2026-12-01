@@ -419,7 +419,7 @@ impl StyleManagerWindow {
             (
                 StyleTarget::Current(style.name().to_string()),
                 style,
-                set.format.clone(),
+                set.format,
             )
         };
         self.open_editor(target, style, format, window, cx);
@@ -1097,7 +1097,7 @@ impl StyleManagerWindow {
                             .border_1()
                             .border_color(rgb(BORDER))
                             .bg(rgb(BG))
-                            .child(input.clone()),
+                            .child(input),
                     )
                     .child(
                         div()

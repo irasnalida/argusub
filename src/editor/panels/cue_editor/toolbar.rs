@@ -983,7 +983,7 @@ impl Editor {
         }
 
         let owner = StyleEditorOwner::Editor(cx.weak_entity());
-        match open_style_editor(owner, target, style, styles.format.clone(), window, cx) {
+        match open_style_editor(owner, target, style, styles.format, window, cx) {
             Ok(handle) => self.style_editor_window = Some(handle),
             Err(error) => {
                 self.status = format!("Error opening the style editor: {error:#}").into();

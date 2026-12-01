@@ -212,7 +212,7 @@ fn main() {
         let editor_window = cx
             .open_window(options, move |window, cx| {
                 let editor = cx.new(|cx| Editor::new(window, cx));
-                if let Some(path) = path.clone() {
+                if let Some(path) = path {
                     editor.update(cx, |editor, cx| editor.open(path, window, cx));
                 }
                 let handle = editor.read(cx).focus_handle(cx);
