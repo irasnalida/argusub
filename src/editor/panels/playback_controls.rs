@@ -224,7 +224,7 @@ impl PlaybackControlsView {
                     if bounds.size.width > px(0.) {
                         let offset = f32::from(event.position.x - bounds.origin.x);
                         let ratio = (offset / f32::from(bounds.size.width)).clamp(0.0, 1.0);
-                        let _ = editor.update(cx, |editor, cx| {
+                        let _ = editor.update(cx, |editor, _| {
                             if let Some(player) = &editor.player {
                                 let total = player.frame_count();
                                 if total > 0 {
@@ -234,7 +234,6 @@ impl PlaybackControlsView {
                                     player.seek_to_frame(target);
                                 }
                             }
-                            cx.notify();
                         });
                     }
                 }),

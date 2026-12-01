@@ -81,7 +81,10 @@ impl Editor {
             if self.video_display_size.is_none() && state.video_size.0 > 0 && state.video_size.1 > 0
             {
                 cx.notify();
-            } else if active_changed || (!state.paused && self.overlay_follows_playhead()) {
+            } else if should_refresh_overlay_on_frame(
+                active_changed,
+                self.overlay_follows_playhead(),
+            ) {
                 self.sync_vector_shape();
                 self.sync_visual_overlay_now(cx);
             }
@@ -92,5 +95,23 @@ impl Editor {
         // Cache stats, error text and decode mode can change while paused
         // without advancing `PlayheadState`.
         self.sync_status_view(cx);
+    }
+}
+
+fn should_refresh_overlay_on_frame(active_changed: bool, overlay_follows_playhead: bool) -> bool {
+    active_changed || overlay_follows_playhead
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_refresh_overlay_on_frame;
+
+    #[test]
+    fn overlay_refreshes_on_cue_boundary_or_paused_playhead_following_step() {
+        assert!(!should_refresh_overlay_on_frame(false, false));
+        assert!(should_refresh_overlay_on_frame(true, false));
+        // Stepping or scrubbing while paused inside a `\move` cue still needs
+        // an overlay sync even when the active cue index did not change.
+        assert!(should_refresh_overlay_on_frame(false, true));
     }
 }

@@ -276,11 +276,7 @@ impl VideoSurface {
     /// Sets the output gain. This only scales the samples the sound card plays,
     /// so the audio clock — and with it A/V sync — does not move.
     pub fn set_volume(&self, volume: f32) {
-        let volume = volume.clamp(0.0, 1.0);
-        self.0
-            .shared()
-            .volume_bits
-            .store(volume.to_bits(), Ordering::Relaxed);
+        set_shared_volume(&self.0.shared(), &self.0.notifier, volume);
     }
 
     pub fn muted(&self) -> bool {
@@ -288,11 +284,11 @@ impl VideoSurface {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.0.shared().muted.store(muted, Ordering::Relaxed);
+        set_shared_muted(&self.0.shared(), &self.0.notifier, muted);
     }
 
     pub fn toggle_mute(&self) {
-        self.0.shared().muted.fetch_xor(true, Ordering::Relaxed);
+        toggle_shared_mute(&self.0.shared(), &self.0.notifier);
     }
 
     /// Whether playback starts over at the end.
@@ -505,5 +501,64 @@ impl Element for VideoElement {
         _window: &mut Window,
         _cx: &mut App,
     ) {
+    }
+}
+
+fn set_shared_volume(shared: &Shared, notifier: &Notifier, volume: f32) {
+    let volume = volume.clamp(0.0, 1.0);
+    let bits = volume.to_bits();
+    if shared.volume_bits.swap(bits, Ordering::Relaxed) != bits {
+        notifier.notify();
+    }
+}
+
+fn set_shared_muted(shared: &Shared, notifier: &Notifier, muted: bool) {
+    if shared.muted.swap(muted, Ordering::Relaxed) != muted {
+        notifier.notify();
+    }
+}
+
+fn toggle_shared_mute(shared: &Shared, notifier: &Notifier) {
+    shared.muted.fetch_xor(true, Ordering::Relaxed);
+    notifier.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    fn poll_ready(events: &mut VideoEvents) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut fut = events.changed();
+        matches!(
+            std::pin::Pin::new(&mut fut).poll(&mut cx),
+            Poll::Ready(true)
+        )
+    }
+
+    #[test]
+    fn volume_and_mute_updates_notify_only_when_changed() {
+        let notifier = Arc::new(Notifier::new());
+        let shared = Shared::new((640, 360), Some(notifier.clone()));
+        let mut events = VideoEvents::new(notifier.clone());
+
+        // Default volume is 1.0, default muted is false; writing identical values is silent.
+        set_shared_volume(&shared, &notifier, 1.0);
+        set_shared_muted(&shared, &notifier, false);
+        assert!(!poll_ready(&mut events));
+
+        set_shared_volume(&shared, &notifier, 0.4);
+        assert!(poll_ready(&mut events));
+        assert!(!poll_ready(&mut events));
+
+        set_shared_muted(&shared, &notifier, true);
+        assert!(poll_ready(&mut events));
+        assert!(!poll_ready(&mut events));
+
+        toggle_shared_mute(&shared, &notifier);
+        assert!(!shared.muted.load(Ordering::Relaxed));
+        assert!(poll_ready(&mut events));
     }
 }

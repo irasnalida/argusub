@@ -18,7 +18,7 @@ impl Editor {
             player.set_muted(self.muted);
         }
         trace!("volume: muted = {}", self.muted);
-        cx.notify();
+        self.sync_playhead(cx);
     }
 
     /// Scrolling over the speaker: 2% per wheel notch. Changing the level
@@ -41,10 +41,10 @@ impl Editor {
             player.set_muted(false);
         }
         trace!("volume: {:.0}%", self.volume * 100.0);
-        cx.notify();
+        self.sync_playhead(cx);
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn step(&mut self, delta: isize) {
         // Stepping is a manual transport: a pending "play line" stop is stale.
         self.play_until_ms = None;
         if let Some(player) = &self.player {
@@ -54,11 +54,10 @@ impl Editor {
                 player.current_frame(),
                 self.current_ms()
             );
-            cx.notify();
         }
     }
 
-    fn toggle_play(&mut self, cx: &mut Context<Self>) {
+    fn toggle_play(&mut self) {
         self.play_until_ms = None;
         let Some(starting) = self.player.as_ref().map(|player| player.paused()) else {
             return;
@@ -79,7 +78,6 @@ impl Editor {
         }
         if let Some(player) = &self.player {
             player.toggle_pause();
-            cx.notify();
         }
     }
 
@@ -87,45 +85,45 @@ impl Editor {
         &mut self,
         _: &StepForward,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        self.step(1, cx);
+        self.step(1);
     }
 
-    pub(super) fn on_step_back(&mut self, _: &StepBack, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-1, cx);
+    pub(super) fn on_step_back(&mut self, _: &StepBack, _: &mut Window, _cx: &mut Context<Self>) {
+        self.step(-1);
     }
 
     pub(super) fn on_step_forward10(
         &mut self,
         _: &StepForward10,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        self.step(10, cx);
+        self.step(10);
     }
 
     pub(super) fn on_step_back10(
         &mut self,
         _: &StepBack10,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        self.step(-10, cx);
+        self.step(-10);
     }
 
     pub(super) fn on_toggle_play(
         &mut self,
         _: &TogglePlay,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        self.toggle_play(cx);
+        self.toggle_play();
     }
 
     /// Plays the line under the playhead from its first frame, pausing at its
     /// end. With no line under the playhead, the selected cue is used.
-    fn play_current_line(&mut self, cx: &mut Context<Self>) {
+    fn play_current_line(&mut self) {
         let Some(player) = &self.player else {
             return;
         };
@@ -145,16 +143,15 @@ impl Editor {
         player.play();
         self.play_until_ms = Some(end_ms);
         self.play_line_armed = false;
-        cx.notify();
     }
 
     pub(super) fn on_play_current_line(
         &mut self,
         _: &PlayCurrentLine,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        self.play_current_line(cx);
+        self.play_current_line();
     }
 
     pub(super) fn on_open_file(&mut self, _: &OpenFile, _: &mut Window, cx: &mut Context<Self>) {
