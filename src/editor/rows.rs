@@ -103,6 +103,7 @@ impl Editor {
         let mut cue = Cue::new(id, start, end, "");
         cue.style = style;
         self.cues.insert(index.min(self.cues.len()), cue);
+        self.bump_cue_timing_gen();
 
         trace!("row: inserted line {id} ({start}ms..{end}ms) at {}", index);
         self.refresh_ass_after_edit(CueTableDirty::All, cx);
@@ -149,6 +150,7 @@ impl Editor {
         }
         let start_ms = cue.start_ms;
         self.cues.insert(index.min(self.cues.len()), cue);
+        self.bump_cue_timing_gen();
 
         // Put the playhead on the new line so the video and the drawing tools
         // show it; the duplicate has the selected line's timing.
@@ -198,6 +200,7 @@ impl Editor {
         let removed = indices.len();
         self.cues.retain(|cue| !ids.contains(&cue.id));
         let emptied = self.cues.is_empty();
+        self.bump_cue_timing_gen();
         trace!("row: deleted {removed} line(s)");
 
         if let Some(anchor) = new_anchor {
@@ -241,6 +244,7 @@ impl Editor {
         if !changed {
             return;
         }
+        self.bump_cue_timing_gen();
         trace!(
             "row: moved {} line(s) {}",
             ids.len(),
@@ -287,6 +291,7 @@ impl Editor {
             return;
         }
 
+        self.bump_cue_timing_gen();
         trace!(
             "time: set {} of {} line(s) to {now}ms",
             if start { "start" } else { "end" },
@@ -430,6 +435,7 @@ impl Editor {
         let anchor = pasted[0].id;
         let count = pasted.len();
         self.cues.splice(insert_at..insert_at, pasted);
+        self.bump_cue_timing_gen();
 
         trace!("row: pasted {count} line(s) at {insert_at}");
         self.refresh_ass_after_edit(CueTableDirty::All, cx);

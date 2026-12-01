@@ -340,7 +340,6 @@ impl AssScript {
                 cues.push(cue);
             }
         }
-        cues.sort_by_key(|cue| (cue.start_ms, cue.id));
 
         Ok((
             Self {
@@ -410,10 +409,30 @@ impl AssScript {
         self.finish_exported(out)
     }
 
-    /// Renders only the cues visible at `time_ms`, end-exclusive like `active_cue`.
+    /// Renders only the cues at `indices`, in slice order.
     ///
     /// The header always comes along: libass needs the script info and styles
     /// even when nothing is on screen at this time.
+    pub fn render_visible_indices(
+        &self,
+        cues: &[Cue],
+        indices: &[usize],
+        include_tail: bool,
+    ) -> String {
+        let mut out = self.render_prefix();
+        for &index in indices {
+            if let Some(cue) = cues.get(index) {
+                out.push_str(&self.render_event_line_with(cue, TextChoice::Translation));
+            }
+        }
+        self.finish(out, include_tail)
+    }
+
+    /// Renders only the cues visible at `time_ms`, end-exclusive.
+    ///
+    /// The header always comes along: libass needs the script info and styles
+    /// even when nothing is on screen at this time.
+    #[cfg(test)]
     pub fn render_visible(&self, cues: &[Cue], time_ms: u64, include_tail: bool) -> String {
         let mut out = self.render_prefix();
         for cue in cues {
@@ -1018,5 +1037,30 @@ Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         let line = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello";
         let cue = script.parse_event_line(line, 1).unwrap();
         assert_eq!(cue.ass.unwrap().fields[0], "Marked=0");
+    }
+
+    #[test]
+    fn preserves_file_order_and_renders_visible_indices() {
+        let sample = "\
+[Script Info]
+ScriptType: v4.00+
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Second dialogue
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,First dialogue
+Dialogue: 0,0:00:04.50,0:00:08.00,Default,,0,0,0,,Mid-episode song at EOF
+";
+        let (script, cues) = AssScript::parse(sample).unwrap();
+        assert_eq!(cues.len(), 3);
+        assert_eq!(cues[0].text, "Second dialogue");
+        assert_eq!(cues[1].text, "First dialogue");
+        assert_eq!(cues[2].text, "Mid-episode song at EOF");
+
+        let by_indices = script.render_visible_indices(&cues, &[0, 2], false);
+        let by_scan = script.render_visible(&cues, 5_500, false);
+        assert_eq!(by_indices, by_scan);
+        assert!(by_indices.contains("Second dialogue"));
+        assert!(by_indices.contains("Mid-episode song at EOF"));
     }
 }

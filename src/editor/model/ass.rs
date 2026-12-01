@@ -11,10 +11,12 @@ use crate::editor::{AssLoadState, CueTableDirty, Editor};
 
 impl Editor {
     pub(in crate::editor) fn publish_visible_ass_at(&mut self, time_ms: u64) -> bool {
-        let Some(builder) = self.ass_builder.as_ref() else {
+        if self.ass_builder.is_none() {
             return false;
-        };
-        let text = builder.render_visible(&self.cues, time_ms, false);
+        }
+        let indices = self.visible_cue_indices_at(time_ms, false);
+        let builder = self.ass_builder.as_ref().expect("checked above");
+        let text = builder.render_visible_indices(&self.cues, &indices, false);
         let unchanged = self.ass_rendered_at == Some(time_ms)
             && self
                 .ass_last_visible_text
@@ -58,8 +60,10 @@ impl Editor {
         );
         crate::bench::count(crate::bench::Stat::AssPublish);
 
-        self.ass_last_visible_text =
-            Some(Arc::new(builder.render_visible(&self.cues, time_ms, false)));
+        let indices = self.visible_cue_indices_at(time_ms, false);
+        self.ass_last_visible_text = Some(Arc::new(
+            builder.render_visible_indices(&self.cues, &indices, false),
+        ));
         self.ass_rendered_at = Some(time_ms);
         self.ass_script = full;
         self.ass_load_state = AssLoadState::Full;
@@ -78,7 +82,6 @@ impl Editor {
     ) {
         self.modified = true;
         self.cue_table_dirty.merge(dirty);
-        self.cues_bi_sorted.set(None);
         // Everything downstream rebuilds from the cue model on the next seek.
         self.ass_full_text = None;
         self.ass_load_state = AssLoadState::Stale;

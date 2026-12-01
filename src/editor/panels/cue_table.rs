@@ -1,14 +1,13 @@
 //! The cue table: a virtualized list of the loaded subtitles.
 
-use std::{collections::BTreeSet, ops::Range};
+use std::{cell::Cell, collections::BTreeSet, ops::Range};
 
 use gpui_kit::{
-    Context, Entity, FocusHandle, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render,
+    Context, FocusHandle, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render,
     SharedString, WeakEntity, Window, anchored, div, prelude::*, px, rgb, uniform_list,
 };
 
 use crate::{
-    editor::playhead::ActiveCue,
     subtitles::{Cue, CueField, format_ts},
     theme::*,
     trace::trace,
@@ -76,6 +75,8 @@ impl CueTableDirty {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::editor) struct CueTableRow {
     pub id: u64,
+    pub start_ms: u64,
+    pub end_ms: u64,
     pub start_ts: SharedString,
     pub end_ts: SharedString,
     pub style: SharedString,
@@ -97,6 +98,8 @@ impl CueTableRow {
             .unwrap_or_else(|| SharedString::from("—"));
         Self {
             id: cue.id,
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
             start_ts: SharedString::from(format_ts(cue.start_ms)),
             end_ts: SharedString::from(format_ts(cue.end_ms)),
             style: SharedString::from(cue.style.clone()),
@@ -105,6 +108,44 @@ impl CueTableRow {
             translation: SharedString::from(translation),
         }
     }
+}
+
+/// Playhead interval `[lo, hi)` across which the currently visible rows keep
+/// the exact same active highlighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ValidWindow {
+    lo: u64,
+    hi: Option<u64>,
+}
+
+impl ValidWindow {
+    const fn always() -> Self {
+        Self { lo: 0, hi: None }
+    }
+
+    fn contains(self, ms: u64) -> bool {
+        ms >= self.lo && self.hi.is_none_or(|hi| ms < hi)
+    }
+}
+
+/// Computes the maximal playhead interval around `ms` that crosses no
+/// `start_ms` or `end_ms` boundary of any visible row.
+fn visibility_window(rows: &[CueTableRow], ms: u64) -> ValidWindow {
+    let mut lo = 0u64;
+    let mut hi: Option<u64> = None;
+    for row in rows {
+        if row.start_ms >= row.end_ms {
+            continue;
+        }
+        for boundary in [row.start_ms, row.end_ms] {
+            if boundary <= ms {
+                lo = lo.max(boundary);
+            } else {
+                hi = Some(hi.map_or(boundary, |prev| prev.min(boundary)));
+            }
+        }
+    }
+    ValidWindow { lo, hi }
 }
 
 fn sync_rows_cache(rows: &mut Vec<CueTableRow>, cues: &[Cue], dirty: CueTableDirty) {
@@ -130,32 +171,49 @@ fn sync_rows_cache(rows: &mut Vec<CueTableRow>, cues: &[Cue], dirty: CueTableDir
     }
 }
 
-/// The virtualized cue table view. Reads `ActiveCue` directly so active-cue
-/// boundary transitions during playback rebuild only the visible rows here
-/// instead of the whole `Editor`.
+/// The virtualized cue table view. Highlights every visible row active at the
+/// current playhead and skips rebuilds while the playhead remains inside the
+/// viewport's active-boundary window.
 pub(in crate::editor) struct CueTableView {
     editor: WeakEntity<Editor>,
-    active_cue: Entity<ActiveCue>,
     table_focus: FocusHandle,
     rows: Vec<CueTableRow>,
     selected_ids: BTreeSet<u64>,
+    playhead_ms: u64,
+    valid_window: Cell<Option<ValidWindow>>,
     height: f32,
 }
 
 impl CueTableView {
-    pub fn new(
-        editor: WeakEntity<Editor>,
-        active_cue: Entity<ActiveCue>,
-        table_focus: FocusHandle,
-    ) -> Self {
+    pub fn new(editor: WeakEntity<Editor>, table_focus: FocusHandle) -> Self {
         Self {
             editor,
-            active_cue,
             table_focus,
             rows: Vec::new(),
             selected_ids: BTreeSet::new(),
+            playhead_ms: 0,
+            valid_window: Cell::new(None),
             height: TABLE_H,
         }
+    }
+
+    /// Updates the playhead timestamp, notifying the table only when a visible
+    /// row enters or leaves active playback range.
+    pub fn set_playhead_ms(&mut self, ms: u64, cx: &mut Context<Self>) -> bool {
+        if self.playhead_ms == ms {
+            return false;
+        }
+        self.playhead_ms = ms;
+        if self
+            .valid_window
+            .get()
+            .is_some_and(|window| window.contains(ms))
+        {
+            return false;
+        }
+        crate::bench::count(crate::bench::Stat::ActiveCueNotify);
+        cx.notify();
+        true
     }
 }
 
@@ -163,9 +221,6 @@ impl Render for CueTableView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _bench = crate::bench::timer(crate::bench::Stat::CueTableRenderTime);
         crate::bench::count(crate::bench::Stat::CueTableRender);
-
-        // Subscribe this view to active-cue boundary changes.
-        let _active = self.active_cue.read(cx).index();
 
         let header = div()
             .id("cue-header")
@@ -194,6 +249,7 @@ impl Render for CueTableView {
             .child(div().flex_1().min_w(px(0.)).child("TRANSLATION"));
 
         let body = if self.rows.is_empty() {
+            self.valid_window.set(Some(ValidWindow::always()));
             div()
                 .id("cue-empty")
                 .on_mouse_down(
@@ -218,12 +274,14 @@ impl Render for CueTableView {
                 cx.processor(|this, range: Range<usize>, _window, cx| {
                     let _bench = crate::bench::timer(crate::bench::Stat::CueTableRowsTime);
                     crate::bench::add(crate::bench::Stat::RowsRendered, range.len() as u64);
-                    let active = this.active_cue.read(cx).index();
+                    let ms = this.playhead_ms;
+                    this.valid_window
+                        .set(Some(visibility_window(&this.rows[range.clone()], ms)));
                     range
                         .map(|index| {
                             let row = &this.rows[index];
                             let is_selected = this.selected_ids.contains(&row.id);
-                            let is_active = active == Some(index);
+                            let is_active = row.start_ms <= ms && ms < row.end_ms;
 
                             div()
                                 .id(("cue", index))
@@ -382,8 +440,11 @@ impl Editor {
             cloned
         });
         let cues = &self.cues;
+        let playhead_ms = self.current_ms();
         self.cue_table_view.update(cx, |table, cx| {
             sync_rows_cache(&mut table.rows, cues, dirty);
+            table.playhead_ms = playhead_ms;
+            table.valid_window.set(None);
             if let Some(selected_ids) = next_selected {
                 table.selected_ids = selected_ids;
             }
@@ -682,5 +743,66 @@ mod tests {
         sync_rows_cache(&mut rows, &cues, CueTableDirty::index(3));
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[3].id, 40);
+    }
+
+    #[test]
+    fn visibility_window_tracks_visible_boundaries_including_overlaps() {
+        let cues = [
+            Cue::new(1, 0, 2_000, "first"),
+            Cue::new(2, 2_000, 4_000, "second"),
+            Cue::new(3, 500, 10_000, "eof song scrolled in"),
+            Cue::new(4, 3_000, 3_000, "zero-duration"),
+        ];
+        let rows: Vec<CueTableRow> = cues.iter().map(CueTableRow::from_cue).collect();
+
+        // At t = 0, row 0 is active and the next transition is row 2 starting at 500.
+        let w0 = visibility_window(&rows, 0);
+        assert_eq!(
+            w0,
+            ValidWindow {
+                lo: 0,
+                hi: Some(500)
+            }
+        );
+        assert!(w0.contains(0));
+        assert!(w0.contains(499));
+        assert!(!w0.contains(500));
+
+        // At t = 1500, both row 0 and row 2 are active until t = 2000.
+        let w1 = visibility_window(&rows, 1_500);
+        assert_eq!(
+            w1,
+            ValidWindow {
+                lo: 500,
+                hi: Some(2_000),
+            }
+        );
+        assert!(!w1.contains(499));
+        assert!(w1.contains(500));
+        assert!(w1.contains(1_999));
+        assert!(!w1.contains(2_000));
+
+        // Zero-duration row 4 (3000..3000) never adds a spurious boundary at 3000.
+        let w2 = visibility_window(&rows, 2_500);
+        assert_eq!(
+            w2,
+            ValidWindow {
+                lo: 2_000,
+                hi: Some(4_000),
+            }
+        );
+
+        // Past the last visible boundary, window remains open-ended on the right.
+        let w_end = visibility_window(&rows, 10_000);
+        assert_eq!(
+            w_end,
+            ValidWindow {
+                lo: 10_000,
+                hi: None,
+            }
+        );
+        assert!(!w_end.contains(9_999));
+        assert!(w_end.contains(10_000));
+        assert!(w_end.contains(u64::MAX));
     }
 }

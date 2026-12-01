@@ -647,35 +647,18 @@ impl Editor {
     /// The visible lines' handles, in video-local display pixels.
     fn visual_lines(&self, display: (f32, f32)) -> Vec<VisualLine> {
         let _bench = crate::bench::timer(crate::bench::Stat::VisualLinesTime);
-        let Some(script) = &self.ass_builder else {
+        if self.ass_builder.is_none() {
             return Vec::new();
-        };
+        }
+        let now = self.current_ms();
+        let indices = self.visible_cue_indices_at(now, true);
+        let script = self.ass_builder.as_ref().expect("checked above");
         let styles = script.styles_ref();
         let play_res = script.play_res();
-        let now = self.current_ms();
-        let candidates = if self.cues_are_bi_sorted() {
-            let mut scanned = 0u64;
-            let upper = self.cues.partition_point(|cue| {
-                scanned += 1;
-                cue.start_ms <= now
-            });
-            let lower = self.cues[..upper].partition_point(|cue| {
-                scanned += 1;
-                cue.end_ms < now
-            });
-            let slice = &self.cues[lower..upper];
-            crate::bench::add(
-                crate::bench::Stat::CuesScanned,
-                scanned + slice.len() as u64,
-            );
-            slice
-        } else {
-            crate::bench::add(crate::bench::Stat::CuesScanned, self.cues.len() as u64);
-            &self.cues[..]
-        };
-        candidates
-            .iter()
-            .filter(|cue| is_displayed(cue, now) && !cue.translation.is_empty())
+        indices
+            .into_iter()
+            .filter_map(|index| self.cues.get(index))
+            .filter(|cue| !cue.translation.is_empty())
             .map(|cue| {
                 let geometry = LineGeometry::read(cue, script, styles);
                 VisualLine {

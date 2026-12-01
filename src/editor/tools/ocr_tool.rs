@@ -123,6 +123,7 @@ impl Editor {
                 let mut cue = Cue::new(id, start_ms, end_ms, "Scanning...");
                 cue.style = style;
                 self.cues.insert(index, cue);
+                self.bump_cue_timing_gen();
                 self.selected_ids.clear();
                 self.selected_ids.insert(id);
                 self.anchor_id = Some(id);
@@ -194,6 +195,7 @@ impl Editor {
             Ok(_) => {
                 let dirty = if is_new {
                     self.cues.remove(index);
+                    self.bump_cue_timing_gen();
                     self.fix_ocr_selection(index);
                     CueTableDirty::All
                 } else {
@@ -205,6 +207,7 @@ impl Editor {
             Err(error) => {
                 let dirty = if is_new {
                     self.cues.remove(index);
+                    self.bump_cue_timing_gen();
                     self.fix_ocr_selection(index);
                     CueTableDirty::All
                 } else {

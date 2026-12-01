@@ -65,15 +65,14 @@ impl Editor {
         if last.is_none_or(|prev| !prev.same_video_frame(&base)) {
             *last = Some(base);
             let active = self.active_cue_at(base.position_ms);
-            self.last_active_cue.set(active);
+            let active_changed = self.last_active_cue.replace(active) != active;
             let state = self.build_playhead_state(base, active);
             self.last_playhead_state.set(state);
             crate::bench::count(crate::bench::Stat::PlaybackNotify);
             self.playhead
                 .update(cx, |playhead, cx| playhead.set(state, cx));
-            let active_changed = self
-                .active_cue
-                .update(cx, |active_cue, cx| active_cue.set(active, cx));
+            self.cue_table_view
+                .update(cx, |table, cx| table.set_playhead_ms(base.position_ms, cx));
 
             // The window layout needs the parsed stream size once.
             // After that, playhead changes stay inside the clock's

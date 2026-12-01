@@ -87,7 +87,7 @@ impl Editor {
         let frame = step % frame_count.max(1);
         let position_ms = ((frame as f64 * 1000.0) / fps).round() as u64;
         let active = self.active_cue_at(position_ms);
-        self.last_active_cue.set(active);
+        let active_changed = self.last_active_cue.replace(active) != active;
         let base = PlayheadState {
             frame,
             frame_count,
@@ -104,9 +104,8 @@ impl Editor {
         crate::bench::count(crate::bench::Stat::PlaybackNotify);
         self.playhead
             .update(cx, |playhead, cx| playhead.set(state, cx));
-        let active_changed = self
-            .active_cue
-            .update(cx, |active_cue, cx| active_cue.set(active, cx));
+        self.cue_table_view
+            .update(cx, |table, cx| table.set_playhead_ms(position_ms, cx));
         self.sync_status_view(cx);
         if active_changed || self.overlay_follows_playhead() {
             self.sync_vector_shape();

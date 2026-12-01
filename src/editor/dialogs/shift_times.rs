@@ -507,6 +507,7 @@ impl Editor {
             return Ok(0);
         }
 
+        self.bump_cue_timing_gen();
         self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
         let sign = if settings.delta_ms < 0 { "-" } else { "+" };
         let magnitude = settings.delta_ms.unsigned_abs();

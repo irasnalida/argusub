@@ -313,11 +313,11 @@ pub fn parse_srt(input: &str) -> Vec<Cue> {
             ass: None,
         });
     }
-    cues.sort_by_key(|cue| (cue.start_ms, cue.id));
     cues
 }
 
 /// Index of the cue that contains `ms`, if any.
+#[cfg(test)]
 pub fn active_cue(cues: &[Cue], ms: u64) -> Option<usize> {
     let found = cues.iter().position(|c| ms >= c.start_ms && ms < c.end_ms);
     let scanned = found.map_or(cues.len(), |index| index + 1);
@@ -460,12 +460,12 @@ mod tests {
     }
 
     #[test]
-    fn sorts_cues_by_start_time() {
+    fn preserves_input_cue_order() {
         let input =
             "1\n00:00:04,000 --> 00:00:05,000\nSecond\n\n2\n00:00:01,000 --> 00:00:02,000\nFirst\n";
         let cues = parse_srt(input);
-        assert_eq!(cues[0].text, "First");
-        assert_eq!(cues[1].text, "Second");
+        assert_eq!(cues[0].text, "Second");
+        assert_eq!(cues[1].text, "First");
     }
 
     #[test]

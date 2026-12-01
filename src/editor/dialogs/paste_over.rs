@@ -683,6 +683,9 @@ impl Editor {
             return Ok(0);
         }
 
+        if fields[PasteField::StartTime as usize] || fields[PasteField::EndTime as usize] {
+            self.bump_cue_timing_gen();
+        }
         self.cue_editor_stale = true;
         self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
         self.status = format!("Pasted over {changed} line(s)").into();

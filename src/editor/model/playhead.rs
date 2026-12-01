@@ -1,8 +1,8 @@
-//! Playback clock and active-cue state, kept outside `Editor`.
+//! Playback clock and workspace layout entities, kept outside `Editor`.
 //!
 //! The video listener updates these entities once per presented frame. Views that read
 //! them (transport, timeline, status bar) re-render; `Editor` only re-renders
-//! when the document, selection, or active cue actually changes.
+//! when the document or selection changes.
 
 use gpui_kit::Context;
 use gpui_video::VideoSurface;
@@ -104,33 +104,6 @@ impl Playhead {
             return false;
         }
         self.state = state;
-        cx.notify();
-        true
-    }
-}
-
-/// The cue under the playhead, notified only when its index changes.
-///
-/// The table and visual overlay still compute their own row/geometry data from
-/// the clock; this entity exists so `Editor` can re-render at cue boundaries
-/// without rendering on every playhead update.
-#[derive(Default)]
-pub(in crate::editor) struct ActiveCue {
-    index: Option<usize>,
-}
-
-impl ActiveCue {
-    #[allow(dead_code)]
-    pub fn index(&self) -> Option<usize> {
-        self.index
-    }
-
-    pub fn set(&mut self, index: Option<usize>, cx: &mut Context<Self>) -> bool {
-        if self.index == index {
-            return false;
-        }
-        self.index = index;
-        crate::bench::count(crate::bench::Stat::ActiveCueNotify);
         cx.notify();
         true
     }

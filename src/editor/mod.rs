@@ -37,7 +37,7 @@ use crate::editor::io::load::load_subtitles;
 use crate::{
     ass::{self, SubtitleFormat, TextEncoding},
     dictionary,
-    subtitles::{Cue, CueField, active_cue},
+    subtitles::{Cue, CueField},
     theme::*,
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
@@ -47,6 +47,7 @@ use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
 use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
+use model::cue_index::CueTimeIndexCache;
 pub(crate) use model::playhead::{WorkspaceLayout, WorkspaceLayoutState};
 use panels::cue_editor::{
     self, context_menu as cue_context_menu, highlight as ass_highlight, toolbar as cue_toolbar,
@@ -59,7 +60,7 @@ use panels::{
     cue_table::CueTableView, dictionary as dictionary_panel,
     playback_controls::VideoZoomDropdownState, status_bar::StatusState, video_pane,
 };
-use playhead::{ActiveCue, Playhead, PlayheadState};
+use playhead::{Playhead, PlayheadState};
 
 #[cfg(all(feature = "automation", debug_assertions))]
 pub(crate) use support::automation_hooks;
@@ -114,8 +115,6 @@ pub struct Editor {
     playback_controls: Entity<PlaybackControlsView>,
     /// The status bar view, updated when its displayed text or stats change.
     status_view: Entity<StatusView>,
-    /// The cue under the playhead; notifies `CueTableView` at cue boundaries.
-    active_cue: Entity<ActiveCue>,
     /// The virtualized cue table view.
     pub(in crate::editor) cue_table_view: Entity<CueTableView>,
     /// Tracks which rows in `CueTableView` need re-formatting on the next sync.
@@ -128,8 +127,11 @@ pub struct Editor {
     pub(super) anchor_id: Option<u64>,
     /// Verified index hint for `anchor_id` so `anchor_cue` is O(1).
     pub(in crate::editor) anchor_index: Cell<Option<usize>>,
-    /// Cached `(ass_script_gen, cues.len(), bi_sorted)` flag for O(log N) active-cue lookups.
-    cues_bi_sorted: Cell<Option<(u64, usize, bool)>>,
+    /// Incremented whenever cue timestamps or row order change so text edits
+    /// keep reusing `cue_time_index` without rebuilding.
+    cue_timing_gen: u64,
+    /// Side interval index over `self.cues` that never alters file order.
+    cue_time_index: RefCell<CueTimeIndexCache>,
     /// Last values pushed to satellite entities, kept on `Editor` so `Editor::render`
     /// never reads those entities (avoiding reactive back-dependencies in GPUI Fast).
     pub(in crate::editor) last_active_cue: Cell<Option<usize>>,
@@ -355,7 +357,6 @@ impl Editor {
         let table_focus = cx.focus_handle();
         let workspace_layout = cx.new(|_| WorkspaceLayout::default());
         let playhead = cx.new(|_| Playhead::default());
-        let active_cue = cx.new(|_| ActiveCue::default());
         let playback_controls = cx.new(|_| {
             PlaybackControlsView::new(
                 weak_editor.clone(),
@@ -365,9 +366,8 @@ impl Editor {
             )
         });
         let status_view = cx.new(|_| StatusView::new());
-        let cue_table_view = cx.new(|_| {
-            CueTableView::new(weak_editor.clone(), active_cue.clone(), table_focus.clone())
-        });
+        let cue_table_view =
+            cx.new(|_| CueTableView::new(weak_editor.clone(), table_focus.clone()));
         let visual_overlay = cx.new(|_| {
             video_pane::VisualOverlayView::new(weak_editor.clone(), visual_bounds.clone())
         });
@@ -489,7 +489,6 @@ impl Editor {
             playhead,
             playback_controls,
             status_view,
-            active_cue,
             cue_table_view,
             cue_table_dirty: CueTableDirty::All,
             visual_overlay,
@@ -498,7 +497,8 @@ impl Editor {
             selected_ids: [first_id].into_iter().collect(),
             anchor_id: Some(first_id),
             anchor_index: Cell::new(Some(0)),
-            cues_bi_sorted: Cell::new(Some((1, 1, true))),
+            cue_timing_gen: 1,
+            cue_time_index: RefCell::new(CueTimeIndexCache::default()),
             last_active_cue: Cell::new(None),
             last_playhead_state: Cell::new(PlayheadState::default()),
             last_workspace_layout: Cell::new(WorkspaceLayoutState::default()),
@@ -575,6 +575,7 @@ impl Editor {
             ass_builder: Some(blank),
             ass_play_res: (384, 288),
         };
+        editor.sync_active_cue(cx);
         editor.load_cue_editor(window, cx);
         editor.sync_status_view(cx);
         editor.sync_playhead(cx);
@@ -611,36 +612,43 @@ impl Editor {
         self.cues.get(index)
     }
 
-    /// Whether `self.cues` has both `start_ms` and `end_ms` in non-decreasing
-    /// order, allowing O(log N) binary search for active and visible cues.
-    pub(in crate::editor) fn cues_are_bi_sorted(&self) -> bool {
-        let key = (self.ass_script_gen, self.cues.len());
-        if let Some((generation, len, sorted)) = self.cues_bi_sorted.get()
-            && (generation, len) == key
-        {
-            return sorted;
-        }
-        let sorted = self
-            .cues
-            .windows(2)
-            .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
-        self.cues_bi_sorted.set(Some((key.0, key.1, sorted)));
-        sorted
+    /// Marks that cue timestamps or row order changed so `cue_time_index`
+    /// rebuilds lazily on the next lookup.
+    pub(in crate::editor) fn bump_cue_timing_gen(&mut self) {
+        self.cue_timing_gen = self.cue_timing_gen.wrapping_add(1);
     }
 
-    /// Index of the cue containing `ms` (end-exclusive), using binary search
-    /// when the cues are bi-sorted.
+    /// First cue index in document order containing `ms` (end-exclusive).
     pub(in crate::editor) fn active_cue_at(&self, ms: u64) -> Option<usize> {
-        active_cue_in(&self.cues, self.cues_are_bi_sorted(), ms)
+        let mut cache = self.cue_time_index.borrow_mut();
+        let index = cache.ensure(&self.cues, self.cue_timing_gen);
+        let (found, scanned) = index.first_at(ms);
+        crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
+        found
+    }
+
+    /// All cue indices active at `ms`, sorted in document order.
+    pub(in crate::editor) fn visible_cue_indices_at(
+        &self,
+        ms: u64,
+        inclusive_end: bool,
+    ) -> Vec<usize> {
+        let mut cache = self.cue_time_index.borrow_mut();
+        let index = cache.ensure(&self.cues, self.cue_timing_gen);
+        let mut out = Vec::new();
+        let scanned = index.collect_at(ms, inclusive_end, &mut out);
+        crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
+        out
     }
 
     /// Recomputes the active cue under `self.current_ms()` and publishes any
-    /// index change to `self.active_cue` and `self.last_active_cue`.
+    /// playhead change to `self.last_active_cue` and `self.cue_table_view`.
     pub(in crate::editor) fn sync_active_cue(&self, cx: &mut Context<Self>) -> bool {
-        let active = self.active_cue_at(self.current_ms());
+        let now = self.current_ms();
+        let active = self.active_cue_at(now);
         self.last_active_cue.set(active);
-        self.active_cue
-            .update(cx, |active_cue, cx| active_cue.set(active, cx))
+        self.cue_table_view
+            .update(cx, |table, cx| table.set_playhead_ms(now, cx))
     }
 
     pub(in crate::editor) fn sync_workspace_layout(&self, cx: &mut Context<Self>) {
@@ -847,7 +855,7 @@ impl Editor {
                 self.selected_ids.clear();
                 self.anchor_id = None;
                 self.anchor_index.set(None);
-                self.cues_bi_sorted.set(None);
+                self.bump_cue_timing_gen();
                 self.cue_table_dirty = CueTableDirty::All;
                 self.subtitle_path = Some(path.clone());
                 self.subtitle_format =
@@ -907,7 +915,7 @@ impl Editor {
         self.selected_ids = [first_id].into_iter().collect();
         self.anchor_id = Some(first_id);
         self.anchor_index.set(Some(0));
-        self.cues_bi_sorted.set(None);
+        self.bump_cue_timing_gen();
         self.cue_table_dirty = CueTableDirty::All;
         self.subtitle_path = None;
         self.subtitle_format = SubtitleFormat::Ass;
@@ -1122,24 +1130,6 @@ impl Render for Editor {
     }
 }
 
-fn active_cue_in(cues: &[Cue], bi_sorted: bool, ms: u64) -> Option<usize> {
-    if bi_sorted {
-        let mut scanned = 0u64;
-        let upper = cues.partition_point(|cue| {
-            scanned += 1;
-            cue.start_ms <= ms
-        });
-        let lower = cues[..upper].partition_point(|cue| {
-            scanned += 1;
-            cue.end_ms <= ms
-        });
-        crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
-        (lower < upper).then_some(lower)
-    } else {
-        active_cue(cues, ms)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1177,31 +1167,32 @@ fontname: test.ttf
     }
 
     #[test]
-    fn active_cue_updates_when_timings_or_order_change() {
+    fn cue_time_index_tracks_timing_and_order_changes_without_sorting() {
         let mut cues = vec![
             Cue::new(1, 0, 2_000, "first"),
             Cue::new(2, 2_000, 4_000, "second"),
+            Cue::new(3, 500, 6_000, "song at end"),
         ];
-        assert_eq!(active_cue_in(&cues, true, 0), Some(0));
+        let mut cache = CueTimeIndexCache::default();
+        let mut generation = 1u64;
 
-        // Shortening the active cue to 0..0 while paused at t = 0 leaves no active row.
+        assert_eq!(cache.ensure(&cues, generation).first_at(0).0, Some(0));
+        let mut visible = Vec::new();
+        cache
+            .ensure(&cues, generation)
+            .collect_at(1_000, false, &mut visible);
+        assert_eq!(visible, vec![0, 2]);
+
+        // Shortening row 0 to 0..0 drops it from 0ms, leaving row 2 active.
         cues[0].end_ms = 0;
-        let bi_sorted = cues
-            .windows(2)
-            .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
-        assert!(bi_sorted);
-        assert_eq!(active_cue_in(&cues, bi_sorted, 0), None);
+        generation += 1;
+        assert_eq!(cache.ensure(&cues, generation).first_at(0).0, None);
+        assert_eq!(cache.ensure(&cues, generation).first_at(500).0, Some(2));
 
-        // Moving an active cue down breaks bi-sorted order; linear scan finds its new index.
-        let mut reordered = vec![
-            Cue::new(1, 0, 2_000, "first"),
-            Cue::new(2, 2_000, 4_000, "second"),
-        ];
-        reordered.swap(0, 1);
-        let bi_sorted = reordered
-            .windows(2)
-            .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
-        assert!(!bi_sorted);
-        assert_eq!(active_cue_in(&reordered, bi_sorted, 0), Some(1));
+        // Moving row 1 to index 0 updates queried indices without sorting cues.
+        cues.swap(0, 1);
+        generation += 1;
+        assert_eq!(cues[0].id, 2);
+        assert_eq!(cache.ensure(&cues, generation).first_at(2_000).0, Some(0));
     }
 }
