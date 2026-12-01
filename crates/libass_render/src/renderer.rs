@@ -48,6 +48,9 @@ unsafe impl Send for AssRenderer {}
 
 impl AssRenderer {
     pub fn new() -> Result<Self> {
+        // SAFETY: Initializes an `ASS_Library` and `ASS_Renderer` with a
+        // static NUL-terminated fallback font name; null init results are
+        // checked and cleaned up on failure.
         unsafe {
             let library = ffi::ass_library_init();
             if library.is_null() {
@@ -84,6 +87,8 @@ impl AssRenderer {
     /// Replaces the current script. `script` must be UTF-8 ASS; `ass_read_memory` copies it.
     pub fn load(&mut self, script: &str) -> Result<()> {
         let mut bytes = script.as_bytes().to_vec();
+        // SAFETY: `self.library` is live and `bytes` is valid for `bytes.len()`
+        // bytes during the call (`ass_read_memory` copies the buffer).
         let track = unsafe {
             ffi::ass_read_memory(
                 self.library,
@@ -95,6 +100,8 @@ impl AssRenderer {
         if track.is_null() {
             bail!("libass could not parse the script");
         }
+        // SAFETY: Exclusive `&mut self` guarantees no concurrent access to
+        // `pending_free` or `track`; any previous `pending_free` is freed once.
         unsafe {
             self.free_pending();
             if !self.track.is_null() {
@@ -109,6 +116,8 @@ impl AssRenderer {
 
     /// Releases the current track; later renders are blank until a new script loads.
     pub fn clear(&mut self) {
+        // SAFETY: `self.track` and `self.pending_free` are non-null only when
+        // owned by `self`, and each is freed at most once before nulling.
         unsafe {
             if !self.track.is_null() {
                 ffi::ass_free_track(self.track);
@@ -123,6 +132,7 @@ impl AssRenderer {
     /// pixels); `storage` is the native video size, which libass uses to scale blur/outlines.
     pub fn set_size(&mut self, frame: (i32, i32), storage: (i32, i32)) {
         if self.sizes != (frame, storage) {
+            // SAFETY: `self.renderer` is live and uniquely accessed via `&mut self`.
             unsafe {
                 ffi::ass_set_frame_size(self.renderer, frame.0, frame.1);
                 ffi::ass_set_storage_size(self.renderer, storage.0, storage.1);
@@ -145,6 +155,9 @@ impl AssRenderer {
         if frame_w <= 0 || frame_h <= 0 {
             return Rendered::Blank;
         }
+        // SAFETY: `self.renderer` and `self.track` are live and non-null, and
+        // `build_bitmap` only borrows the returned `ASS_Image` list before the
+        // next libass call (`free_pending`).
         unsafe {
             let mut change = 0;
             let first = ffi::ass_render_frame(self.renderer, self.track, now_ms, &mut change);
@@ -160,6 +173,8 @@ impl AssRenderer {
 
     unsafe fn free_pending(&mut self) {
         if !self.pending_free.is_null() {
+            // SAFETY: `self.pending_free` is a valid, unfreed `ASS_Track`
+            // uniquely owned by `self` and nulled immediately after freeing.
             unsafe {
                 ffi::ass_free_track(self.pending_free);
             }
@@ -173,6 +188,8 @@ unsafe fn build_bitmap(first: *mut ffi::ASS_Image, frame_w: i32, frame_h: i32) -
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     let mut p = first;
     while !p.is_null() {
+        // SAFETY: `p` is a non-null node in the linked list returned by
+        // `ass_render_frame`, valid until the next libass call.
         let image = unsafe { &*p };
         if image.w > 0 && image.h > 0 {
             x0 = x0.min(image.dst_x);
@@ -193,8 +210,12 @@ unsafe fn build_bitmap(first: *mut ffi::ASS_Image, frame_w: i32, frame_h: i32) -
 
     let mut p = first;
     while !p.is_null() {
+        // SAFETY: `p` is a non-null node in the `ASS_Image` linked list.
         let image = unsafe { &*p };
         p = image.next;
+        if image.w <= 0 || image.h <= 0 || image.bitmap.is_null() || image.stride < image.w {
+            continue;
+        }
 
         let c = image.color;
         let (sr, sg, sb) = ((c >> 24) & 0xff, (c >> 16) & 0xff, (c >> 8) & 0xff);
@@ -205,12 +226,16 @@ unsafe fn build_bitmap(first: *mut ffi::ASS_Image, frame_w: i32, frame_h: i32) -
             if dy < 0 || dy >= h as i32 {
                 continue;
             }
+            // SAFETY: `image.bitmap` is valid for `image.h` rows of `image.stride`
+            // bytes (`0 <= row < image.h` and `image.stride >= image.w > 0`).
             let src_row = unsafe { image.bitmap.add((row * image.stride) as usize) };
             for col in 0..image.w {
                 let dx = image.dst_x + col - x0;
                 if dx < 0 || dx >= w as i32 {
                     continue;
                 }
+                // SAFETY: `0 <= col < image.w <= image.stride`, so `src_row.add(col)`
+                // stays within the current row of `image.bitmap`.
                 let coverage = u32::from(unsafe { *src_row.add(col as usize) });
                 let a = (coverage * opacity + 127) / 255;
                 if a == 0 {
@@ -255,6 +280,8 @@ fn unpremultiply_bgra(buf: &mut [u8]) {
 
 impl Drop for AssRenderer {
     fn drop(&mut self) {
+        // SAFETY: `self` owns `track`, `pending_free`, `renderer`, and `library`
+        // exclusively and releases each in reverse initialization order once.
         unsafe {
             if !self.track.is_null() {
                 ffi::ass_free_track(self.track);

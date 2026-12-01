@@ -48,6 +48,7 @@ pub fn compute_scaled_size(source_w: u32, source_h: u32, box_w: u32, box_h: u32)
 pub fn seek_input(input: &mut ffmpeg::format::context::Input, target_us: i64) -> Result<()> {
     let timestamp =
         (i128::from(target_us.max(0)) * i128::from(ffmpeg::ffi::AV_TIME_BASE) / 1_000_000) as i64;
+    // SAFETY: `input` is a valid, uniquely borrowed `AVFormatContext`.
     unsafe {
         let status = ffmpeg::ffi::avformat_seek_file(
             input.as_mut_ptr(),

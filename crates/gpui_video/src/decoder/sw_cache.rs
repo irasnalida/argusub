@@ -54,6 +54,8 @@ fn sws_colors(colors: Colors) -> (i32, i32) {
 /// this swscale always assumes BT.601 limited range.
 fn apply_frame_colorspace(scaler: &mut scaling::Context, colors: Colors) {
     let (matrix, source_range) = sws_colors(colors);
+    // SAFETY: `scaler` is a valid, uniquely owned `SwsContext` and
+    // `sws_getCoefficients` returns a static coefficient table pointer.
     unsafe {
         let coefficients = ffi::sws_getCoefficients(matrix);
         let result = ffi::sws_setColorspaceDetails(
@@ -148,6 +150,8 @@ impl SwCacheEngine {
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().min(4))
             .unwrap_or(4);
+        // SAFETY: `codec_context` is an un-opened `AVCodecContext` owned
+        // uniquely here before `decoder().video()` consumes it.
         unsafe {
             let raw = codec_context.as_mut_ptr();
             (*raw).thread_count = threads as i32;

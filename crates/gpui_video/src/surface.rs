@@ -202,12 +202,14 @@ impl VideoSurface {
         let attached = (|| -> Result<()> {
             let platform_surface = surface.platform_surface()?;
             let visual = visual_of(platform_surface.platform_handle()?)?;
+            // SAFETY: `visual` and `swap_chain` are valid COM objects on GPUI's UI thread.
             unsafe { visual.SetContent(&swap_chain)? };
             // After the compositor is rebuilt (device loss), the surface gets a
             // new visual that has to be given the swap chain again.
             let swap_chain = swap_chain.clone();
             platform_surface.set_compositor_recreated_callback(Rc::new(move |handle| {
                 let visual = visual_of(handle)?;
+                // SAFETY: `visual` and `swap_chain` are valid COM objects on GPUI's UI thread.
                 unsafe { visual.SetContent(&swap_chain)? };
                 Ok(())
             }))

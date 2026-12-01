@@ -72,8 +72,8 @@ impl CapturedFrame {
     /// the same layout as GPUI's `render_to_image`.
     pub fn to_rgba(&self) -> Vec<u8> {
         let mut rgba = Vec::with_capacity(self.bgra.len());
-        for pixel in self.bgra.chunks_exact(4) {
-            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        for &[b, g, r, a] in self.bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[r, g, b, a]);
         }
         rgba
     }
@@ -384,9 +384,15 @@ fn session(
             0
         };
 
+        let params = stream.parameters();
+        // SAFETY: `params` stays alive for the block and wraps a valid
+        // `AVCodecParameters` pointer.
         let (width, height) = unsafe {
-            let parameters = stream.parameters().as_ptr();
-            ((*parameters).width as u32, (*parameters).height as u32)
+            let parameters = params.as_ptr();
+            (
+                (*parameters).width.max(0) as u32,
+                (*parameters).height.max(0) as u32,
+            )
         };
 
         (fps, frame_count, duration_us, width, height)

@@ -31,6 +31,8 @@ mod windows_impl {
     fn load_named(target: &str) -> Result<Option<String>> {
         let target = wide(target);
         let mut credential: *mut CREDENTIALW = ptr::null_mut();
+        // SAFETY: `target` is null-terminated UTF-16 and outlives the call,
+        // and `credential` is a valid stack out-pointer.
         match unsafe {
             CredReadW(
                 PCWSTR(target.as_ptr()),
@@ -46,6 +48,9 @@ mod windows_impl {
         if credential.is_null() {
             return Ok(None);
         }
+        // SAFETY: `credential` is non-null and initialized by `CredReadW`;
+        // `CredentialBlob` is checked non-null and valid for
+        // `CredentialBlobSize` bytes before `CredFree` releases it once.
         let secret = unsafe {
             let credential_ref = &*credential;
             let bytes = if credential_ref.CredentialBlobSize == 0
@@ -85,6 +90,9 @@ mod windows_impl {
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             ..Default::default()
         };
+        // SAFETY: All `PWSTR` and `CredentialBlob` pointers refer to valid
+        // backing `Vec`s kept alive on the stack until after `CredWriteW`
+        // returns.
         let result = unsafe { CredWriteW(&credential, 0) };
         // Keep the backing buffers alive until the call has copied them.
         let _ = (&mut target, &mut user, &mut comment, &mut secret);
@@ -93,6 +101,7 @@ mod windows_impl {
 
     fn delete_named(target_name: &str) -> Result<()> {
         let target = wide(target_name);
+        // SAFETY: `target` is null-terminated UTF-16 and outlives the call.
         match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
             Ok(()) => Ok(()),
             // Deleting a key that was never stored is not an error.
@@ -108,6 +117,8 @@ mod windows_impl {
     pub fn gemini_key_configured() -> bool {
         let target = wide(GEMINI_TARGET);
         let mut credential: *mut CREDENTIALW = ptr::null_mut();
+        // SAFETY: `target` is null-terminated UTF-16 and outlives the call,
+        // and `credential` is a valid stack out-pointer.
         let found = unsafe {
             CredReadW(
                 PCWSTR(target.as_ptr()),
@@ -118,6 +129,8 @@ mod windows_impl {
         }
         .is_ok();
         if found && !credential.is_null() {
+            // SAFETY: `credential` is non-null, allocated by `CredReadW`, and
+            // freed once here.
             unsafe { CredFree(credential as *const c_void) };
         }
         found

@@ -119,6 +119,9 @@ unsafe impl Send for Renderer {}
 impl Renderer {
     /// Creates the device and a composition swap chain of `width` x `height`.
     pub(crate) fn new(width: u32, height: u32) -> Result<Self> {
+        // SAFETY: Creates a D3D11 hardware device, enables multithread
+        // protection, queries the DXGI factory, and builds a DirectComposition
+        // swap chain using valid stack out-pointers and initialized descriptors.
         unsafe {
             let mut device = None;
             let mut context = None;
@@ -210,6 +213,9 @@ impl Renderer {
         // The views onto the back buffer live only for one blit, so nothing
         // references the buffers; the processor is sized to the target.
         self.processor = None;
+        // SAFETY: All outstanding views onto the swap chain back buffer have
+        // been dropped, and `ClearState`/`Flush` detach any bound references on
+        // the owning render thread before `ResizeBuffers`.
         unsafe {
             self.context.ClearState();
             self.context.Flush();
@@ -290,6 +296,7 @@ impl Renderer {
         }
         // Waits for the next vertical blank, which paces the player thread.
         // GPUI's thread never presents.
+        // SAFETY: `swap_chain` is valid and only presented from this owning thread.
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)) }
             .ok()
             .context("presenting the video swap chain (device removal is not handled yet)")
@@ -317,6 +324,8 @@ impl Renderer {
             OutputHeight: target.1,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
+        // SAFETY: `video_device` and `video_context` belong to `self.device`,
+        // `description` is initialized, and all calls happen on `&mut self`.
         unsafe {
             let enumerator = self
                 .video_device
@@ -349,6 +358,11 @@ impl Renderer {
         self.ensure_processor(source)?;
         let processor = self.processor.as_ref().context("no video processor")?;
         let target = self.size;
+        // SAFETY: `texture` and `swap_chain` live on `self.device`. `stream` is
+        // zeroed (valid for `D3D11_VIDEO_PROCESSOR_STREAM`), `pInputSurface`
+        // keeps `input_view` alive for `VideoProcessorBlt` and is reclaimed via
+        // `ManuallyDrop::into_inner` immediately after so it is never leaked or
+        // double-dropped.
         unsafe {
             let input_description = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
@@ -457,11 +471,19 @@ impl Renderer {
             self.upload = Some(self.create_upload(size)?);
         }
         let upload = self.upload.as_ref().context("no upload texture")?;
+        // SAFETY: `upload.staging` is a CPU-writable NV12 texture of `size`
+        // (even dimensions). `Map` initializes `mapped.pData` for at least
+        // `pitch * (size.1 + size.1 / 2)` bytes (verified non-null below) and we
+        // `Unmap` before copying to `upload.texture`.
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
                 .Map(&upload.staging, 0, D3D11_MAP_WRITE, 0, Some(&mut mapped))
                 .context("mapping the NV12 staging texture")?;
+            if mapped.pData.is_null() {
+                self.context.Unmap(&upload.staging, 0);
+                bail!("mapped NV12 staging texture returned null pointer");
+            }
             let pitch = mapped.RowPitch as usize;
             let base = mapped.pData as *mut u8;
             // Luma rows, then chroma (interleaved CbCr, half the rows) right
@@ -507,6 +529,8 @@ impl Renderer {
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
+        // SAFETY: `self.device` is valid, `description` has even NV12
+        // dimensions, and the out-pointers live on the stack.
         unsafe {
             let mut texture = None;
             self.device
@@ -548,11 +572,18 @@ impl Renderer {
             .bgra_upload
             .as_ref()
             .context("no BGRA upload texture")?;
+        // SAFETY: `upload.staging` is a CPU-writable BGRA texture of `size`.
+        // `Map` initializes `mapped.pData` for `pitch * size.1` bytes (checked
+        // non-null below) and we `Unmap` before copying to `upload.texture`.
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
                 .Map(&upload.staging, 0, D3D11_MAP_WRITE, 0, Some(&mut mapped))
                 .context("mapping the BGRA staging texture")?;
+            if mapped.pData.is_null() {
+                self.context.Unmap(&upload.staging, 0);
+                bail!("mapped BGRA staging texture returned null pointer");
+            }
             let pitch = mapped.RowPitch as usize;
             copy_plane(
                 bgra,
@@ -586,6 +617,8 @@ impl Renderer {
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
+        // SAFETY: `self.device` is valid, `description` has non-zero BGRA
+        // dimensions, and the out-pointers live on the stack.
         unsafe {
             let mut texture = None;
             self.device
@@ -623,6 +656,9 @@ unsafe fn copy_plane(
         let Some(source) = plane.get(start..start + row_bytes) else {
             return;
         };
+        // SAFETY: Caller guarantees `destination` is valid for `rows * pitch`
+        // writable bytes and does not alias `plane`; `row_bytes <= pitch` and
+        // `source` has length `row_bytes`.
         unsafe {
             std::ptr::copy_nonoverlapping(source.as_ptr(), destination.add(row * pitch), row_bytes);
         }

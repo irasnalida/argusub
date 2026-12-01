@@ -22,6 +22,11 @@ unsafe impl Send for HwDevice {}
 
 impl HwDevice {
     pub(crate) fn new(device: &ID3D11Device) -> Result<Self> {
+        // SAFETY: `av_hwdevice_ctx_alloc` returns an initialized `AVBufferRef`
+        // for `AVHWDeviceContext` whose `hwctx` is `AVD3D11VADeviceContext`
+        // (first field `ID3D11Device *`). `device.clone().into_raw()` hands
+        // FFmpeg one owned COM ref that `av_buffer_unref` releases on failure
+        // or drop.
         unsafe {
             let buffer = ffi::av_hwdevice_ctx_alloc(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA);
             if buffer.is_null() {
@@ -48,6 +53,7 @@ impl HwDevice {
 
     /// A new reference for a codec context's `hw_device_ctx`, which owns it.
     pub(crate) fn new_ref(&self) -> Result<*mut ffi::AVBufferRef> {
+        // SAFETY: `self.buffer` is a valid, live `AVBufferRef` owned by `Self`.
         let reference = unsafe { ffi::av_buffer_ref(self.buffer) };
         if reference.is_null() {
             bail!("av_buffer_ref failed");
@@ -58,6 +64,8 @@ impl HwDevice {
 
 impl Drop for HwDevice {
     fn drop(&mut self) {
+        // SAFETY: `self.buffer` is a valid `AVBufferRef` uniquely owned by
+        // `self`, released once here.
         unsafe { ffi::av_buffer_unref(&mut self.buffer) };
     }
 }
@@ -70,6 +78,8 @@ pub(crate) unsafe extern "C" fn get_format(
     _context: *mut ffi::AVCodecContext,
     formats: *const ffi::AVPixelFormat,
 ) -> ffi::AVPixelFormat {
+    // SAFETY: FFmpeg's `get_format` contract passes a non-empty array of
+    // `AVPixelFormat` values terminated by `AV_PIX_FMT_NONE`.
     unsafe {
         let mut candidate = formats;
         while *candidate != ffi::AVPixelFormat::AV_PIX_FMT_NONE {
@@ -91,6 +101,15 @@ pub(crate) fn frame_texture(
     frame: &ffmpeg_next::frame::Video,
 ) -> Result<(windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, u32)> {
     use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+    anyhow::ensure!(
+        frame.format() == ffmpeg_next::format::Pixel::D3D11,
+        "expected D3D11VA frame, got {:?}",
+        frame.format()
+    );
+    // SAFETY: `frame` is a live `AVFrame` with `AV_PIX_FMT_D3D11`, so
+    // `data[0]` is a borrowed `ID3D11Texture2D` COM pointer valid for `frame`'s
+    // lifetime and `data[1]` is the integer array slice index. `clone()` takes
+    // an owned COM ref before returning.
     unsafe {
         let raw = frame.as_ptr();
         let texture = (*raw).data[0] as *mut c_void;

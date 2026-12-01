@@ -11,6 +11,8 @@ fn main() {
     }
 
     // vcpkg's x64-windows triplet installs DLLs and import libraries.
+    // SAFETY: Build scripts run single-threaded, so no other thread reads the
+    // process environment concurrently.
     unsafe { std::env::set_var("VCPKGRS_DYNAMIC", "1") };
     vcpkg::find_package("libass").expect(
         "libass not found: set LIBASS_DIR to a folder containing lib/ass.lib, or run \

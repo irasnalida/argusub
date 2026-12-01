@@ -89,6 +89,8 @@ impl OverlayPipeline {
 
         let mut vertex_shader = None;
         let mut pixel_shader = None;
+        // SAFETY: `device` is a valid D3D11 device; `blob_bytes` returns valid
+        // bytecode slices and the output `Option<...>` slots live on the stack.
         unsafe {
             device
                 .CreateVertexShader(
@@ -119,6 +121,8 @@ impl OverlayPipeline {
             MaxLOD: f32::MAX,
         };
         let mut sampler = None;
+        // SAFETY: `device` is valid, `sampler_desc` is initialized, and
+        // `sampler` is a valid out-pointer.
         unsafe {
             device
                 .CreateSamplerState(&sampler_desc, Some(&mut sampler))
@@ -126,6 +130,8 @@ impl OverlayPipeline {
         }
 
         // Straight alpha over the video: src * a + dst * (1 - a).
+        // SAFETY: `D3D11_RENDER_TARGET_BLEND_DESC` is a plain Win32 POD struct
+        // where all-zero is valid (`BlendEnable = FALSE`, etc.).
         let mut targets: [D3D11_RENDER_TARGET_BLEND_DESC; 8] = unsafe { std::mem::zeroed() };
         targets[0] = D3D11_RENDER_TARGET_BLEND_DESC {
             BlendEnable: TRUE,
@@ -143,6 +149,8 @@ impl OverlayPipeline {
             RenderTarget: targets,
         };
         let mut blend = None;
+        // SAFETY: `device` is valid, `blend_desc` is initialized, and `blend`
+        // is a valid out-pointer.
         unsafe {
             device
                 .CreateBlendState(&blend_desc, Some(&mut blend))
@@ -182,8 +190,11 @@ impl OverlayPipeline {
             return Ok(());
         };
 
+        // SAFETY: `swap_chain` is a valid DXGI swap chain with buffer 0.
         let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0) }?;
         let mut target = None;
+        // SAFETY: `device` and `back_buffer` belong to the same D3D11 device
+        // and `target` is a valid out-pointer.
         unsafe {
             device
                 .CreateRenderTargetView(&back_buffer, None, Some(&mut target))
@@ -199,6 +210,9 @@ impl OverlayPipeline {
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
+        // SAFETY: `context` and all bound D3D11 resources (`target`, shaders,
+        // `sampler`, `texture.view`, `blend`) belong to `device` and are only
+        // accessed on the owning render thread.
         unsafe {
             context.OMSetRenderTargets(Some(&[Some(target)]), None);
             context.RSSetViewports(Some(&[viewport]));
@@ -225,6 +239,14 @@ impl OverlayPipeline {
         context: &ID3D11DeviceContext,
         frame: &OverlayFrame,
     ) -> Result<()> {
+        let expected_bytes = frame.w as usize * frame.h as usize * 4;
+        if frame.bgra.len() < expected_bytes {
+            bail!(
+                "overlay bitmap is {} bytes, expected {expected_bytes}",
+                frame.bgra.len()
+            );
+        }
+
         if self.texture.as_ref().map(|texture| texture.size) != Some((frame.w, frame.h)) {
             let description = D3D11_TEXTURE2D_DESC {
                 Width: frame.w,
@@ -242,6 +264,8 @@ impl OverlayPipeline {
                 MiscFlags: 0,
             };
             let mut texture = None;
+            // SAFETY: `device` is valid, `description` is non-zero BGRA, and
+            // `texture` is a valid out-pointer.
             unsafe {
                 device
                     .CreateTexture2D(&description, None, Some(&mut texture))
@@ -249,6 +273,8 @@ impl OverlayPipeline {
             }
             let texture = texture.context("no overlay texture")?;
             let mut view = None;
+            // SAFETY: `texture` was just created on `device` with
+            // `D3D11_BIND_SHADER_RESOURCE` and `view` is a valid out-pointer.
             unsafe {
                 device
                     .CreateShaderResourceView(&texture, None, Some(&mut view))
@@ -264,6 +290,8 @@ impl OverlayPipeline {
         let Some(texture) = &self.texture else {
             return Ok(());
         };
+        // SAFETY: `frame.bgra` has at least `frame.w * frame.h * 4` bytes (verified
+        // above), matching `texture.texture`'s dimensions and `frame.w * 4` row pitch.
         unsafe {
             context.UpdateSubresource(
                 &texture.texture,
@@ -283,6 +311,9 @@ fn compile_shader(entry: &str, target: &str) -> Result<ID3DBlob> {
     let target = std::ffi::CString::new(target).context("shader target")?;
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
+    // SAFETY: `SHADER` is valid UTF-8 source for `SHADER.len()` bytes, `entry`
+    // and `target` are null-terminated `CString`s alive for the call, and
+    // `code`/`errors` are valid stack out-pointers.
     let result = unsafe {
         D3DCompile(
             SHADER.as_ptr().cast(),
@@ -308,6 +339,8 @@ fn compile_shader(entry: &str, target: &str) -> Result<ID3DBlob> {
 }
 
 fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
+    // SAFETY: `blob` is a valid `ID3DBlob` whose buffer pointer is valid for
+    // `GetBufferSize()` bytes for the lifetime of `&ID3DBlob`.
     unsafe {
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
     }

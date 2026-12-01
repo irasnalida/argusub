@@ -500,9 +500,16 @@ fn resample_and_push(
         return Ok(true);
     }
 
-    let mut data: &[f32] = unsafe {
-        std::slice::from_raw_parts(resampled.data(0).as_ptr().cast::<f32>(), num_samples)
-    };
+    let bytes = resampled.data(0);
+    let ptr = bytes.as_ptr().cast::<f32>();
+    anyhow::ensure!(
+        bytes.len() >= num_samples * std::mem::size_of::<f32>() && ptr.is_aligned(),
+        "resampled audio buffer ({} bytes) too small or unaligned for {num_samples} samples",
+        bytes.len()
+    );
+    // SAFETY: `resampler` outputs packed `f32` samples; byte length and
+    // alignment for `num_samples` are verified immediately above.
+    let mut data: &[f32] = unsafe { std::slice::from_raw_parts(ptr, num_samples) };
 
     data = &data[(skip_frames * channels as usize).min(data.len())..];
 

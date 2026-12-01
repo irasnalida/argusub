@@ -60,6 +60,9 @@ impl HwDecoder {
         };
 
         let mut is_hw_active = false;
+        // SAFETY: `codec_context` is an un-opened `AVCodecContext` owned here;
+        // `hardware.new_ref()` hands FFmpeg an owned `AVBufferRef` and `hw::get_format`
+        // matches FFmpeg's `get_format` signature.
         unsafe {
             let raw = codec_context.as_mut_ptr();
             match HwDevice::new(device) {
