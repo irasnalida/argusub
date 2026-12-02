@@ -1,8 +1,6 @@
 //! Crop OCR: capture the current frame, send the selected region to Gemini,
 //! and write the recognized text and translation into a cue.
 
-use std::sync::Arc;
-
 use anyhow::Context as _;
 use gpui_kit::{AppContext, Context};
 
@@ -43,15 +41,12 @@ impl Editor {
         } else {
             crate::ass::AssScript::default_for(width, height)
         };
-        self.ass_script = Arc::new(builder.render(&self.cues, false));
-        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+        self.ass_track
+            .reset_full(std::sync::Arc::new(builder.render(&self.cues, false)));
         self.ass_builder = Some(builder);
         self.ass_generated = true;
         self.ass_play_res = (width, height);
-        self.ass_full_text = None;
-        self.ass_last_visible_text = None;
-        self.ass_rendered_at = None;
-        self.ass_load_state = super::AssLoadState::Full;
+        self.edit_gen = self.edit_gen.wrapping_add(1);
     }
 
     /// Starts OCR for a normalized crop area. `overwrite` replaces the anchor

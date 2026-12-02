@@ -70,24 +70,13 @@ mod dialogs;
 mod io;
 mod model;
 mod panels;
+pub(in crate::editor) use model::ass::{AssLoadState, AssTrackState};
 pub(in crate::editor) use model::playhead;
 
 mod rows;
 
 mod support;
 mod tools;
-
-/// Which event set libass holds, mirroring Aegisub's single-frame state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum AssLoadState {
-    /// The loaded track no longer matches the cue model.
-    #[default]
-    Stale,
-    /// Only the events visible at this timestamp are loaded.
-    VisibleAt(u64),
-    /// Every event is loaded.
-    Full,
-}
 
 /// Where the workspace places the playback controls and video overlay over the editor body.
 #[derive(Clone, Copy, Debug)]
@@ -138,7 +127,7 @@ pub struct Editor {
     pub(in crate::editor) last_playhead_state: Cell<PlayheadState>,
     pub(in crate::editor) last_workspace_layout: Cell<WorkspaceLayoutState>,
     pub(in crate::editor) last_status_state: RefCell<StatusState>,
-    pub(in crate::editor) last_overlay_window: Cell<Option<(u64, usize, DisplayWindow)>>,
+    pub(in crate::editor) last_overlay_window: Cell<Option<(u64, u64, usize, DisplayWindow)>>,
     pub(in crate::editor) last_overlay_stamp: Cell<Option<video_pane::VisualOverlayStamp>>,
     pub(in crate::editor) last_table_height_bits: Cell<u32>,
     pub(in crate::editor) last_table_selected: RefCell<BTreeSet<u64>>,
@@ -258,24 +247,14 @@ pub struct Editor {
     pub(super) volume: f32,
     pub(super) muted: bool,
     video_path: Option<PathBuf>,
-    /// The ASS script the video surface should draw; empty when there are no subtitles.
-    ass_script: Arc<String>,
-    /// Cached full generated script; dropped whenever the cues or the play
-    /// resolution change.
-    ass_full_text: Option<Arc<String>>,
-    /// The visible-only script last published, for deduplicating reloads.
-    ass_last_visible_text: Option<Arc<String>>,
-    /// Timestamp of the last publish, for deduplicating reloads.
-    ass_rendered_at: Option<u64>,
-    /// Which event set `ass_script` currently holds.
-    ass_load_state: AssLoadState,
-    /// Bumped whenever `ass_script` is replaced.
-    ass_script_gen: u64,
-    /// Generation already handed to the renderer.
-    ass_script_applied: u64,
-    /// Whether `ass_script` was generated from `cues` (SRT) rather than loaded verbatim.
+    /// Subtitle script state and generation counter handed to the renderer.
+    ass_track: AssTrackState,
+    /// Bumped whenever cues, styles, `ass_builder`, or `ass_play_res` change so
+    /// the visual overlay invalidates independently of subtitle reloads.
+    edit_gen: u64,
+    /// Whether `ass_track.script` was generated from `cues` (SRT) rather than loaded verbatim.
     ass_generated: bool,
-    /// The header and event format used to regenerate `ass_script` after edits.
+    /// The header and event format used to regenerate `ass_track.script` after edits.
     ass_builder: Option<ass::AssScript>,
     /// Video size the generated script was built for; `(0, 0)` until the stream is parsed.
     ass_play_res: (u32, u32),
@@ -566,13 +545,8 @@ impl Editor {
             volume: 0.5,
             muted: false,
             video_path: None,
-            ass_script: blank_script,
-            ass_full_text: None,
-            ass_last_visible_text: None,
-            ass_rendered_at: None,
-            ass_load_state: AssLoadState::Full,
-            ass_script_gen: 1,
-            ass_script_applied: 0,
+            ass_track: AssTrackState::new(blank_script),
+            edit_gen: 1,
             ass_generated: true,
             ass_builder: Some(blank),
             ass_play_res: (384, 288),
@@ -649,20 +623,21 @@ impl Editor {
     pub(in crate::editor) fn overlay_display_window_at(
         &self,
         ms: u64,
-    ) -> (u64, usize, DisplayWindow) {
+    ) -> (u64, u64, usize, DisplayWindow) {
         let mut cache = self.cue_time_index.borrow_mut();
         let index = cache.ensure(&self.cues, self.cue_timing_gen);
         let (window, scanned) = index.display_window_at(ms);
         crate::bench::add(crate::bench::Stat::CuesScanned, scanned);
-        (self.cue_timing_gen, self.cues.len(), window)
+        (self.edit_gen, self.cue_timing_gen, self.cues.len(), window)
     }
 
     /// Whether advancing the playhead to `ms` can change the visual overlay.
     /// Returns `false` in `O(1)` when `ms` stays inside the cached display
-    /// window for the current `(cue_timing_gen, cues.len())`.
+    /// window for the current `(edit_gen, cue_timing_gen, cues.len())`.
     pub(in crate::editor) fn overlay_needs_frame_refresh(&self, ms: u64) -> bool {
         model::playback::should_refresh_overlay_on_frame(
             self.last_overlay_window.get(),
+            self.edit_gen,
             self.cue_timing_gen,
             self.cues.len(),
             ms,
@@ -806,7 +781,7 @@ impl Editor {
                 self.play_until_ms = None;
                 // Keep the loaded subtitle, but the new surface has to be given
                 // its script on the next render.
-                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                self.ass_track.invalidate_surface();
                 self.start_video_listener(cx);
 
                 // A sibling subtitle is a convenience only when no document is
@@ -826,15 +801,12 @@ impl Editor {
                 // Default style.
                 if self.ass_builder.is_none() {
                     let blank = ass::AssScript::new_file(384, 288);
-                    self.ass_script = Arc::new(blank.render(&[], false));
-                    self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
+                    self.ass_track
+                        .reset_full(Arc::new(blank.render(&[], false)));
                     self.ass_builder = Some(blank);
                     self.ass_generated = true;
                     self.ass_play_res = (384, 288);
-                    self.ass_load_state = AssLoadState::Full;
-                    self.ass_full_text = None;
-                    self.ass_last_visible_text = None;
-                    self.ass_rendered_at = None;
+                    self.edit_gen = self.edit_gen.wrapping_add(1);
                 }
                 self.sync_active_cue(cx);
                 self.sync_playhead(cx);
@@ -897,16 +869,12 @@ impl Editor {
                 self.drawing_preset = None;
                 self.drawing_guides.clear();
                 self.ocr_drag = None;
-                self.ass_script = loaded.script;
+                // The file is loaded whole; visible-only tracks only start after an edit.
+                self.ass_track.reset_full(loaded.script);
                 self.ass_generated = loaded.generated;
                 self.ass_builder = Some(loaded.builder);
                 self.ass_play_res = video_size;
-                self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-                // The file is loaded whole; visible-only tracks only start after an edit.
-                self.ass_full_text = None;
-                self.ass_last_visible_text = None;
-                self.ass_rendered_at = None;
-                self.ass_load_state = AssLoadState::Full;
+                self.edit_gen = self.edit_gen.wrapping_add(1);
                 self.status =
                     format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
             }
@@ -956,15 +924,12 @@ impl Editor {
         self.drawing_preset = None;
         self.drawing_guides.clear();
         self.ocr_drag = None;
-        self.ass_script = Arc::new(blank.render(&self.cues, false));
+        self.ass_track
+            .reset_full(Arc::new(blank.render(&self.cues, false)));
         self.ass_generated = true;
         self.ass_builder = Some(blank);
         self.ass_play_res = (width, height);
-        self.ass_script_gen = self.ass_script_gen.wrapping_add(1);
-        self.ass_full_text = None;
-        self.ass_last_visible_text = None;
-        self.ass_rendered_at = None;
-        self.ass_load_state = AssLoadState::Full;
+        self.edit_gen = self.edit_gen.wrapping_add(1);
         self.status = "New subtitle file".into();
         self.sync_active_cue(cx);
         self.cue_editor_loaded = None;

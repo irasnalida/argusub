@@ -96,15 +96,19 @@ impl Editor {
 }
 
 pub(in crate::editor) fn should_refresh_overlay_on_frame(
-    cached_window: Option<(u64, usize, DisplayWindow)>,
+    cached_window: Option<(u64, u64, usize, DisplayWindow)>,
+    edit_gen: u64,
     timing_gen: u64,
     cue_len: usize,
     ms: u64,
     overlay_follows_playhead: bool,
 ) -> bool {
     overlay_follows_playhead
-        || !cached_window.is_some_and(|(gen_tag, len, window)| {
-            gen_tag == timing_gen && len == cue_len && window.contains(ms)
+        || !cached_window.is_some_and(|(cached_edit_gen, cached_timing_gen, len, window)| {
+            cached_edit_gen == edit_gen
+                && cached_timing_gen == timing_gen
+                && len == cue_len
+                && window.contains(ms)
         })
 }
 
@@ -122,23 +126,30 @@ mod tests {
         ];
         let index = CueTimeIndex::build(&cues);
         let w_initial = index.display_window_at(500).0;
-        let cached = Some((1, cues.len(), w_initial));
+        let cached = Some((1, 1, cues.len(), w_initial));
 
         // Inside [0, 2000) the overlay stays valid with O(1) skip.
-        assert!(!should_refresh_overlay_on_frame(cached, 1, 2, 1_999, false));
+        assert!(!should_refresh_overlay_on_frame(
+            cached, 1, 1, 2, 1_999, false
+        ));
         // Entering an overlapping cue refreshes even though the first cue stays active.
-        assert!(should_refresh_overlay_on_frame(cached, 1, 2, 2_000, false));
+        assert!(should_refresh_overlay_on_frame(
+            cached, 1, 1, 2, 2_000, false
+        ));
 
         // Stepping or scrubbing while paused inside a `\move` cue still needs
         // an overlay sync even when inside the same display window.
-        assert!(should_refresh_overlay_on_frame(cached, 1, 2, 1_999, true));
+        assert!(should_refresh_overlay_on_frame(
+            cached, 1, 1, 2, 1_999, true
+        ));
 
-        // Timing or row-count edits invalidate the cached window even at the same ms.
-        assert!(should_refresh_overlay_on_frame(cached, 2, 2, 500, false));
-        assert!(should_refresh_overlay_on_frame(cached, 1, 3, 500, false));
+        // Content/builder, timing, or row-count edits invalidate the cached window.
+        assert!(should_refresh_overlay_on_frame(cached, 2, 1, 2, 500, false));
+        assert!(should_refresh_overlay_on_frame(cached, 1, 2, 2, 500, false));
+        assert!(should_refresh_overlay_on_frame(cached, 1, 1, 3, 500, false));
 
         // Uncached initial frame always refreshes.
-        assert!(should_refresh_overlay_on_frame(None, 1, 2, 500, false));
+        assert!(should_refresh_overlay_on_frame(None, 1, 1, 2, 500, false));
 
         // End-inclusive boundary keeps `[2000, 4001)` valid at `end_ms` and exits at `end_ms + 1`.
         let w_overlap = index.display_window_at(2_000).0;
@@ -149,9 +160,10 @@ mod tests {
                 hi: Some(4_001)
             }
         );
-        let cached_overlap = Some((1, cues.len(), w_overlap));
+        let cached_overlap = Some((1, 1, cues.len(), w_overlap));
         assert!(!should_refresh_overlay_on_frame(
             cached_overlap,
+            1,
             1,
             2,
             4_000,
@@ -159,6 +171,7 @@ mod tests {
         ));
         assert!(should_refresh_overlay_on_frame(
             cached_overlap,
+            1,
             1,
             2,
             4_001,

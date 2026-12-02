@@ -1,6 +1,6 @@
 //! Visual typesetting, vector shapes, OCR and ASS tag helpers.
 
-use crate::editor::{AssLoadState, Editor};
+use crate::editor::Editor;
 
 pub(in crate::editor) mod cue_tags;
 pub(in crate::editor) mod ocr_tool;

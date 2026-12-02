@@ -72,7 +72,7 @@ impl Editor {
         );
         // Playback crosses events, so a visible-only track would go blank after
         // the current frame. Load everything once, before it starts moving.
-        if starting && self.ass_generated && self.ass_load_state != AssLoadState::Full {
+        if starting && self.ass_generated && self.ass_track.load_state != AssLoadState::Full {
             self.publish_full_ass_at(self.current_ms());
             self.sync_ass();
         }

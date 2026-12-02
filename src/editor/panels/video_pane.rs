@@ -88,7 +88,7 @@ struct VectorView {
 /// Inputs that determine the non-hover geometry of the video overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::editor) struct VisualOverlayStamp {
-    script_gen: u64,
+    edit_gen: u64,
     timing_gen: u64,
     cue_len: usize,
     display_window: DisplayWindow,
@@ -713,13 +713,13 @@ impl Editor {
         let hover_dependent_vector = tool.is_shape_editor()
             && matches!(self.vector_mode, VectorMode::Convert | VectorMode::Insert);
         let now = self.current_ms();
-        let (timing_gen, cue_len, display_window) = self.overlay_display_window_at(now);
+        let (edit_gen, timing_gen, cue_len, display_window) = self.overlay_display_window_at(now);
         self.last_overlay_window
-            .set(Some((timing_gen, cue_len, display_window)));
+            .set(Some((edit_gen, timing_gen, cue_len, display_window)));
         let follow_ms = (self.overlay_follows_playhead() || interaction_active).then_some(now);
         let reset_gen = self.visual_hover_reset_gen;
         let stamp = VisualOverlayStamp {
-            script_gen: self.ass_script_gen,
+            edit_gen,
             timing_gen,
             cue_len,
             display_window,
