@@ -239,7 +239,10 @@ impl OverrideState {
 
     fn set_color(&mut self, field: usize, value: &str) {
         if let Some(color) = AssColor::parse(value) {
-            self.colors[field] = color;
+            self.colors[field] = AssColor {
+                a: self.colors[field].a,
+                ..color
+            };
             self.overrides[field] = true;
         }
     }
@@ -301,25 +304,22 @@ fn toggle_tags(
     insert_tags(text, range, &open, &close)
 }
 
-/// The colour and (when it changes) alpha override for a field, plus the tags
-/// that restore what was effective before it.
-fn color_override_tags(field: usize, color: AssColor, base: AssColor) -> (String, String) {
+/// The colour and (when it differs from `effective_alpha`) alpha override block for `field`.
+fn color_override_tag(field: usize, color: AssColor, effective_alpha: u8) -> String {
     let number = field + 1;
-    let mut open = format!("\\{number}c{}", color.to_override_color());
-    let mut close = format!("\\{number}c{}", base.to_override_color());
-    if color.a != base.a {
-        open.push_str(&format!("\\{number}a{}", color.to_override_alpha()));
-        close.push_str(&format!("\\{number}a{}", base.to_override_alpha()));
+    let mut tag = format!("\\{number}c{}", color.to_override_color());
+    if color.a != effective_alpha {
+        tag.push_str(&format!("\\{number}a{}", color.to_override_alpha()));
     }
-    (format!("{{{open}}}"), format!("{{{close}}}"))
+    format!("{{{tag}}}")
 }
 
 /// Rewrites the colour tags for `field` in an override block's inner text.
 ///
 /// Existing tags keep their position and spelling; a missing colour tag is
 /// appended, and a missing alpha tag is appended only when the colour's alpha
-/// differs from the colour before the block.
-fn set_color_in_block(block: &str, field: usize, color: AssColor, base_alpha: u8) -> String {
+/// differs from the effective alpha at the block.
+fn set_color_in_block(block: &str, field: usize, color: AssColor, effective_alpha: u8) -> String {
     let color_name = format!("{}c", field + 1);
     let alpha_name = format!("{}a", field + 1);
     let mut seen_color = false;
@@ -351,7 +351,7 @@ fn set_color_in_block(block: &str, field: usize, color: AssColor, base_alpha: u8
     if !seen_color {
         out.push_str(&format!("\\{color_name}{}", color.to_override_color()));
     }
-    if !seen_alpha && color.a != base_alpha {
+    if !seen_alpha && color.a != effective_alpha {
         out.push_str(&format!("\\{alpha_name}{}", color.to_override_alpha()));
     }
     out
@@ -401,96 +401,64 @@ fn clamp_char_range(text: &str, range: Range<usize>) -> Range<usize> {
 }
 
 /// Inserts or ensures an override tag for `field` when opening the color picker,
-/// returning `(new_text, editor_selection, block_caret, wrapped_len)`.
+/// returning `(new_text, editor_selection, block_caret)`.
 fn begin_color_edit(
     text: &str,
     range: Range<usize>,
     field: usize,
     initial: AssColor,
-    base: AssColor,
-) -> (String, Range<usize>, usize, usize) {
+) -> (String, Range<usize>, usize) {
     let clamped = clamp_char_range(text, range);
     if let Some(block) = override_block_at(text, clamped.start) {
         let inner = &text[block.start + 1..block.end - 1];
-        let new_inner = set_color_in_block(inner, field, initial, base.a);
+        let new_inner = set_color_in_block(inner, field, initial, initial.a);
         let block_caret = block.start + 1;
         let (new_text, editor_range) = if new_inner == inner {
-            (text.to_string(), clamped)
+            (text.to_string(), clamped.start..clamped.start)
         } else {
             replace_block(text, block, &new_inner)
         };
-        return (new_text, editor_range, block_caret, 0);
+        return (new_text, editor_range, block_caret);
     }
 
-    let (open, close) = color_override_tags(field, initial, base);
-    let wrapped_len = if clamped.is_empty() {
-        0
-    } else {
-        clamped.end - clamped.start
-    };
+    let open = color_override_tag(field, initial, initial.a);
     let block_caret = clamped.start + 1;
-    let (new_text, editor_range) = insert_tags(text, clamped, &open, &close);
-    (new_text, editor_range, block_caret, wrapped_len)
+    let (new_text, editor_range) = insert_tags(text, clamped.start..clamped.start, &open, "");
+    (new_text, editor_range, block_caret)
 }
 
 /// Rewrites the tracked override block at `block_caret` during a live color edit.
 fn update_color_edit(
     text: &str,
     block_caret: usize,
-    wrapped_len: usize,
     field: usize,
     color: AssColor,
-    base: AssColor,
+    effective_alpha: u8,
 ) -> Option<(String, Range<usize>)> {
     let block = override_block_at(text, block_caret)?;
     let inner = &text[block.start + 1..block.end - 1];
-    let new_inner = set_color_in_block(inner, field, color, base.a);
+    let new_inner = set_color_in_block(inner, field, color, effective_alpha);
     if new_inner == inner {
         return None;
     }
-    let (new_text, caret_range) = replace_block(text, block, &new_inner);
-    let editor_range = if wrapped_len > 0 {
-        let start = caret_range.start.min(new_text.len());
-        let end = (start + wrapped_len).min(new_text.len());
-        start..end
-    } else {
-        caret_range
-    };
-    Some((new_text, editor_range))
-}
-
-#[cfg(test)]
-fn apply_color_override(
-    text: &str,
-    range: Range<usize>,
-    field: usize,
-    color: AssColor,
-    base: AssColor,
-) -> Option<(String, Range<usize>)> {
-    if let Some(block) = override_block_at(text, range.start) {
-        let inner = &text[block.start + 1..block.end - 1];
-        let new_inner = set_color_in_block(inner, field, color, base.a);
-        if new_inner == inner {
-            return None;
-        }
-        return Some(replace_block(text, block, &new_inner));
-    }
-    if color == base {
-        return None;
-    }
-    let (open, close) = color_override_tags(field, color, base);
-    Some(insert_tags(text, range, &open, &close))
+    Some(replace_block(text, block, &new_inner))
 }
 
 /// Toggles `style` at `range`, rewriting the override block the range starts in
 /// or wrapping the selection with a toggle pair.
+///
+/// An empty caret on a block's opening brace edits that block, but a non-empty
+/// selection that starts there is wrapped so the toggle stays scoped to the
+/// selection instead of running to the end of the line.
 fn apply_flag_toggle(
     text: &str,
     range: Range<usize>,
     style: InlineStyle,
     active: bool,
 ) -> (String, Range<usize>) {
-    if let Some(block) = override_block_at(text, range.start) {
+    if let Some(block) = override_block_at(text, range.start)
+        && (range.is_empty() || range.start > block.start)
+    {
         let inner = &text[block.start + 1..block.end - 1];
         let new_inner = set_flag_in_block(inner, style, !active);
         return replace_block(text, block, &new_inner);
@@ -667,12 +635,10 @@ impl Editor {
         let initial = self
             .override_state_including_caret(clamped_range.start, cx)
             .color(field);
-        let base_offset = override_block_at(&original_text, clamped_range.start)
-            .map_or(clamped_range.start, |block| block.start);
-        let base = self.override_state_at(base_offset, cx).color(field);
+        let effective_alpha = initial.a;
 
-        let (live_text, live_range, block_caret, wrapped_len) =
-            begin_color_edit(&original_text, clamped_range, field, initial, base);
+        let (live_text, live_range, block_caret) =
+            begin_color_edit(&original_text, clamped_range, field, initial);
         if live_text != original_text {
             let editor_text = live_text.clone();
             self.cue_translation_editor.update(cx, |state, cx| {
@@ -703,8 +669,7 @@ impl Editor {
                         cue_id,
                         field,
                         block_caret,
-                        wrapped_len,
-                        base,
+                        effective_alpha,
                         color,
                         false,
                         cx,
@@ -717,8 +682,7 @@ impl Editor {
                         cue_id,
                         field,
                         block_caret,
-                        wrapped_len,
-                        base,
+                        effective_alpha,
                         color,
                         true,
                         cx,
@@ -758,8 +722,7 @@ impl Editor {
         cue_id: u64,
         field: usize,
         block_caret: usize,
-        wrapped_len: usize,
-        base: AssColor,
+        effective_alpha: u8,
         color: AssColor,
         focus_editor: bool,
         cx: &mut Context<Self>,
@@ -770,7 +733,7 @@ impl Editor {
         let text = self.cues[index].editor_text(CueField::Translation);
 
         if let Some((new_text, new_range)) =
-            update_color_edit(&text, block_caret, wrapped_len, field, color, base)
+            update_color_edit(&text, block_caret, field, color, effective_alpha)
         {
             trace!(
                 "format: colour {} {} at {}",
@@ -948,15 +911,6 @@ impl Editor {
         let mut state = OverrideState::new(self.anchor_style().as_ref());
         let text = self.cue_translation_editor.read(cx).value();
         state.apply_through(&text, offset);
-        state
-    }
-
-    /// The state just before `offset`, ignoring any override block starting at
-    /// or after `offset`.
-    fn override_state_at(&self, offset: usize, cx: &App) -> OverrideState {
-        let mut state = OverrideState::new(self.anchor_style().as_ref());
-        let text = self.cue_translation_editor.read(cx).value();
-        state.apply_before(&text, offset);
         state
     }
 
@@ -1179,24 +1133,32 @@ mod tests {
         assert_eq!(state.color(2).a, 0x80);
         assert!(state.overridden(0));
         assert!(!state.overridden(3));
+
+        // `\1c` only overrides RGB; alpha from `\alpha` or `\1a` stays intact.
+        let mut preserved = OverrideState::new(None);
+        preserved.apply("{\\alpha&H80&\\1c&H00FF00&}Hi");
+        assert_eq!(
+            preserved.color(0),
+            AssColor {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 0x80
+            }
+        );
+        assert_eq!(preserved.color(1).a, 0x80);
     }
 
     #[test]
-    fn colour_tags_restore_the_previous_colour() {
-        let base = AssColor::WHITE;
+    fn colour_tag_formats_color_and_optional_alpha() {
         let color = AssColor {
             r: 0,
             g: 255,
             b: 0,
             a: 0x80,
         };
-        let (open, close) = color_override_tags(2, color, base);
-        assert_eq!(open, "{\\3c&H00FF00&\\3a&H80&}");
-        assert_eq!(close, "{\\3c&HFFFFFF&\\3a&H00&}");
-
-        let (text, range) = insert_tags("Hi", 0..2, &open, &close);
-        assert_eq!(text, "{\\3c&H00FF00&\\3a&H80&}Hi{\\3c&HFFFFFF&\\3a&H00&}");
-        assert_eq!(range, open.len()..open.len() + 2);
+        assert_eq!(color_override_tag(2, color, 0), "{\\3c&H00FF00&\\3a&H80&}");
+        assert_eq!(color_override_tag(2, color, 0x80), "{\\3c&H00FF00&}");
     }
 
     #[test]
@@ -1244,14 +1206,21 @@ mod tests {
     fn colour_edit_rewrites_the_block_under_the_cursor() {
         let text = "aaaa{\\1c&HFFFF00&}bbbb{\\1c&H0000FF&}ccc{\\1c&HC0C0C0&}ddd";
         let offset = text.find("&HFFFF00&").unwrap() + 5;
+        let cyan = AssColor {
+            r: 0,
+            g: 255,
+            b: 255,
+            a: 0,
+        };
         let orange = AssColor {
             r: 255,
             g: 128,
             b: 192,
             a: 0,
         };
-        let (new_text, range) =
-            apply_color_override(text, offset..offset, 0, orange, AssColor::WHITE).unwrap();
+        let (live, _sel, caret) = begin_color_edit(text, offset..offset, 0, cyan);
+        assert_eq!(live, text);
+        let (new_text, range) = update_color_edit(&live, caret, 0, orange, cyan.a).unwrap();
         assert_eq!(
             new_text,
             "aaaa{\\1c&HC080FF&}bbbb{\\1c&H0000FF&}ccc{\\1c&HC0C0C0&}ddd"
@@ -1304,49 +1273,95 @@ mod tests {
     }
 
     #[test]
-    fn colour_edit_outside_a_block_wraps_the_selection() {
-        let (text, range) = apply_color_override("Hi", 0..2, 0, red(), AssColor::WHITE).unwrap();
-        assert_eq!(text, "{\\1c&H0000FF&}Hi{\\1c&HFFFFFF&}");
-        assert_eq!(range, 14..16);
+    fn colour_edit_outside_a_block_inserts_at_start_without_closing() {
+        let (text, range, caret) = begin_color_edit("Hi", 0..2, 0, AssColor::WHITE);
+        assert_eq!(text, "{\\1c&HFFFFFF&}Hi");
+        assert_eq!(range, 14..14);
 
-        // Nothing to do when the colour already matches.
-        assert!(apply_color_override("Hi", 1..1, 0, AssColor::WHITE, AssColor::WHITE).is_none());
+        let (text, range) = update_color_edit(&text, caret, 0, red(), AssColor::WHITE.a).unwrap();
+        assert_eq!(text, "{\\1c&H0000FF&}Hi");
+        assert_eq!(range, 14..14);
     }
 
     #[test]
     fn live_color_edit_inserts_tag_immediately_and_updates_in_place() {
-        // Caret outside a block inserts the color tag right away even if initial == base.
-        let (text, sel, caret, wrapped) =
-            begin_color_edit("Hello", 2..2, 0, AssColor::WHITE, AssColor::WHITE);
+        // Caret outside a block inserts the color tag right away even when matching the style.
+        let (text, sel, caret) = begin_color_edit("Hello", 2..2, 0, AssColor::WHITE);
         assert_eq!(text, "He{\\1c&HFFFFFF&}llo");
         assert_eq!(sel, 16..16);
-        assert_eq!(wrapped, 0);
 
-        let (text, sel) = update_color_edit(&text, caret, wrapped, 0, red(), AssColor::WHITE)
-            .expect("live drag update");
+        let (text, sel) =
+            update_color_edit(&text, caret, 0, red(), AssColor::WHITE.a).expect("live drag update");
         assert_eq!(text, "He{\\1c&H0000FF&}llo");
         assert_eq!(sel, 16..16);
 
-        // Selection outside a block wraps and keeps the selected text highlighted across updates.
-        let (text, sel, caret, wrapped) =
-            begin_color_edit("Hi", 0..2, 0, AssColor::WHITE, AssColor::WHITE);
-        assert_eq!(text, "{\\1c&HFFFFFF&}Hi{\\1c&HFFFFFF&}");
-        assert_eq!(sel, 14..16);
-        assert_eq!(wrapped, 2);
+        // Selection outside a block inserts at start without closing and collapses the selection.
+        let (text, sel, caret) = begin_color_edit("Hi", 0..2, 0, AssColor::WHITE);
+        assert_eq!(text, "{\\1c&HFFFFFF&}Hi");
+        assert_eq!(sel, 14..14);
 
         let translucent = AssColor { a: 0x40, ..red() };
-        let (text, sel) = update_color_edit(&text, caret, wrapped, 0, translucent, AssColor::WHITE)
+        let (text, sel) = update_color_edit(&text, caret, 0, translucent, AssColor::WHITE.a)
             .expect("live alpha update");
-        assert_eq!(text, "{\\1c&H0000FF&\\1a&H40&}Hi{\\1c&HFFFFFF&}");
-        assert_eq!(sel, 22..24);
+        assert_eq!(text, "{\\1c&H0000FF&\\1a&H40&}Hi");
+        assert_eq!(sel, 22..22);
 
         // Inside an existing block without a color tag, it appends cleanly and rewrites in place.
-        let (text, _sel, caret, wrapped) =
-            begin_color_edit("{\\b1}Hi", 2..2, 1, AssColor::WHITE, AssColor::WHITE);
+        let (text, _sel, caret) = begin_color_edit("{\\b1}Hi", 2..2, 1, AssColor::WHITE);
         assert_eq!(text, "{\\b1\\2c&HFFFFFF&}Hi");
-        let (text, _) = update_color_edit(&text, caret, wrapped, 1, red(), AssColor::WHITE)
-            .expect("in-block update");
+        let (text, _) =
+            update_color_edit(&text, caret, 1, red(), AssColor::WHITE.a).expect("in-block update");
         assert_eq!(text, "{\\b1\\2c&H0000FF&}Hi");
+    }
+
+    #[test]
+    fn live_color_edit_overrides_global_alpha_when_picking_opaque() {
+        let text = "{\\alpha&H80&\\1c&HFFFFFF&}Hello";
+        let mut state = OverrideState::new(None);
+        state.apply_through(text, 2);
+        let initial = state.color(0);
+        assert_eq!(initial.a, 0x80);
+
+        let (live, sel, caret) = begin_color_edit(text, 2..2, 0, initial);
+        assert_eq!(live, text);
+        assert_eq!(sel, 2..2);
+
+        // Picking an opaque colour over `\\alpha&H80&` emits `\\1a&H00&`.
+        let (updated, _) =
+            update_color_edit(&live, caret, 0, red(), initial.a).expect("opaque override");
+        assert_eq!(updated, "{\\alpha&H80&\\1c&H0000FF&\\1a&H00&}Hello");
+
+        // Picking a colour with the same alpha as `\\alpha&H80&` does not add a redundant `\\1a`.
+        let same_alpha = AssColor { a: 0x80, ..red() };
+        let (updated, _) =
+            update_color_edit(&live, caret, 0, same_alpha, initial.a).expect("same alpha");
+        assert_eq!(updated, "{\\alpha&H80&\\1c&H0000FF&}Hello");
+    }
+
+    #[test]
+    fn live_color_edit_at_opening_brace_updates_existing_block() {
+        let text = "{\\1c&HFF0000&}Hello";
+        let mut state = OverrideState::new(None);
+        state.apply_through(text, 0);
+        let initial = state.color(0);
+        assert_eq!(
+            initial,
+            AssColor {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 0
+            }
+        );
+
+        let (live, sel, caret) = begin_color_edit(text, 0..0, 0, initial);
+        assert_eq!(live, text);
+        assert_eq!(sel, 0..0);
+
+        let (updated, sel) =
+            update_color_edit(&live, caret, 0, red(), initial.a).expect("update block at 0");
+        assert_eq!(updated, "{\\1c&H0000FF&}Hello");
+        assert_eq!(sel, 14..14);
     }
 
     #[test]
@@ -1369,6 +1384,28 @@ mod tests {
     }
 
     #[test]
+    fn toggle_wraps_a_selection_that_starts_on_the_opening_brace() {
+        // The selection starts on `{`, so it should still be wrapped rather than
+        // treated as a point edit that affects the rest of the line.
+        let text = "{\\i1}Hello world";
+        let (toggled, range) = apply_flag_toggle(text, 0..10, InlineStyle::Bold, false);
+        assert_eq!(toggled, "{\\b1}{\\i1}Hello{\\b0} world");
+        assert_eq!(range, 5..15);
+
+        // With the block already bold, the wrapped selection is unbolded and the
+        // state after it is restored.
+        let (toggled, range) =
+            apply_flag_toggle("{\\b1}Hello world", 0..10, InlineStyle::Bold, true);
+        assert_eq!(toggled, "{\\b0}{\\b1}Hello{\\b1} world");
+        assert_eq!(range, 5..15);
+
+        // An empty caret on the brace still edits the existing block in place.
+        let (toggled, range) = apply_flag_toggle("{\\i1}Hi", 0..0, InlineStyle::Bold, false);
+        assert_eq!(toggled, "{\\i1\\b1}Hi");
+        assert_eq!(range, 8..8);
+    }
+
+    #[test]
     fn caret_state_includes_the_block_under_the_cursor() {
         let text = "aaaa{\\1c&HFFFF00&}bbbb";
         let cyan = AssColor {
@@ -1384,8 +1421,12 @@ mod tests {
         assert!(inside.overridden(0));
 
         let mut before = OverrideState::new(None);
-        before.apply_through(text, 4);
+        before.apply_through(text, 3);
         assert_eq!(before.color(0), AssColor::WHITE);
+
+        let mut at_open = OverrideState::new(None);
+        at_open.apply_through(text, 4);
+        assert_eq!(at_open.color(0), cyan);
 
         let mut just_before_close = OverrideState::new(None);
         just_before_close.apply_through(text, 17);

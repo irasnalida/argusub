@@ -30,20 +30,22 @@ pub(in crate::editor) fn insert_tags(
     (out, selection_start..selection_end)
 }
 
-/// The `{...}` block whose braces contain `offset`, braces included.
+/// The `{...}` block containing `offset` (from `{` through `}` inclusive),
+/// braces included.
 ///
-/// A cursor on the opening brace or just after the closing brace is outside the
-/// block: the tags only take effect after the block ends.
+/// A cursor right on the opening brace `{` belongs to the block so edits at
+/// the start of a block update it in place; a cursor right after `}` is
+/// outside the block.
 pub(in crate::editor) fn override_block_at(text: &str, offset: usize) -> Option<Range<usize>> {
     let mut position = 0;
     while let Some(relative) = text[position..].find('{') {
         let open = position + relative;
         let relative_close = text[open + 1..].find('}')?;
         let close = open + 1 + relative_close;
-        if offset > open && offset <= close {
+        if offset >= open && offset <= close {
             return Some(open..close + 1);
         }
-        if offset <= open {
+        if offset < open {
             return None;
         }
         position = close + 1;
@@ -285,15 +287,18 @@ mod tests {
     #[test]
     fn finds_the_block_around_an_offset() {
         let text = "aaaa{\\1c&HFFFF00&}bbbb{\\1c&H0000FF&}ccc";
-        // Inside the first tag's value, and just before its `}`.
+        // On the opening `{`, inside the tag's value, and just before its `}`.
+        assert_eq!(override_block_at(text, 4), Some(4..18));
         assert_eq!(override_block_at(text, 12), Some(4..18));
         assert_eq!(override_block_at(text, 17), Some(4..18));
-        // On the opening brace and right after the block are outside it.
-        assert_eq!(override_block_at(text, 4), None);
+        // Just before `{` and right after `}` are outside the block.
+        assert_eq!(override_block_at(text, 3), None);
         assert_eq!(override_block_at(text, 18), None);
         assert_eq!(override_block_at(text, 30), Some(22..36));
         assert_eq!(override_block_at(text, 39), None);
         assert_eq!(override_block_at("plain text", 5), None);
+        // Between adjacent blocks, the boundary is the second block's `{`.
+        assert_eq!(override_block_at("{\\b1}{\\i1}Hi", 5), Some(5..10));
     }
 
     #[test]
@@ -308,6 +313,10 @@ mod tests {
         let (text, range) = apply_at_caret("{\\i1}Hi", 2, &TagTemplate::new(r"\fad(500,500)"));
         assert_eq!(text, "{\\i1\\fad(500,500)}Hi");
         assert_eq!(range, 9..16);
+
+        let (text, range) = apply_at_caret("{\\i1}Hi", 0, &TagTemplate::caret(r"\an8"));
+        assert_eq!(text, "{\\an8\\i1}Hi");
+        assert_eq!(range, 5..5);
     }
 
     #[test]
