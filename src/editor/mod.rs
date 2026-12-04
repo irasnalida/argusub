@@ -42,7 +42,8 @@ use crate::{
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
-use cue_toolbar::{CueColorPopup, CueStyleDropdownState};
+use cue_toolbar::CueStyleDropdownState;
+use dialogs::color_picker::ColorPickerWindow;
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
@@ -188,8 +189,10 @@ pub struct Editor {
     pub(super) cue_style_names: Vec<String>,
     /// The transport bar's video zoom selector.
     pub(super) video_zoom_dropdown: Entity<Dropdown>,
-    /// The inline colour picker, while it is open.
-    pub(super) cue_color_popup: Option<CueColorPopup>,
+    /// The separate color-picker dialog opened from the cue toolbar.
+    pub(in crate::editor) color_picker_window: Option<WindowHandle<ColorPickerWindow>>,
+    /// Updated selection range to apply once `cue_editor_stale` reloads the cue editor.
+    pub(in crate::editor) pending_cue_selection: Option<(u64, std::ops::Range<usize>, bool)>,
     /// A style change rewrote cue text; reload the cue editor on the next render.
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
@@ -379,6 +382,13 @@ impl Editor {
                     cx.notify();
                 }
                 if editor
+                    .color_picker_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.color_picker_window = None;
+                    cx.notify();
+                }
+                if editor
                     .settings_window
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
@@ -518,7 +528,8 @@ impl Editor {
             cue_style_dropdown,
             cue_style_names: Vec::new(),
             video_zoom_dropdown,
-            cue_color_popup: None,
+            color_picker_window: None,
+            pending_cue_selection: None,
             cue_editor_stale: false,
             video_display_size: None,
             visual_tool: tools::visual_tool::VisualTool::default(),
@@ -958,12 +969,22 @@ impl Render for Editor {
         let _bench_render = crate::bench::timer(crate::bench::Stat::EditorRenderTime);
         crate::bench::count(crate::bench::Stat::EditorRender);
 
-        // A style rename may have rewritten the cue under the editor, which has
-        // no window of its own to reload from in the change handler.
+        // A style rename or color picker edit may have rewritten the cue under
+        // the editor, which has no window handle of its own in its callback.
         if self.cue_editor_stale {
             self.cue_editor_stale = false;
             self.cue_editor_loaded = None;
             self.load_cue_editor(window, cx);
+            if let Some((cue_id, range, focus)) = self.pending_cue_selection.take()
+                && self.anchor_id == Some(cue_id)
+            {
+                self.cue_translation_editor.update(cx, |state, cx| {
+                    state.set_selected_range(range, cx);
+                    if focus {
+                        state.focus(window, cx);
+                    }
+                });
+            }
         }
 
         let viewport = window.viewport_size();

@@ -11,8 +11,8 @@
 use std::{collections::BTreeSet, ops::Range, sync::OnceLock};
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    SharedString, Subscription, Window, deferred, div, prelude::*, px, rgb, rgba,
+    App, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 
 use crate::{
@@ -20,11 +20,14 @@ use crate::{
     subtitles::{Cue, CueField},
     theme::{ACCENT, BG, BORDER, PANEL, PANEL_HI, TEXT, TEXT_DIM},
     trace::trace,
-    ui::{DropdownChanged, NumberChanged, NumberInput, TextChanged, TextInput, dialog_button},
+    ui::DropdownChanged,
 };
 
 use super::Editor;
 use crate::editor::CueTableDirty;
+#[cfg(test)]
+use crate::editor::dialogs::color_picker::hex_includes_alpha;
+use crate::editor::dialogs::color_picker::{ColorPickerCallbacks, open_color_picker};
 use crate::editor::dialogs::style_editor::{StyleEditorOwner, open_style_editor};
 use crate::editor::dialogs::style_manager::{StyleTarget, edit_current_style, tool_button};
 use crate::editor::tools::cue_tags::{
@@ -283,17 +286,6 @@ fn parse_alpha(value: &str) -> Option<u8> {
     u8::from_str_radix(hex, 16).ok()
 }
 
-/// Whether a colour value spells out alpha (seven or eight hex digits).
-fn hex_includes_alpha(value: &str) -> bool {
-    let value = value.trim();
-    let hex = value
-        .strip_prefix("&H")
-        .or_else(|| value.strip_prefix("&h"))
-        .unwrap_or(value);
-    let hex = hex.strip_suffix('&').unwrap_or(hex);
-    hex.len() >= 7
-}
-
 /// Wraps the selection in a toggle tag pair, or inserts a single tag at the
 /// cursor when there is no selection.
 fn toggle_tags(
@@ -396,11 +388,78 @@ fn set_flag_in_block(block: &str, style: InlineStyle, enabled: bool) -> String {
     out
 }
 
-/// Applies a colour at `range`.
-///
-/// When the range starts inside an override block, that block's own tag is
-/// rewritten so the cursor edits the colour it sits in. Otherwise the selection
-/// is wrapped with a colour tag and a tag restoring `base`.
+fn clamp_char_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = range.start.min(text.len());
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = range.end.min(text.len()).max(start);
+    while end > start && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    start..end
+}
+
+/// Inserts or ensures an override tag for `field` when opening the color picker,
+/// returning `(new_text, editor_selection, block_caret, wrapped_len)`.
+fn begin_color_edit(
+    text: &str,
+    range: Range<usize>,
+    field: usize,
+    initial: AssColor,
+    base: AssColor,
+) -> (String, Range<usize>, usize, usize) {
+    let clamped = clamp_char_range(text, range);
+    if let Some(block) = override_block_at(text, clamped.start) {
+        let inner = &text[block.start + 1..block.end - 1];
+        let new_inner = set_color_in_block(inner, field, initial, base.a);
+        let block_caret = block.start + 1;
+        let (new_text, editor_range) = if new_inner == inner {
+            (text.to_string(), clamped)
+        } else {
+            replace_block(text, block, &new_inner)
+        };
+        return (new_text, editor_range, block_caret, 0);
+    }
+
+    let (open, close) = color_override_tags(field, initial, base);
+    let wrapped_len = if clamped.is_empty() {
+        0
+    } else {
+        clamped.end - clamped.start
+    };
+    let block_caret = clamped.start + 1;
+    let (new_text, editor_range) = insert_tags(text, clamped, &open, &close);
+    (new_text, editor_range, block_caret, wrapped_len)
+}
+
+/// Rewrites the tracked override block at `block_caret` during a live color edit.
+fn update_color_edit(
+    text: &str,
+    block_caret: usize,
+    wrapped_len: usize,
+    field: usize,
+    color: AssColor,
+    base: AssColor,
+) -> Option<(String, Range<usize>)> {
+    let block = override_block_at(text, block_caret)?;
+    let inner = &text[block.start + 1..block.end - 1];
+    let new_inner = set_color_in_block(inner, field, color, base.a);
+    if new_inner == inner {
+        return None;
+    }
+    let (new_text, caret_range) = replace_block(text, block, &new_inner);
+    let editor_range = if wrapped_len > 0 {
+        let start = caret_range.start.min(new_text.len());
+        let end = (start + wrapped_len).min(new_text.len());
+        start..end
+    } else {
+        caret_range
+    };
+    Some((new_text, editor_range))
+}
+
+#[cfg(test)]
 fn apply_color_override(
     text: &str,
     range: Range<usize>,
@@ -438,44 +497,6 @@ fn apply_flag_toggle(
     }
     toggle_tags(text, range, style, active)
 }
-
-/// The colour picker shown under a colour button. The cue editor loses focus
-/// while the hex field is used, so the selection is captured when it opens.
-pub(crate) struct CueColorPopup {
-    field: usize,
-    color: AssColor,
-    valid: bool,
-    range: Range<usize>,
-    hex: Entity<TextInput>,
-    alpha: Entity<NumberInput>,
-    _hex_events: Subscription,
-    _alpha_events: Subscription,
-}
-
-/// An opaque ASS colour for the preset swatches.
-const fn swatch(r: u8, g: u8, b: u8) -> AssColor {
-    AssColor { r, g, b, a: 0 }
-}
-
-/// A compact set of ASS-friendly swatches for the colour popover.
-const PRESET_COLORS: [AssColor; 16] = [
-    swatch(255, 255, 255),
-    swatch(0, 0, 0),
-    swatch(255, 255, 0),
-    swatch(255, 0, 0),
-    swatch(0, 255, 0),
-    swatch(0, 128, 255),
-    swatch(0, 255, 255),
-    swatch(255, 0, 255),
-    swatch(192, 192, 192),
-    swatch(96, 96, 96),
-    swatch(255, 165, 0),
-    swatch(128, 255, 0),
-    swatch(0, 128, 128),
-    swatch(128, 0, 255),
-    swatch(255, 128, 192),
-    swatch(139, 69, 19),
-];
 
 impl Editor {
     /// The two-row control block above the cue editor.
@@ -558,223 +579,46 @@ impl Editor {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let open = self
-            .cue_color_popup
-            .as_ref()
-            .is_some_and(|popup| popup.field == field);
         let color = state.color(field);
         let overridden = state.overridden(field);
 
-        let mut root = div().relative().child(
-            div()
-                .id(("cue-color", field))
-                .h(px(22.))
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(if overridden { ACCENT } else { BORDER }))
-                .bg(rgb(if open { PANEL_HI } else { BG }))
-                .when(enabled, |this| {
-                    this.cursor_pointer()
-                        .hover(|style| style.border_color(rgb(ACCENT)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.open_color_popup(field, window, cx)
-                            }),
-                        )
-                })
-                .when(!enabled, |this| this.opacity(0.45))
-                .child(
-                    div()
-                        .size(px(12.))
-                        .flex_none()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgba(color.to_rgba())),
-                )
-                .child(
-                    div()
-                        .text_size(px(9.))
-                        .text_color(rgb(TEXT_DIM))
-                        .child((field + 1).to_string()),
-                ),
-        );
-
-        if open {
-            root = root.child(deferred(self.color_popup(field, cx)).priority(3));
-        }
-        root
-    }
-
-    fn color_popup(&self, field: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(popup) = self
-            .cue_color_popup
-            .as_ref()
-            .filter(|popup| popup.field == field)
-        else {
-            return div().into_any_element();
-        };
-        let color = popup.color;
-        let valid = popup.valid;
-        let name = ["Primary", "Secondary", "Outline", "Shadow"][field];
-
-        let mut presets = div().flex().flex_wrap().gap(px(3.));
-        for (index, preset) in PRESET_COLORS.iter().enumerate() {
-            let preset = *preset;
-            presets = presets.child(
-                div()
-                    .id(("color-preset", field * 100 + index))
-                    .size(px(18.))
-                    .flex_none()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgba(preset.to_rgba()))
-                    .cursor_pointer()
+        div()
+            .id(("cue-color", field))
+            .h(px(22.))
+            .px(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(if overridden { ACCENT } else { BORDER }))
+            .bg(rgb(BG))
+            .when(enabled, |this| {
+                this.cursor_pointer()
                     .hover(|style| style.border_color(rgb(ACCENT)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            let alpha = this
-                                .cue_color_popup
-                                .as_ref()
-                                .map(|popup| popup.color.a)
-                                .unwrap_or(0);
-                            this.apply_inline_color(
-                                field,
-                                AssColor { a: alpha, ..preset },
-                                window,
-                                cx,
-                            );
+                            this.open_cue_color_picker(field, window, cx)
                         }),
-                    ),
-            );
-        }
-
-        let hex_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
+                    )
+            })
+            .when(!enabled, |this| this.opacity(0.45))
             .child(
                 div()
-                    .w(px(30.))
+                    .size(px(12.))
                     .flex_none()
-                    .text_xs()
-                    .text_color(rgb(TEXT_DIM))
-                    .child("Hex"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h(px(26.))
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(if valid { BORDER } else { 0xdc2626 }))
-                    .bg(rgb(BG))
-                    .child(popup.hex.clone()),
-            );
-
-        let alpha_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
+                    .border_color(rgb(BORDER))
+                    .bg(rgba(color.to_rgba())),
+            )
             .child(
                 div()
-                    .w(px(30.))
-                    .flex_none()
-                    .text_xs()
+                    .text_size(px(9.))
                     .text_color(rgb(TEXT_DIM))
-                    .child("Alpha"),
+                    .child((field + 1).to_string()),
             )
-            .child(
-                div()
-                    .w(px(70.))
-                    .flex_none()
-                    .rounded_sm()
-                    .bg(rgb(BG))
-                    .child(popup.alpha.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(rgb(TEXT_DIM))
-                    .child("0 = opaque"),
-            );
-
-        div()
-            .id(("cue-color-popup", field))
-            .absolute()
-            .bottom(px(24.))
-            // Keep the panel inside the narrow timeline column for the right
-            // pair of swatches.
-            .left(px(if field >= 2 { -160. } else { -44. }))
-            .w(px(212.))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANEL))
-            .shadow_md()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.cue_color_popup = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(name))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(rgba(color.to_rgba())),
-                    ),
-            )
-            .child(presets)
-            .child(hex_row)
-            .child(alpha_row)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(10.))
-                            .text_color(rgb(if valid { TEXT_DIM } else { 0xfca5a5 }))
-                            .child(if valid { "&HBBGGRR" } else { "Invalid colour" }),
-                    )
-                    .child(dialog_button(
-                        ("color-apply", field),
-                        "Apply".into(),
-                        true,
-                        !valid,
-                        cx.listener(move |this, _, window, cx| {
-                            let color = this.cue_color_popup.as_ref().map(|popup| popup.color);
-                            if let Some(color) = color {
-                                this.apply_inline_color(field, color, window, cx);
-                            }
-                        }),
-                    )),
-            )
-            .into_any_element()
     }
 
     // -----------------------------------------------------------------------
@@ -806,114 +650,175 @@ impl Editor {
         self.apply_editor_text(new_text, new_range, window, cx);
     }
 
-    fn open_color_popup(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .cue_color_popup
-            .as_ref()
-            .is_some_and(|popup| popup.field == field)
-        {
-            self.cue_color_popup = None;
-            cx.notify();
+    fn open_cue_color_picker(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cue_id) = self.anchor_id else {
             return;
-        }
-        if self.anchor_id.is_none() {
+        };
+        let Some(index) = self.cue_index_by_id(cue_id) else {
             return;
-        }
+        };
 
-        let range = self.cue_translation_editor.read(cx).selected_range();
-        let color = self
-            .override_state_including_caret(range.start, cx)
+        let original_modified = self.modified;
+        let (original_text, original_range) = {
+            let state = self.cue_translation_editor.read(cx);
+            (state.value().to_string(), state.selected_range())
+        };
+        let clamped_range = clamp_char_range(&original_text, original_range.clone());
+        let initial = self
+            .override_state_including_caret(clamped_range.start, cx)
             .color(field);
-        let hex = cx.new(|cx| TextInput::new(color.to_ass(), window, cx).framed(false));
-        let hex_events = cx.subscribe(&hex, move |this, _, _: &TextChanged, cx| {
-            this.on_color_hex_changed(field, cx);
-        });
-        let alpha = cx.new(|cx| NumberInput::new(color.a as i32, 0, 255, 1, window, cx));
-        let alpha_events = cx.subscribe(&alpha, move |this, _, change: &NumberChanged, cx| {
-            if let Some(value) = change.value {
-                this.on_color_alpha_changed(field, value, cx);
-            }
-        });
+        let base_offset = override_block_at(&original_text, clamped_range.start)
+            .map_or(clamped_range.start, |block| block.start);
+        let base = self.override_state_at(base_offset, cx).color(field);
 
-        self.cue_color_popup = Some(CueColorPopup {
-            field,
-            color,
-            valid: true,
-            range,
-            hex,
-            alpha,
-            _hex_events: hex_events,
-            _alpha_events: alpha_events,
-        });
-        cx.notify();
-    }
+        let (live_text, live_range, block_caret, wrapped_len) =
+            begin_color_edit(&original_text, clamped_range, field, initial, base);
+        if live_text != original_text {
+            let editor_text = live_text.clone();
+            self.cue_translation_editor.update(cx, |state, cx| {
+                state.set_value(editor_text, window, cx);
+                state.set_selected_range(live_range, cx);
+            });
+            self.cues[index].set_editor_text(CueField::Translation, live_text);
+            self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
+        }
 
-    fn on_color_hex_changed(&mut self, field: usize, cx: &mut Context<Self>) {
-        let Some(popup) = &mut self.cue_color_popup else {
-            return;
+        let title = [
+            "Select Primary Color",
+            "Select Secondary Color",
+            "Select Outline Color",
+            "Select Shadow Color",
+        ][field];
+
+        let editor_change = cx.weak_entity();
+        let editor_commit = cx.weak_entity();
+        let editor_cancel = cx.weak_entity();
+        let cancel_text = original_text;
+        let cancel_range = original_range;
+
+        let callbacks = ColorPickerCallbacks {
+            on_change: Box::new(move |color, cx| {
+                let _ = editor_change.update(cx, |this, cx| {
+                    this.preview_picked_inline_color(
+                        cue_id,
+                        field,
+                        block_caret,
+                        wrapped_len,
+                        base,
+                        color,
+                        false,
+                        cx,
+                    );
+                });
+            }),
+            on_commit: Box::new(move |color, cx| {
+                let _ = editor_commit.update(cx, |this, cx| {
+                    this.preview_picked_inline_color(
+                        cue_id,
+                        field,
+                        block_caret,
+                        wrapped_len,
+                        base,
+                        color,
+                        true,
+                        cx,
+                    );
+                    this.activate_main_window(cx);
+                });
+            }),
+            on_cancel: Box::new(move |cx| {
+                let _ = editor_cancel.update(cx, |this, cx| {
+                    this.cancel_picked_inline_color(
+                        cue_id,
+                        cancel_text.clone(),
+                        cancel_range.clone(),
+                        original_modified,
+                        cx,
+                    );
+                });
+            }),
         };
-        if popup.field != field {
-            return;
-        }
-        let text = popup.hex.read(cx).value().to_string();
-        match AssColor::parse(&text) {
-            Some(mut color) => {
-                // A six-digit value leaves the current alpha alone, so editing
-                // RGB does not silently reset a non-opaque colour.
-                if !hex_includes_alpha(&text) {
-                    color.a = popup.color.a;
-                }
-                popup.color = color;
-                popup.valid = true;
-                let alpha = popup.alpha.clone();
-                alpha.update(cx, |input, cx| input.set_value(color.a as i32, cx));
-            }
-            None => popup.valid = false,
+
+        if let Err(error) = open_color_picker(
+            &mut self.color_picker_window,
+            title,
+            initial,
+            window,
+            cx,
+            callbacks,
+        ) {
+            self.status = format!("Error opening color picker: {error:#}").into();
         }
         cx.notify();
     }
 
-    fn on_color_alpha_changed(&mut self, field: usize, value: i32, cx: &mut Context<Self>) {
-        let Some(popup) = &mut self.cue_color_popup else {
-            return;
-        };
-        if popup.field != field {
-            return;
-        }
-        popup.color.a = value.clamp(0, 255) as u8;
-        popup.valid = true;
-        let hex = popup.hex.clone();
-        let text = popup.color.to_ass();
-        hex.update(cx, |input, cx| input.set_value(text, cx));
-        cx.notify();
-    }
-
-    fn apply_inline_color(
+    #[allow(clippy::too_many_arguments)]
+    fn preview_picked_inline_color(
         &mut self,
+        cue_id: u64,
         field: usize,
+        block_caret: usize,
+        wrapped_len: usize,
+        base: AssColor,
         color: AssColor,
-        window: &mut Window,
+        focus_editor: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(popup) = self.cue_color_popup.take() else {
+        let Some(index) = self.cue_index_by_id(cue_id) else {
             return;
         };
-        let base = self.override_state_at(popup.range.start, cx).color(field);
-        let text = self.cue_translation_editor.read(cx).value().to_string();
-        let Some((new_text, new_range)) =
-            apply_color_override(&text, popup.range.clone(), field, color, base)
-        else {
-            cx.notify();
-            return;
-        };
-        trace!(
-            "format: colour {} {} at {}..{}",
-            field + 1,
-            color.to_ass(),
-            popup.range.start,
-            popup.range.end
-        );
-        self.apply_editor_text(new_text, new_range, window, cx);
+        let text = self.cues[index].editor_text(CueField::Translation);
+
+        if let Some((new_text, new_range)) =
+            update_color_edit(&text, block_caret, wrapped_len, field, color, base)
+        {
+            trace!(
+                "format: colour {} {} at {}",
+                field + 1,
+                color.to_ass(),
+                block_caret
+            );
+            self.cues[index].set_editor_text(CueField::Translation, new_text);
+            self.cue_editor_stale = true;
+            if self.anchor_id == Some(cue_id) {
+                self.pending_cue_selection = Some((cue_id, new_range, focus_editor));
+            }
+            self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
+        } else if focus_editor && self.anchor_id == Some(cue_id) {
+            let sel = self.cue_translation_editor.read(cx).selected_range();
+            self.cue_editor_stale = true;
+            self.pending_cue_selection = Some((cue_id, sel, true));
+        }
+        cx.notify();
+    }
+
+    fn cancel_picked_inline_color(
+        &mut self,
+        cue_id: u64,
+        original_text: String,
+        original_range: Range<usize>,
+        original_modified: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.cue_index_by_id(cue_id) {
+            let changed = self.cues[index].editor_text(CueField::Translation) != original_text;
+            if changed {
+                self.cues[index].set_editor_text(CueField::Translation, original_text);
+                self.cue_editor_stale = true;
+                if self.anchor_id == Some(cue_id) {
+                    self.pending_cue_selection = Some((cue_id, original_range, true));
+                }
+                self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
+                if !original_modified {
+                    self.modified = false;
+                }
+            } else if self.anchor_id == Some(cue_id) {
+                self.cue_editor_stale = true;
+                self.pending_cue_selection = Some((cue_id, original_range, true));
+            }
+        }
+        self.activate_main_window(cx);
+        cx.notify();
     }
 
     pub(in crate::editor) fn on_cue_style_changed(
@@ -1037,8 +942,8 @@ impl Editor {
         self.override_state_including_caret(offset, cx)
     }
 
-    /// The state the toolbar and colour popup show: every block before the
-    /// offset plus the one the cursor is inside.
+    /// The state the toolbar shows: every block before the offset plus the one
+    /// the cursor is inside.
     fn override_state_including_caret(&self, offset: usize, cx: &App) -> OverrideState {
         let mut state = OverrideState::new(self.anchor_style().as_ref());
         let text = self.cue_translation_editor.read(cx).value();
@@ -1046,8 +951,8 @@ impl Editor {
         state
     }
 
-    /// The state just before `offset`, ignoring a block the offset is inside.
-    /// Used as the colour to restore after an edit.
+    /// The state just before `offset`, ignoring any override block starting at
+    /// or after `offset`.
     fn override_state_at(&self, offset: usize, cx: &App) -> OverrideState {
         let mut state = OverrideState::new(self.anchor_style().as_ref());
         let text = self.cue_translation_editor.read(cx).value();
@@ -1406,6 +1311,42 @@ mod tests {
 
         // Nothing to do when the colour already matches.
         assert!(apply_color_override("Hi", 1..1, 0, AssColor::WHITE, AssColor::WHITE).is_none());
+    }
+
+    #[test]
+    fn live_color_edit_inserts_tag_immediately_and_updates_in_place() {
+        // Caret outside a block inserts the color tag right away even if initial == base.
+        let (text, sel, caret, wrapped) =
+            begin_color_edit("Hello", 2..2, 0, AssColor::WHITE, AssColor::WHITE);
+        assert_eq!(text, "He{\\1c&HFFFFFF&}llo");
+        assert_eq!(sel, 16..16);
+        assert_eq!(wrapped, 0);
+
+        let (text, sel) = update_color_edit(&text, caret, wrapped, 0, red(), AssColor::WHITE)
+            .expect("live drag update");
+        assert_eq!(text, "He{\\1c&H0000FF&}llo");
+        assert_eq!(sel, 16..16);
+
+        // Selection outside a block wraps and keeps the selected text highlighted across updates.
+        let (text, sel, caret, wrapped) =
+            begin_color_edit("Hi", 0..2, 0, AssColor::WHITE, AssColor::WHITE);
+        assert_eq!(text, "{\\1c&HFFFFFF&}Hi{\\1c&HFFFFFF&}");
+        assert_eq!(sel, 14..16);
+        assert_eq!(wrapped, 2);
+
+        let translucent = AssColor { a: 0x40, ..red() };
+        let (text, sel) = update_color_edit(&text, caret, wrapped, 0, translucent, AssColor::WHITE)
+            .expect("live alpha update");
+        assert_eq!(text, "{\\1c&H0000FF&\\1a&H40&}Hi{\\1c&HFFFFFF&}");
+        assert_eq!(sel, 22..24);
+
+        // Inside an existing block without a color tag, it appends cleanly and rewrites in place.
+        let (text, _sel, caret, wrapped) =
+            begin_color_edit("{\\b1}Hi", 2..2, 1, AssColor::WHITE, AssColor::WHITE);
+        assert_eq!(text, "{\\b1\\2c&HFFFFFF&}Hi");
+        let (text, _) = update_color_edit(&text, caret, wrapped, 1, red(), AssColor::WHITE)
+            .expect("in-block update");
+        assert_eq!(text, "{\\b1\\2c&H0000FF&}Hi");
     }
 
     #[test]

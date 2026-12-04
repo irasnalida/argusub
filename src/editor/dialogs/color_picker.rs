@@ -1,0 +1,1648 @@
+//! Separate color-picker dialog window used by the cue toolbar and style editor.
+
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use gpui_kit::{
+    App, Bounds, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, SharedString, Size,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div,
+    fill, img, point, prelude::*, px, rgb, rgba, size,
+};
+use image::{Frame, RgbaImage};
+use parking_lot::Mutex as BoundsMutex;
+
+use crate::{
+    ass::AssColor,
+    theme::{ACCENT, BG, BORDER, PANEL, TEXT, TEXT_DIM, UI_FONT},
+    ui::{
+        CaptionButtons, Dropdown, DropdownChanged, NumberChanged, NumberInput, TextChanged,
+        TextInput, TitleAlignment, WindowTitleBar, dialog_button, form_section,
+    },
+};
+
+const PANEL_W: f32 = 616.;
+const PANEL_H: f32 = 426.;
+const SPECTRUM_SIZE: usize = 224;
+const BAR_W: usize = 20;
+const PALETTE_LEN: usize = 24;
+
+type PreviewCallback = Box<dyn Fn(AssColor, &mut App) + 'static>;
+type CommitCallback = Box<dyn Fn(AssColor, &mut App) + 'static>;
+type CancelCallback = Box<dyn Fn(&mut App) + 'static>;
+
+pub(in crate::editor) struct ColorPickerCallbacks {
+    pub on_change: PreviewCallback,
+    pub on_commit: CommitCallback,
+    pub on_cancel: CancelCallback,
+}
+
+/// Session-wide color swatches: seeded with defaults and updated as colors are confirmed.
+fn session_palette_store() -> &'static Mutex<Vec<AssColor>> {
+    static STORE: OnceLock<Mutex<Vec<AssColor>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(default_palette().to_vec()))
+}
+
+const fn c(r: u8, g: u8, b: u8) -> AssColor {
+    AssColor { r, g, b, a: 0 }
+}
+
+const fn default_palette() -> [AssColor; PALETTE_LEN] {
+    [
+        c(255, 255, 255),
+        c(204, 204, 204),
+        c(153, 153, 153),
+        c(102, 102, 102),
+        c(51, 51, 51),
+        c(0, 0, 0),
+        c(255, 255, 0),
+        c(255, 192, 0),
+        c(255, 0, 0),
+        c(0, 255, 0),
+        c(0, 128, 255),
+        c(0, 255, 255),
+        c(255, 0, 255),
+        c(255, 128, 0),
+        c(128, 255, 0),
+        c(0, 128, 128),
+        c(128, 0, 255),
+        c(255, 128, 192),
+        c(139, 69, 19),
+        c(252, 165, 165),
+        c(253, 224, 71),
+        c(134, 239, 172),
+        c(147, 197, 253),
+        c(216, 180, 254),
+    ]
+}
+
+fn palette_snapshot() -> Vec<AssColor> {
+    session_palette_store()
+        .lock()
+        .expect("session palette lock poisoned")
+        .clone()
+}
+
+fn push_recent_color(palette: &mut Vec<AssColor>, color: AssColor) {
+    if let Some(pos) = palette.iter().position(|&existing| existing == color) {
+        palette.remove(pos);
+    }
+    palette.insert(0, color);
+    palette.truncate(PALETTE_LEN);
+}
+
+fn record_session_color(color: AssColor) {
+    let mut palette = session_palette_store()
+        .lock()
+        .expect("session palette lock poisoned");
+    push_recent_color(&mut palette, color);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpectrumMode {
+    HsvH,
+    HsvS,
+    HsvV,
+    HslH,
+    HslS,
+    HslL,
+    RgbR,
+    RgbG,
+    RgbB,
+}
+
+impl SpectrumMode {
+    const ALL: [Self; 9] = [
+        Self::HsvH,
+        Self::HsvS,
+        Self::HsvV,
+        Self::HslH,
+        Self::HslS,
+        Self::HslL,
+        Self::RgbR,
+        Self::RgbG,
+        Self::RgbB,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::HsvH => "HSV/H",
+            Self::HsvS => "HSV/S",
+            Self::HsvV => "HSV/V",
+            Self::HslH => "HSL/H",
+            Self::HslS => "HSL/S",
+            Self::HslL => "HSL/L",
+            Self::RgbR => "RGB/R",
+            Self::RgbG => "RGB/G",
+            Self::RgbB => "RGB/B",
+        }
+    }
+
+    fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragTarget {
+    Spectrum,
+    Axis,
+    Alpha,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SpectrumKey {
+    mode: SpectrumMode,
+    quantized_z: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AxisKey {
+    mode: SpectrumMode,
+    quantized_x: u16,
+    quantized_y: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AlphaKey {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+pub(in crate::editor) struct ColorPickerWindow {
+    title: SharedString,
+    initial: AssColor,
+    color: AssColor,
+    /// Preserves hue/saturation smoothly across grayscale and dark corners.
+    hsv: (f32, f32, f32),
+    /// Preserves HSL coordinates for `HSL/*` spectrum modes.
+    hsl: (f32, f32, f32),
+    mode: SpectrumMode,
+    mode_dropdown: Entity<Dropdown>,
+    red: Entity<NumberInput>,
+    green: Entity<NumberInput>,
+    blue: Entity<NumberInput>,
+    alpha: Entity<NumberInput>,
+    ass_input: Entity<TextInput>,
+    html_input: Entity<TextInput>,
+    ass_valid: bool,
+    html_valid: bool,
+    syncing_inputs: bool,
+    drag: Option<DragTarget>,
+    spectrum_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
+    axis_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
+    alpha_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
+    spectrum_image: Option<Arc<RenderImage>>,
+    spectrum_key: Option<SpectrumKey>,
+    axis_image: Option<Arc<RenderImage>>,
+    axis_key: Option<AxisKey>,
+    alpha_image: Option<Arc<RenderImage>>,
+    alpha_key: Option<AlphaKey>,
+    palette: Vec<AssColor>,
+    focus_handle: gpui_kit::FocusHandle,
+    closed_by_confirm: bool,
+    on_change: PreviewCallback,
+    on_commit: CommitCallback,
+    on_cancel: CancelCallback,
+}
+
+impl ColorPickerWindow {
+    fn new(
+        title: SharedString,
+        initial: AssColor,
+        callbacks: ColorPickerCallbacks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mode_options = Arc::new(
+            SpectrumMode::ALL
+                .iter()
+                .map(|mode| SharedString::from(mode.label()))
+                .collect::<Vec<_>>(),
+        );
+        let mode_dropdown = cx.new(|cx| Dropdown::new(mode_options, Some(0), cx));
+        cx.subscribe(&mode_dropdown, |this, _, change: &DropdownChanged, cx| {
+            if let Some(index) = change.selected
+                && let Some(mode) = SpectrumMode::from_index(index)
+                && this.mode != mode
+            {
+                this.mode = mode;
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let red = cx.new(|cx| NumberInput::new(i32::from(initial.r), 0, 255, 1, window, cx));
+        let green = cx.new(|cx| NumberInput::new(i32::from(initial.g), 0, 255, 1, window, cx));
+        let blue = cx.new(|cx| NumberInput::new(i32::from(initial.b), 0, 255, 1, window, cx));
+        let alpha = cx.new(|cx| NumberInput::new(i32::from(initial.a), 0, 255, 1, window, cx));
+        let ass_input =
+            cx.new(|cx| TextInput::new(initial.to_override_color(), window, cx).framed(false));
+        let html_input =
+            cx.new(|cx| TextInput::new(format_html_hex(initial), window, cx).framed(false));
+
+        cx.subscribe(&red, |this, _, change: &NumberChanged, cx| {
+            this.on_rgb_channel_changed(0, change.value, cx);
+        })
+        .detach();
+        cx.subscribe(&green, |this, _, change: &NumberChanged, cx| {
+            this.on_rgb_channel_changed(1, change.value, cx);
+        })
+        .detach();
+        cx.subscribe(&blue, |this, _, change: &NumberChanged, cx| {
+            this.on_rgb_channel_changed(2, change.value, cx);
+        })
+        .detach();
+        cx.subscribe(&alpha, |this, _, change: &NumberChanged, cx| {
+            this.on_alpha_changed(change.value, cx);
+        })
+        .detach();
+        cx.subscribe(&ass_input, |this, _, _: &TextChanged, cx| {
+            this.on_ass_text_changed(cx);
+        })
+        .detach();
+        cx.subscribe(&html_input, |this, _, _: &TextChanged, cx| {
+            this.on_html_text_changed(cx);
+        })
+        .detach();
+
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                if !this.closed_by_confirm {
+                    this.closed_by_confirm = true;
+                    (this.on_cancel)(cx);
+                }
+            });
+            true
+        });
+
+        let hsv = rgb_to_hsv(initial.r, initial.g, initial.b);
+        let hsl = rgb_to_hsl(initial.r, initial.g, initial.b);
+
+        Self {
+            title,
+            initial,
+            color: initial,
+            hsv,
+            hsl,
+            mode: SpectrumMode::HsvH,
+            mode_dropdown,
+            red,
+            green,
+            blue,
+            alpha,
+            ass_input,
+            html_input,
+            ass_valid: true,
+            html_valid: true,
+            syncing_inputs: false,
+            drag: None,
+            spectrum_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
+            axis_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
+            alpha_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
+            spectrum_image: None,
+            spectrum_key: None,
+            axis_image: None,
+            axis_key: None,
+            alpha_image: None,
+            alpha_key: None,
+            palette: palette_snapshot(),
+            focus_handle,
+            closed_by_confirm: false,
+            on_change: callbacks.on_change,
+            on_commit: callbacks.on_commit,
+            on_cancel: callbacks.on_cancel,
+        }
+    }
+
+    pub(in crate::editor) fn retarget(
+        &mut self,
+        title: SharedString,
+        initial: AssColor,
+        callbacks: ColorPickerCallbacks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.title = title;
+        self.initial = initial;
+        self.closed_by_confirm = false;
+        self.on_change = callbacks.on_change;
+        self.on_commit = callbacks.on_commit;
+        self.on_cancel = callbacks.on_cancel;
+        self.palette = palette_snapshot();
+        window.set_window_title(self.title.as_ref());
+        self.set_color_from_rgb(initial, true, false, cx);
+    }
+
+    fn on_rgb_channel_changed(
+        &mut self,
+        channel: usize,
+        value: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.syncing_inputs {
+            return;
+        }
+        let Some(value) = value else {
+            return;
+        };
+        let byte = value.clamp(0, 255) as u8;
+        let mut next = self.color;
+        match channel {
+            0 => next.r = byte,
+            1 => next.g = byte,
+            _ => next.b = byte,
+        }
+        self.set_color_from_rgb(next, true, true, cx);
+    }
+
+    fn on_alpha_changed(&mut self, value: Option<i32>, cx: &mut Context<Self>) {
+        if self.syncing_inputs {
+            return;
+        }
+        let Some(value) = value else {
+            return;
+        };
+        self.color.a = value.clamp(0, 255) as u8;
+        self.sync_inputs(cx);
+        (self.on_change)(self.color, cx);
+        cx.notify();
+    }
+
+    fn on_ass_text_changed(&mut self, cx: &mut Context<Self>) {
+        if self.syncing_inputs {
+            return;
+        }
+        let text = self.ass_input.read(cx).value().to_string();
+        match AssColor::parse(&text) {
+            Some(mut parsed) => {
+                if !hex_includes_alpha(&text) {
+                    parsed.a = self.color.a;
+                }
+                self.ass_valid = true;
+                self.html_valid = true;
+                self.set_color_internal(parsed, false, true, true, cx);
+            }
+            None => {
+                self.ass_valid = false;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_html_text_changed(&mut self, cx: &mut Context<Self>) {
+        if self.syncing_inputs {
+            return;
+        }
+        let text = self.html_input.read(cx).value().to_string();
+        match parse_html_hex(&text, self.color.a) {
+            Some(parsed) => {
+                self.html_valid = true;
+                self.ass_valid = true;
+                self.set_color_internal(parsed, true, false, true, cx);
+            }
+            None => {
+                self.html_valid = false;
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_color_from_rgb(
+        &mut self,
+        next: AssColor,
+        update_all: bool,
+        emit_change: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.ass_valid = true;
+        self.html_valid = true;
+        self.set_color_internal(next, update_all, update_all, emit_change, cx);
+    }
+
+    fn set_color_internal(
+        &mut self,
+        next: AssColor,
+        update_ass: bool,
+        update_html: bool,
+        emit_change: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let rgb_changed =
+            next.r != self.color.r || next.g != self.color.g || next.b != self.color.b;
+        self.color = next;
+        if rgb_changed {
+            let (h, s, v) = rgb_to_hsv(next.r, next.g, next.b);
+            self.hsv = (
+                if s > 0.0 { h } else { self.hsv.0 },
+                if v > 0.0 { s } else { self.hsv.1 },
+                v,
+            );
+            let (lh, ls, ll) = rgb_to_hsl(next.r, next.g, next.b);
+            self.hsl = (
+                if ls > 0.0 { lh } else { self.hsl.0 },
+                if ll > 0.0 && ll < 1.0 { ls } else { self.hsl.1 },
+                ll,
+            );
+        }
+        self.sync_selected_inputs(update_ass, update_html, cx);
+        if emit_change {
+            (self.on_change)(self.color, cx);
+        }
+        cx.notify();
+    }
+
+    fn sync_inputs(&mut self, cx: &mut Context<Self>) {
+        self.sync_selected_inputs(true, true, cx);
+    }
+
+    fn sync_selected_inputs(
+        &mut self,
+        update_ass: bool,
+        update_html: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.syncing_inputs = true;
+        let color = self.color;
+        self.red
+            .update(cx, |input, cx| input.set_value(i32::from(color.r), cx));
+        self.green
+            .update(cx, |input, cx| input.set_value(i32::from(color.g), cx));
+        self.blue
+            .update(cx, |input, cx| input.set_value(i32::from(color.b), cx));
+        self.alpha
+            .update(cx, |input, cx| input.set_value(i32::from(color.a), cx));
+        if update_ass {
+            let ass = color.to_override_color();
+            self.ass_input
+                .update(cx, |input, cx| input.set_value(ass, cx));
+        }
+        if update_html {
+            let html = format_html_hex(color);
+            self.html_input
+                .update(cx, |input, cx| input.set_value(html, cx));
+        }
+        self.syncing_inputs = false;
+    }
+
+    fn axis_coords(&self) -> (f32, f32, f32) {
+        match self.mode {
+            SpectrumMode::HsvH => (self.hsv.1, self.hsv.2, self.hsv.0 / 360.0),
+            SpectrumMode::HsvS => (self.hsv.0 / 360.0, self.hsv.2, self.hsv.1),
+            SpectrumMode::HsvV => (self.hsv.0 / 360.0, self.hsv.1, self.hsv.2),
+            SpectrumMode::HslH => (self.hsl.1, self.hsl.2, self.hsl.0 / 360.0),
+            SpectrumMode::HslS => (self.hsl.0 / 360.0, self.hsl.2, self.hsl.1),
+            SpectrumMode::HslL => (self.hsl.0 / 360.0, self.hsl.1, self.hsl.2),
+            SpectrumMode::RgbR => (
+                f32::from(self.color.b) / 255.0,
+                f32::from(self.color.g) / 255.0,
+                f32::from(self.color.r) / 255.0,
+            ),
+            SpectrumMode::RgbG => (
+                f32::from(self.color.b) / 255.0,
+                f32::from(self.color.r) / 255.0,
+                f32::from(self.color.g) / 255.0,
+            ),
+            SpectrumMode::RgbB => (
+                f32::from(self.color.r) / 255.0,
+                f32::from(self.color.g) / 255.0,
+                f32::from(self.color.b) / 255.0,
+            ),
+        }
+    }
+
+    fn apply_spectrum_xy(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let x = x.clamp(0.0, 1.0);
+        let y = y.clamp(0.0, 1.0);
+        let (_, _, z) = self.axis_coords();
+        self.apply_xyz(x, y, z, cx);
+    }
+
+    fn apply_axis_z(&mut self, z: f32, cx: &mut Context<Self>) {
+        let z = z.clamp(0.0, 1.0);
+        let (x, y, _) = self.axis_coords();
+        self.apply_xyz(x, y, z, cx);
+    }
+
+    fn apply_xyz(&mut self, x: f32, y: f32, z: f32, cx: &mut Context<Self>) {
+        match self.mode {
+            SpectrumMode::HsvH => self.hsv = (z * 360.0, x, y),
+            SpectrumMode::HsvS => self.hsv = (x * 360.0, z, y),
+            SpectrumMode::HsvV => self.hsv = (x * 360.0, y, z),
+            SpectrumMode::HslH => self.hsl = (z * 360.0, x, y),
+            SpectrumMode::HslS => self.hsl = (x * 360.0, z, y),
+            SpectrumMode::HslL => self.hsl = (x * 360.0, y, z),
+            SpectrumMode::RgbR | SpectrumMode::RgbG | SpectrumMode::RgbB => {}
+        }
+
+        let (r, g, b) = sample_spectrum(self.mode, x, y, z);
+        let next = AssColor {
+            r,
+            g,
+            b,
+            a: self.color.a,
+        };
+        self.color = next;
+        self.ass_valid = true;
+        self.html_valid = true;
+
+        match self.mode {
+            SpectrumMode::HsvH | SpectrumMode::HsvS | SpectrumMode::HsvV => {
+                let (lh, ls, ll) = rgb_to_hsl(r, g, b);
+                self.hsl = (
+                    if ls > 0.0 { lh } else { self.hsl.0 },
+                    if ll > 0.0 && ll < 1.0 { ls } else { self.hsl.1 },
+                    ll,
+                );
+            }
+            SpectrumMode::HslH | SpectrumMode::HslS | SpectrumMode::HslL => {
+                let (h, s, v) = rgb_to_hsv(r, g, b);
+                self.hsv = (
+                    if s > 0.0 { h } else { self.hsv.0 },
+                    if v > 0.0 { s } else { self.hsv.1 },
+                    v,
+                );
+            }
+            SpectrumMode::RgbR | SpectrumMode::RgbG | SpectrumMode::RgbB => {
+                let (h, s, v) = rgb_to_hsv(r, g, b);
+                self.hsv = (
+                    if s > 0.0 { h } else { self.hsv.0 },
+                    if v > 0.0 { s } else { self.hsv.1 },
+                    v,
+                );
+                let (lh, ls, ll) = rgb_to_hsl(r, g, b);
+                self.hsl = (
+                    if ls > 0.0 { lh } else { self.hsl.0 },
+                    if ll > 0.0 && ll < 1.0 { ls } else { self.hsl.1 },
+                    ll,
+                );
+            }
+        }
+
+        self.sync_inputs(cx);
+        (self.on_change)(self.color, cx);
+        cx.notify();
+    }
+
+    fn apply_alpha_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let a = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if self.color.a != a {
+            self.color.a = a;
+            self.sync_inputs(cx);
+            (self.on_change)(self.color, cx);
+            cx.notify();
+        }
+    }
+
+    fn update_drag(&mut self, target: DragTarget, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        match target {
+            DragTarget::Spectrum => {
+                let bounds = *self.spectrum_bounds.lock();
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                if w > 0.0 && h > 0.0 {
+                    let x = (f32::from(pos.x - bounds.origin.x) / w).clamp(0.0, 1.0);
+                    let y = (f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0);
+                    self.apply_spectrum_xy(x, y, cx);
+                }
+            }
+            DragTarget::Axis => {
+                let bounds = *self.axis_bounds.lock();
+                let h = f32::from(bounds.size.height);
+                if h > 0.0 {
+                    let z = (f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0);
+                    self.apply_axis_z(z, cx);
+                }
+            }
+            DragTarget::Alpha => {
+                let bounds = *self.alpha_bounds.lock();
+                let h = f32::from(bounds.size.height);
+                if h > 0.0 {
+                    let ratio = (f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0);
+                    self.apply_alpha_ratio(ratio, cx);
+                }
+            }
+        }
+    }
+
+    fn refresh_images(&mut self, window: &mut Window) {
+        let (x, y, z) = self.axis_coords();
+        let spectrum_key = SpectrumKey {
+            mode: self.mode,
+            quantized_z: (z * 1024.0).round() as u16,
+        };
+        if self.spectrum_key != Some(spectrum_key) {
+            self.spectrum_key = Some(spectrum_key);
+            let image = build_spectrum_image(self.mode, z);
+            if let Some(old) = self.spectrum_image.replace(image) {
+                window.drop_image(old).ok();
+            }
+        }
+
+        let axis_key = AxisKey {
+            mode: self.mode,
+            quantized_x: match self.mode {
+                SpectrumMode::HsvH | SpectrumMode::HslH => 0,
+                _ => (x * 255.0).round() as u16,
+            },
+            quantized_y: match self.mode {
+                SpectrumMode::HsvH | SpectrumMode::HslH => 0,
+                _ => (y * 255.0).round() as u16,
+            },
+        };
+        if self.axis_key != Some(axis_key) {
+            self.axis_key = Some(axis_key);
+            let image = build_axis_image(self.mode, x, y);
+            if let Some(old) = self.axis_image.replace(image) {
+                window.drop_image(old).ok();
+            }
+        }
+
+        let alpha_key = AlphaKey {
+            r: self.color.r,
+            g: self.color.g,
+            b: self.color.b,
+        };
+        if self.alpha_key != Some(alpha_key) {
+            self.alpha_key = Some(alpha_key);
+            let image = build_alpha_image(self.color.r, self.color.g, self.color.b);
+            if let Some(old) = self.alpha_image.replace(image) {
+                window.drop_image(old).ok();
+            }
+        }
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ass_valid || !self.html_valid {
+            return;
+        }
+        self.closed_by_confirm = true;
+        record_session_color(self.color);
+        (self.on_commit)(self.color, cx);
+        window.remove_window();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.closed_by_confirm {
+            self.closed_by_confirm = true;
+            (self.on_cancel)(cx);
+        }
+        window.remove_window();
+    }
+
+    fn render_spectrum_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (x, y, z) = self.axis_coords();
+        let alpha_ratio = f32::from(self.color.a) / 255.0;
+        let spectrum_bounds = self.spectrum_bounds.clone();
+        let axis_bounds = self.axis_bounds.clone();
+        let alpha_bounds = self.alpha_bounds.clone();
+
+        let spectrum_box = div()
+            .id("color-spectrum-2d")
+            .relative()
+            .size(px(SPECTRUM_SIZE as f32 + 2.0))
+            .flex_none()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .overflow_hidden()
+            .cursor_crosshair()
+            .children(
+                self.spectrum_image
+                    .as_ref()
+                    .map(|image| img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *spectrum_bounds.lock() = bounds;
+                        bounds
+                    },
+                    move |bounds, _, window, _| {
+                        let px_x = f32::from(bounds.origin.x) + x * f32::from(bounds.size.width);
+                        let px_y = f32::from(bounds.origin.y) + y * f32::from(bounds.size.height);
+                        paint_crosshair(window, px_x, px_y);
+                    },
+                )
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.drag = Some(DragTarget::Spectrum);
+                    this.update_drag(DragTarget::Spectrum, event.position, cx);
+                }),
+            );
+
+        let axis_bar = div()
+            .id("color-spectrum-axis")
+            .relative()
+            .w(px(BAR_W as f32 + 2.0))
+            .h(px(SPECTRUM_SIZE as f32 + 2.0))
+            .flex_none()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .overflow_hidden()
+            .cursor_pointer()
+            .children(
+                self.axis_image
+                    .as_ref()
+                    .map(|image| img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+            )
+            .child(bar_thumb_overlay(axis_bounds, z))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.drag = Some(DragTarget::Axis);
+                    this.update_drag(DragTarget::Axis, event.position, cx);
+                }),
+            );
+
+        let alpha_bar = div()
+            .id("color-spectrum-alpha")
+            .relative()
+            .w(px(BAR_W as f32 + 2.0))
+            .h(px(SPECTRUM_SIZE as f32 + 2.0))
+            .flex_none()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .overflow_hidden()
+            .cursor_pointer()
+            .children(
+                self.alpha_image
+                    .as_ref()
+                    .map(|image| img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+            )
+            .child(bar_thumb_overlay(alpha_bounds, alpha_ratio))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.drag = Some(DragTarget::Alpha);
+                    this.update_drag(DragTarget::Alpha, event.position, cx);
+                }),
+            );
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_DIM))
+                    .child("Spectrum mode"),
+            )
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .child(self.mode_dropdown.clone()),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .relative()
+                    .w(px((BAR_W as f32 + 2.0) * 2.0 + 8.0))
+                    .h(px(26.))
+                    .flex_none()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .overflow_hidden()
+                    .child(small_checkerboard())
+                    .child(div().size_full().bg(rgba(self.color.to_rgba()))),
+            );
+
+        form_section(
+            "COLOR SPECTRUM",
+            div().flex().flex_col().gap_2().child(header).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(spectrum_box)
+                    .child(axis_bar)
+                    .child(alpha_bar),
+            ),
+        )
+        .flex_none()
+    }
+
+    fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rgb_section = form_section(
+            "RGB COLOR",
+            div()
+                .flex()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(labeled_row("Red", self.red.clone()))
+                        .child(labeled_row("Green", self.green.clone()))
+                        .child(labeled_row("Blue", self.blue.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(hex_row("ASS", self.ass_input.clone(), self.ass_valid))
+                        .child(hex_row("HTML", self.html_input.clone(), self.html_valid))
+                        .child(labeled_row("Alpha", self.alpha.clone())),
+                ),
+        );
+
+        let mut grid = div().w(px(204.)).flex_none().flex().flex_wrap().gap(px(4.));
+        for (index, &swatch) in self.palette.iter().enumerate() {
+            let selected = swatch == self.color;
+            grid = grid.child(
+                div()
+                    .id(("color-palette-swatch", index))
+                    .relative()
+                    .size(px(22.))
+                    .flex_none()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(if selected { ACCENT } else { BORDER }))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(rgb(ACCENT)))
+                    .child(small_checkerboard())
+                    .child(div().size_full().bg(rgba(swatch.to_rgba())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.set_color_from_rgb(swatch, true, true, cx);
+                            if event.click_count >= 2 {
+                                this.confirm(window, cx);
+                            }
+                        }),
+                    ),
+            );
+        }
+
+        let initial = self.initial;
+        let comparison = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id("color-initial-swatch")
+                    .relative()
+                    .w(px(44.))
+                    .h(px(35.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(rgb(ACCENT)))
+                    .child(small_checkerboard())
+                    .child(div().size_full().bg(rgba(initial.to_rgba())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_color_from_rgb(initial, true, true, cx);
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(44.))
+                    .h(px(35.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .overflow_hidden()
+                    .child(small_checkerboard())
+                    .child(div().size_full().bg(rgba(self.color.to_rgba()))),
+            );
+
+        let palette_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_DIM))
+                            .child("PALETTE"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(TEXT_DIM))
+                            .child("0 = opaque"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(comparison)
+                    .child(grid),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(if self.ass_valid && self.html_valid {
+                        TEXT_DIM
+                    } else {
+                        0xfca5a5
+                    }))
+                    .child(if !self.ass_valid {
+                        "Invalid ASS colour"
+                    } else if !self.html_valid {
+                        "Invalid HTML colour"
+                    } else {
+                        "Click initial to revert · Double-click swatch to apply"
+                    }),
+            );
+
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(rgb_section)
+            .child(palette_section)
+    }
+}
+
+impl Render for ColorPickerWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_images(window);
+        let valid = self.ass_valid && self.html_valid;
+
+        let body = div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .gap_4()
+            .p_3()
+            .child(self.render_spectrum_panel(cx))
+            .child(self.render_right_panel(cx));
+
+        let footer = div()
+            .h(px(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .px_4()
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .child(dialog_button(
+                "color-picker-cancel",
+                "Cancel".into(),
+                false,
+                false,
+                cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+            ))
+            .child(dialog_button(
+                "color-picker-ok",
+                "OK".into(),
+                true,
+                !valid,
+                cx.listener(|this, _, window, cx| this.confirm(window, cx)),
+            ));
+
+        div()
+            .id("color-picker-window")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family(UI_FONT)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.cancel(window, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(target) = this.drag else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.drag = None;
+                    return;
+                }
+                this.update_drag(target, event.position, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.drag = None;
+                }),
+            )
+            .child(
+                WindowTitleBar::new(self.title.clone())
+                    .caption_buttons(CaptionButtons::close_only())
+                    .title_alignment(TitleAlignment::Start)
+                    .render(window),
+            )
+            .child(body)
+            .child(footer)
+    }
+}
+
+/// Opens the color-picker dialog centered on `window`, or retargets and raises the
+/// existing handle if it is still open.
+pub(in crate::editor) fn open_color_picker(
+    slot: &mut Option<WindowHandle<ColorPickerWindow>>,
+    title: impl Into<SharedString>,
+    initial: AssColor,
+    window: &mut Window,
+    cx: &mut App,
+    callbacks: ColorPickerCallbacks,
+) -> anyhow::Result<()> {
+    let title = title.into();
+    let pending = RefCell::new(Some(callbacks));
+
+    if let Some(handle) = *slot {
+        let retarget_title = title.clone();
+        let updated = handle.update(cx, |picker, picker_window, cx| {
+            if let Some(callbacks) = pending.borrow_mut().take() {
+                picker.retarget(retarget_title, initial, callbacks, picker_window, cx);
+            }
+            picker_window.activate_window();
+        });
+        if updated.is_ok() {
+            return Ok(());
+        }
+        *slot = None;
+    }
+
+    let callbacks = pending
+        .into_inner()
+        .expect("color picker callbacks were not consumed");
+
+    let parent = window.bounds();
+    let x = f32::from(parent.origin.x) + (f32::from(parent.size.width) - PANEL_W) / 2.0;
+    let y = f32::from(parent.origin.y) + (f32::from(parent.size.height) - PANEL_H) / 2.0;
+    let bounds = Bounds {
+        origin: Point {
+            x: px(x.max(0.0)),
+            y: px(y.max(0.0)),
+        },
+        size: Size {
+            width: px(PANEL_W),
+            height: px(PANEL_H),
+        },
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.clone()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Dialog,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+
+    let handle = cx.open_window(options, move |picker_window, cx| {
+        cx.new(|cx| ColorPickerWindow::new(title, initial, callbacks, picker_window, cx))
+    })?;
+    *slot = Some(handle);
+    Ok(())
+}
+
+fn labeled_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(
+            div()
+                .w(px(38.))
+                .flex_none()
+                .text_xs()
+                .text_color(rgb(TEXT_DIM))
+                .child(label),
+        )
+        .child(div().flex_1().min_w(px(0.)).child(control))
+}
+
+fn hex_row(label: &'static str, input: Entity<TextInput>, valid: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(
+            div()
+                .w(px(38.))
+                .flex_none()
+                .text_xs()
+                .text_color(rgb(TEXT_DIM))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(26.))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if valid { BORDER } else { 0xdc2626 }))
+                .bg(rgb(BG))
+                .child(input),
+        )
+}
+
+fn small_checkerboard() -> impl IntoElement {
+    const CELL: f32 = 6.;
+    const LIGHT: u32 = 0x3b3e45;
+    const DARK: u32 = 0x26282d;
+
+    canvas(
+        |bounds, _, _| bounds,
+        |bounds, _, window, _| {
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            let cols = (width / CELL).ceil() as usize;
+            let rows = (height / CELL).ceil() as usize;
+            for row in 0..rows {
+                for col in 0..cols {
+                    let x = col as f32 * CELL;
+                    let y = row as f32 * CELL;
+                    let w = CELL.min(width - x);
+                    let h = CELL.min(height - y);
+                    if w <= 0. || h <= 0. {
+                        continue;
+                    }
+                    let color = if (row + col) % 2 == 0 { LIGHT } else { DARK };
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: bounds.origin + point(px(x), px(y)),
+                            size: size(px(w), px(h)),
+                        },
+                        rgb(color),
+                    ));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full()
+}
+
+fn bar_thumb_overlay(bounds_ref: Arc<BoundsMutex<Bounds<Pixels>>>, ratio: f32) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            *bounds_ref.lock() = bounds;
+            bounds
+        },
+        move |bounds, _, window, _| {
+            let top = f32::from(bounds.origin.y);
+            let h = f32::from(bounds.size.height);
+            let y = (top + ratio * h).clamp(top + 2.0, top + (h - 2.0).max(2.0));
+            let left = f32::from(bounds.origin.x);
+            let w = f32::from(bounds.size.width);
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(px(left), px(y - 2.0)),
+                    size: size(px(w), px(4.0)),
+                },
+                rgb(0x000000),
+            ));
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(px(left), px(y - 1.0)),
+                    size: size(px(w), px(2.0)),
+                },
+                rgb(0xffffff),
+            ));
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full()
+}
+
+fn paint_crosshair(window: &mut Window, cx: f32, cy: f32) {
+    let arms = [
+        (cx - 6.0, cy - 1.5, 4.0, 3.0),
+        (cx + 2.0, cy - 1.5, 4.0, 3.0),
+        (cx - 1.5, cy - 6.0, 3.0, 4.0),
+        (cx - 1.5, cy + 2.0, 3.0, 4.0),
+    ];
+    for (x, y, w, h) in arms {
+        window.paint_quad(fill(
+            Bounds {
+                origin: point(px(x), px(y)),
+                size: size(px(w), px(h)),
+            },
+            rgb(0x000000),
+        ));
+    }
+    let inner = [
+        (cx - 5.0, cy - 0.5, 3.0, 1.0),
+        (cx + 2.0, cy - 0.5, 3.0, 1.0),
+        (cx - 0.5, cy - 5.0, 1.0, 3.0),
+        (cx - 0.5, cy + 2.0, 1.0, 3.0),
+    ];
+    for (x, y, w, h) in inner {
+        window.paint_quad(fill(
+            Bounds {
+                origin: point(px(x), px(y)),
+                size: size(px(w), px(h)),
+            },
+            rgb(0xffffff),
+        ));
+    }
+}
+
+fn build_spectrum_image(mode: SpectrumMode, z: f32) -> Arc<RenderImage> {
+    let side = SPECTRUM_SIZE;
+    let mut bgra = vec![0u8; side * side * 4];
+    let denom = (side - 1) as f32;
+    for py in 0..side {
+        let y = py as f32 / denom;
+        for px in 0..side {
+            let x = px as f32 / denom;
+            let (r, g, b) = sample_spectrum(mode, x, y, z);
+            let i = (py * side + px) * 4;
+            bgra[i] = b;
+            bgra[i + 1] = g;
+            bgra[i + 2] = r;
+            bgra[i + 3] = 255;
+        }
+    }
+    let buffer = RgbaImage::from_raw(side as u32, side as u32, bgra)
+        .expect("spectrum buffer dimensions match");
+    Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
+}
+
+fn build_axis_image(mode: SpectrumMode, x: f32, y: f32) -> Arc<RenderImage> {
+    let mut bgra = vec![0u8; BAR_W * SPECTRUM_SIZE * 4];
+    let denom = (SPECTRUM_SIZE - 1) as f32;
+    for py in 0..SPECTRUM_SIZE {
+        let z = py as f32 / denom;
+        let (r, g, b) = match mode {
+            SpectrumMode::HsvH | SpectrumMode::HslH => hsv_to_rgb(z * 360.0, 1.0, 1.0),
+            _ => sample_spectrum(mode, x, y, z),
+        };
+        for px in 0..BAR_W {
+            let i = (py * BAR_W + px) * 4;
+            bgra[i] = b;
+            bgra[i + 1] = g;
+            bgra[i + 2] = r;
+            bgra[i + 3] = 255;
+        }
+    }
+    let buffer = RgbaImage::from_raw(BAR_W as u32, SPECTRUM_SIZE as u32, bgra)
+        .expect("axis buffer dimensions match");
+    Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
+}
+
+fn build_alpha_image(r: u8, g: u8, b: u8) -> Arc<RenderImage> {
+    let mut bgra = vec![0u8; BAR_W * SPECTRUM_SIZE * 4];
+    let denom = (SPECTRUM_SIZE - 1) as f32;
+    for py in 0..SPECTRUM_SIZE {
+        // Top of bar = 0 (opaque), bottom = 255 (transparent), matching ASS alpha.
+        let opacity = 1.0 - (py as f32 / denom);
+        for px in 0..BAR_W {
+            let check = ((px / 5) + (py / 5)) % 2 == 0;
+            let bg = if check { 59.0 } else { 38.0 };
+            let cr = (f32::from(r) * opacity + bg * (1.0 - opacity)).round() as u8;
+            let cg = (f32::from(g) * opacity + bg * (1.0 - opacity)).round() as u8;
+            let cb = (f32::from(b) * opacity + bg * (1.0 - opacity)).round() as u8;
+            let i = (py * BAR_W + px) * 4;
+            bgra[i] = cb;
+            bgra[i + 1] = cg;
+            bgra[i + 2] = cr;
+            bgra[i + 3] = 255;
+        }
+    }
+    let buffer = RgbaImage::from_raw(BAR_W as u32, SPECTRUM_SIZE as u32, bgra)
+        .expect("alpha buffer dimensions match");
+    Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
+}
+
+fn sample_spectrum(mode: SpectrumMode, x: f32, y: f32, z: f32) -> (u8, u8, u8) {
+    let x = x.clamp(0.0, 1.0);
+    let y = y.clamp(0.0, 1.0);
+    let z = z.clamp(0.0, 1.0);
+    match mode {
+        SpectrumMode::HsvH => hsv_to_rgb(z * 360.0, x, y),
+        SpectrumMode::HsvS => hsv_to_rgb(x * 360.0, z, y),
+        SpectrumMode::HsvV => hsv_to_rgb(x * 360.0, y, z),
+        SpectrumMode::HslH => hsl_to_rgb(z * 360.0, x, y),
+        SpectrumMode::HslS => hsl_to_rgb(x * 360.0, z, y),
+        SpectrumMode::HslL => hsl_to_rgb(x * 360.0, y, z),
+        SpectrumMode::RgbR => (unit_to_u8(z), unit_to_u8(y), unit_to_u8(x)),
+        SpectrumMode::RgbG => (unit_to_u8(y), unit_to_u8(z), unit_to_u8(x)),
+        SpectrumMode::RgbB => (unit_to_u8(x), unit_to_u8(y), unit_to_u8(z)),
+    }
+}
+
+fn unit_to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = f32::from(r) / 255.0;
+    let gf = f32::from(g) / 255.0;
+    let bf = f32::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+
+    let h = if delta <= f32::EPSILON {
+        0.0
+    } else if (max - rf).abs() <= f32::EPSILON {
+        60.0 * (((gf - bf) / delta).rem_euclid(6.0))
+    } else if (max - gf).abs() <= f32::EPSILON {
+        60.0 * (((bf - rf) / delta) + 2.0)
+    } else {
+        60.0 * (((rf - gf) / delta) + 4.0)
+    };
+    let s = if max <= f32::EPSILON {
+        0.0
+    } else {
+        delta / max
+    };
+    (h, s, max)
+}
+
+fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let h = h_deg.rem_euclid(360.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (rf, gf, bf) = match (h / 60.0).floor() as u8 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (unit_to_u8(rf + m), unit_to_u8(gf + m), unit_to_u8(bf + m))
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = f32::from(r) / 255.0;
+    let gf = f32::from(g) / 255.0;
+    let bf = f32::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let l = (max + min) * 0.5;
+
+    let h = if delta <= f32::EPSILON {
+        0.0
+    } else if (max - rf).abs() <= f32::EPSILON {
+        60.0 * (((gf - bf) / delta).rem_euclid(6.0))
+    } else if (max - gf).abs() <= f32::EPSILON {
+        60.0 * (((bf - rf) / delta) + 2.0)
+    } else {
+        60.0 * (((rf - gf) / delta) + 4.0)
+    };
+    let s = if delta <= f32::EPSILON {
+        0.0
+    } else {
+        delta / (1.0 - (2.0 * l - 1.0).abs()).max(f32::EPSILON)
+    };
+    (h, s.clamp(0.0, 1.0), l)
+}
+
+fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    let h = h_deg.rem_euclid(360.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (rf, gf, bf) = match (h / 60.0).floor() as u8 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (unit_to_u8(rf + m), unit_to_u8(gf + m), unit_to_u8(bf + m))
+}
+
+fn format_html_hex(color: AssColor) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b)
+}
+
+fn parse_html_hex(value: &str, fallback_ass_alpha: u8) -> Option<AssColor> {
+    let value = value.trim();
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 0x11;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 0x11;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 0x11;
+            Some(AssColor {
+                r,
+                g,
+                b,
+                a: fallback_ass_alpha,
+            })
+        }
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some(AssColor {
+                r,
+                g,
+                b,
+                a: fallback_ass_alpha,
+            })
+        }
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            let opacity = u8::from_str_radix(&hex[6..8], 16).ok()?;
+            Some(AssColor {
+                r,
+                g,
+                b,
+                a: 255u8.saturating_sub(opacity),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a colour value spells out alpha (seven or eight hex digits).
+pub(in crate::editor) fn hex_includes_alpha(value: &str) -> bool {
+    let value = value.trim();
+    let hex = value
+        .strip_prefix("&H")
+        .or_else(|| value.strip_prefix("&h"))
+        .unwrap_or(value);
+    let hex = hex.strip_suffix('&').unwrap_or(hex);
+    hex.len() >= 7
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb_hsv_round_trips_across_primaries_and_grays() {
+        let samples = [
+            (255, 0, 0),
+            (0, 255, 0),
+            (0, 0, 255),
+            (134, 82, 82),
+            (42, 179, 211),
+            (0, 0, 0),
+            (128, 128, 128),
+            (255, 255, 255),
+        ];
+        for (r, g, b) in samples {
+            let (h, s, v) = rgb_to_hsv(r, g, b);
+            assert_eq!(hsv_to_rgb(h, s, v), (r, g, b));
+        }
+    }
+
+    #[test]
+    fn rgb_hsl_round_trips_across_primaries_and_grays() {
+        let samples = [
+            (255, 0, 0),
+            (0, 255, 0),
+            (0, 0, 255),
+            (134, 82, 82),
+            (42, 179, 211),
+            (0, 0, 0),
+            (128, 128, 128),
+            (255, 255, 255),
+        ];
+        for (r, g, b) in samples {
+            let (h, s, l) = rgb_to_hsl(r, g, b);
+            assert_eq!(hsl_to_rgb(h, s, l), (r, g, b));
+        }
+    }
+
+    #[test]
+    fn html_hex_parses_rgb_short_and_alpha_forms() {
+        assert_eq!(
+            parse_html_hex("#865252", 17),
+            Some(AssColor {
+                r: 134,
+                g: 82,
+                b: 82,
+                a: 17,
+            })
+        );
+        assert_eq!(
+            parse_html_hex("f80", 9),
+            Some(AssColor {
+                r: 255,
+                g: 136,
+                b: 0,
+                a: 9,
+            })
+        );
+        assert_eq!(
+            parse_html_hex("#11223380", 0),
+            Some(AssColor {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0x7f,
+            })
+        );
+        assert_eq!(parse_html_hex("#12345", 0), None);
+    }
+
+    #[test]
+    fn session_palette_starts_full_and_promotes_recent_colors() {
+        let mut palette = default_palette().to_vec();
+        assert_eq!(palette.len(), PALETTE_LEN);
+
+        let custom = AssColor {
+            r: 12,
+            g: 34,
+            b: 56,
+            a: 0,
+        };
+        push_recent_color(&mut palette, custom);
+        assert_eq!(palette.len(), PALETTE_LEN);
+        assert_eq!(palette[0], custom);
+
+        let existing = AssColor::WHITE;
+        push_recent_color(&mut palette, existing);
+        assert_eq!(palette.len(), PALETTE_LEN);
+        assert_eq!(palette[0], existing);
+        assert_eq!(palette.iter().filter(|&&c| c == existing).count(), 1);
+    }
+
+    #[test]
+    fn spectrum_modes_map_corners_cleanly() {
+        assert_eq!(
+            sample_spectrum(SpectrumMode::HsvH, 0.0, 0.0, 0.0),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            sample_spectrum(SpectrumMode::HsvH, 0.0, 1.0, 0.0),
+            (255, 255, 255)
+        );
+        assert_eq!(
+            sample_spectrum(SpectrumMode::HsvH, 1.0, 1.0, 0.0),
+            (255, 0, 0)
+        );
+        assert_eq!(
+            sample_spectrum(SpectrumMode::RgbB, 1.0, 0.0, 1.0),
+            (255, 0, 255)
+        );
+    }
+}

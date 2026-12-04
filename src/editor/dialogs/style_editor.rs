@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Bounds, Context, Entity, MouseButton, MouseDownEvent, Point, Render, RenderImage,
-    SharedString, Size, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, canvas, div, fill, img, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, MouseButton, Point, Render, RenderImage, SharedString, Size,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    canvas, div, fill, img, point, prelude::*, px, rgb, size,
 };
 
 use super::{
     Editor,
+    color_picker::{ColorPickerCallbacks, ColorPickerWindow, open_color_picker},
     style_manager::{StyleManagerWindow, StyleTarget},
 };
 use crate::{
@@ -114,6 +115,7 @@ pub(in crate::editor) struct StyleEditorWindow {
     margin_v: Entity<NumberInput>,
     colors: [Entity<TextInput>; 4],
     color_valid: [bool; 4],
+    color_picker_window: Option<WindowHandle<ColorPickerWindow>>,
     preview_image: Option<Arc<RenderImage>>,
     /// Bitmap rectangle in preview display coordinates (x, y, w, h).
     preview_rect: Option<(f32, f32, f32, f32)>,
@@ -375,6 +377,26 @@ impl StyleEditorWindow {
             create_color(&working, ColorField::Back, window, cx),
         ];
 
+        let weak = cx.weak_entity();
+        cx.on_window_closed(move |cx, window_id| {
+            let _ = weak.update(cx, |this, cx| {
+                if this
+                    .color_picker_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    this.color_picker_window = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.close_color_picker(cx));
+            true
+        });
+
         Self {
             owner,
             target,
@@ -395,6 +417,7 @@ impl StyleEditorWindow {
             margin_v,
             colors,
             color_valid: [true; 4],
+            color_picker_window: None,
             preview_image: None,
             preview_rect: None,
             preview_renderer: None,
@@ -402,6 +425,73 @@ impl StyleEditorWindow {
             rename_prompt: None,
             error: None,
         }
+    }
+
+    fn close_color_picker(&mut self, cx: &mut App) {
+        if let Some(handle) = self.color_picker_window.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn apply_picked_color(&mut self, field: ColorField, color: AssColor, cx: &mut Context<Self>) {
+        let index = field_index(field);
+        apply_color(&mut self.working, field, color);
+        self.colors[index].update(cx, |input, cx| {
+            input.set_value(color.to_ass(), cx);
+        });
+        self.color_valid[index] = true;
+        self.refresh(cx);
+    }
+
+    fn open_style_color_picker(
+        &mut self,
+        field: ColorField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial = match field {
+            ColorField::Primary => self.working.primary_color(),
+            ColorField::Secondary => self.working.secondary_color(),
+            ColorField::Outline => self.working.outline_color(),
+            ColorField::Back => self.working.back_color(),
+        };
+        let title = match field {
+            ColorField::Primary => "Select Primary Color",
+            ColorField::Secondary => "Select Secondary Color",
+            ColorField::Outline => "Select Outline Color",
+            ColorField::Back => "Select Shadow Color",
+        };
+        let this_change = cx.weak_entity();
+        let this_commit = cx.weak_entity();
+        let this_cancel = cx.weak_entity();
+        let callbacks = ColorPickerCallbacks {
+            on_change: Box::new(move |color, cx| {
+                let _ = this_change.update(cx, |editor, cx| {
+                    editor.apply_picked_color(field, color, cx);
+                });
+            }),
+            on_commit: Box::new(move |color, cx| {
+                let _ = this_commit.update(cx, |editor, cx| {
+                    editor.apply_picked_color(field, color, cx);
+                });
+            }),
+            on_cancel: Box::new(move |cx| {
+                let _ = this_cancel.update(cx, |editor, cx| {
+                    editor.apply_picked_color(field, initial, cx);
+                });
+            }),
+        };
+        if let Err(error) = open_color_picker(
+            &mut self.color_picker_window,
+            title,
+            initial,
+            window,
+            cx,
+            callbacks,
+        ) {
+            self.error = Some(format!("Error opening color picker: {error:#}").into());
+        }
+        cx.notify();
     }
 
     fn fonts_option(&self, index: usize, cx: &App) -> Option<SharedString> {
@@ -531,6 +621,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 self.rename_prompt = None;
                 self.error = None;
                 if close {
+                    self.close_color_picker(cx);
                     window.remove_window();
                 } else {
                     cx.notify();
@@ -651,12 +742,18 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
             .child(div().flex_1().min_w(px(0.)).child(control))
     }
 
-    fn color_row(&self, index: usize, label: &'static str) -> gpui_kit::Div {
-        let color = match index {
-            0 => self.working.primary_color(),
-            1 => self.working.secondary_color(),
-            2 => self.working.outline_color(),
-            _ => self.working.back_color(),
+    fn color_row(
+        &self,
+        field: ColorField,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let index = field_index(field);
+        let color = match field {
+            ColorField::Primary => self.working.primary_color(),
+            ColorField::Secondary => self.working.secondary_color(),
+            ColorField::Outline => self.working.outline_color(),
+            ColorField::Back => self.working.back_color(),
         };
         div()
             .flex()
@@ -672,13 +769,25 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
             )
             .child(
                 div()
-                    .w(px(18.))
-                    .h(px(18.))
+                    .id(("style-color-swatch", index))
+                    .relative()
+                    .w(px(22.))
+                    .h(px(22.))
                     .flex_none()
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(BORDER))
-                    .bg(gpui_kit::rgba(color.to_rgba())),
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(rgb(ACCENT)))
+                    .child(swatch_checkerboard())
+                    .child(div().size_full().bg(gpui_kit::rgba(color.to_rgba())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_style_color_picker(field, window, cx);
+                        }),
+                    ),
             )
             .child(
                 div()
@@ -722,7 +831,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                         .hover(|style| style.border_color(rgb(ACCENT)))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, _, _, cx| {
                                 this.working.set_alignment(value);
                                 this.refresh(cx);
                             }),
@@ -814,10 +923,10 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(self.color_row(0, "Primary"))
-                .child(self.color_row(1, "Secondary"))
-                .child(self.color_row(2, "Outline"))
-                .child(self.color_row(3, "Shadow/Back")),
+                .child(self.color_row(ColorField::Primary, "Primary", cx))
+                .child(self.color_row(ColorField::Secondary, "Secondary", cx))
+                .child(self.color_row(ColorField::Outline, "Outline", cx))
+                .child(self.color_row(ColorField::Back, "Shadow/Back", cx)),
         );
 
         let transform = form_group(
@@ -1079,6 +1188,45 @@ fn checkerboard_element() -> impl IntoElement {
     .h_full()
 }
 
+fn swatch_checkerboard() -> impl IntoElement {
+    const CELL: f32 = 6.;
+    const LIGHT: u32 = 0x3b3e45;
+    const DARK: u32 = 0x26282d;
+
+    canvas(
+        |bounds, _, _| bounds,
+        |bounds, _, window, _| {
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            let cols = (width / CELL).ceil() as usize;
+            let rows = (height / CELL).ceil() as usize;
+            for row in 0..rows {
+                for col in 0..cols {
+                    let x = col as f32 * CELL;
+                    let y = row as f32 * CELL;
+                    let w = CELL.min(width - x);
+                    let h = CELL.min(height - y);
+                    if w <= 0. || h <= 0. {
+                        continue;
+                    }
+                    let color = if (row + col) % 2 == 0 { LIGHT } else { DARK };
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: bounds.origin + point(px(x), px(y)),
+                            size: size(px(w), px(h)),
+                        },
+                        rgb(color),
+                    ));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full()
+}
+
 impl Render for StyleEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_preview(window);
@@ -1118,7 +1266,10 @@ impl Render for StyleEditorWindow {
                         "Cancel".into(),
                         false,
                         false,
-                        cx.listener(|_, _, window, _| window.remove_window()),
+                        cx.listener(|this, _, window, cx| {
+                            this.close_color_picker(cx);
+                            window.remove_window();
+                        }),
                     ))
                     .child(dialog_button(
                         "style-apply",

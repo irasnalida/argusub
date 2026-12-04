@@ -70,7 +70,6 @@ impl Editor {
         let range = self.cue_editor(field).read(cx).selected_range();
         self.row_menu = None;
         self.open_menu = None;
-        self.cue_color_popup = None;
         self.cue_menu = Some(CueEditorMenu {
             field,
             position,
