@@ -19,10 +19,6 @@ enum Glyph {
     Play,
     Pause,
     PlayLine,
-    StepBack,
-    StepForward,
-    StepBack10,
-    StepForward10,
     SetStart,
     SetEnd,
     Speaker,
@@ -352,47 +348,39 @@ impl PlaybackControlsView {
                 }),
             ))
             .child(divider())
-            .child(icon_button(
+            .child(step_button(
                 "transport-back-10",
-                Glyph::StepBack10,
+                "-10",
                 has_video,
-                false,
-                false,
                 cx.listener(move |_, _, window, cx| {
                     let _ = back10.update(cx, |editor, cx| {
                         editor.on_step_back10(&StepBack10, window, cx)
                     });
                 }),
             ))
-            .child(icon_button(
+            .child(step_button(
                 "transport-back",
-                Glyph::StepBack,
+                "-1",
                 has_video,
-                false,
-                false,
                 cx.listener(move |_, _, window, cx| {
                     let _ =
                         back.update(cx, |editor, cx| editor.on_step_back(&StepBack, window, cx));
                 }),
             ))
-            .child(icon_button(
+            .child(step_button(
                 "transport-forward",
-                Glyph::StepForward,
+                "+1",
                 has_video,
-                false,
-                false,
                 cx.listener(move |_, _, window, cx| {
                     let _ = forward.update(cx, |editor, cx| {
                         editor.on_step_forward(&StepForward, window, cx)
                     });
                 }),
             ))
-            .child(icon_button(
+            .child(step_button(
                 "transport-forward-10",
-                Glyph::StepForward10,
+                "+10",
                 has_video,
-                false,
-                false,
                 cx.listener(move |_, _, window, cx| {
                     let _ = forward10.update(cx, |editor, cx| {
                         editor.on_step_forward10(&StepForward10, window, cx)
@@ -503,6 +491,7 @@ impl Render for PlaybackControlsView {
         div()
             .w_full()
             .flex_none()
+            .font_family(UI_FONT)
             .child(self.global_timeline(head, cx))
             .child(self.transport(
                 head,
@@ -653,6 +642,41 @@ fn volume_control(
     control.into_any_element()
 }
 
+/// A text step button (`-10`, `-1`, `+1`, `+10`) styled to match the 22 px
+/// transport icon buttons.
+fn step_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut button = div()
+        .id(id)
+        .h(px(TRANSPORT_BUTTON))
+        .min_w(px(TRANSPORT_BUTTON))
+        .px(px(4.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .font_family(TAG_FONT)
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(TEXT_DIM))
+        .when(enabled, |this| {
+            this.cursor_pointer()
+                .hover(|style| style.bg(rgb(PANEL_HI)).text_color(rgb(TEXT)))
+        })
+        .when(!enabled, |this| this.opacity(0.35))
+        .child(label);
+
+    if enabled {
+        button = button.on_click(on_click);
+    }
+    button.into_any_element()
+}
+
 /// A 22 px icon button. The play/pause button is filled: accent while playing,
 /// elevated while paused. `enabled == false` dims it and drops the handler.
 fn icon_button(
@@ -733,22 +757,6 @@ fn paint_glyph(glyph: Glyph, bounds: Bounds<Pixels>, window: &mut Window, color:
         Glyph::PlayLine => {
             triangle(window, cx - 5.5, cy - 5.0, 7.0, 10.0, true, color);
             bar(window, cx + 3.5, cy - 5.0, 2.0, 10.0, color);
-        }
-        Glyph::StepBack => {
-            bar(window, cx - 6.5, cy - 5.0, 2.0, 10.0, color);
-            triangle(window, cx - 3.5, cy - 5.0, 7.0, 10.0, false, color);
-        }
-        Glyph::StepForward => {
-            bar(window, cx + 4.5, cy - 5.0, 2.0, 10.0, color);
-            triangle(window, cx - 3.5, cy - 5.0, 7.0, 10.0, true, color);
-        }
-        Glyph::StepBack10 => {
-            triangle(window, cx - 6.0, cy - 4.5, 6.0, 9.0, false, color);
-            triangle(window, cx, cy - 4.5, 6.0, 9.0, false, color);
-        }
-        Glyph::StepForward10 => {
-            triangle(window, cx - 6.0, cy - 4.5, 6.0, 9.0, true, color);
-            triangle(window, cx, cy - 4.5, 6.0, 9.0, true, color);
         }
         Glyph::SetStart => {
             // Left square bracket.

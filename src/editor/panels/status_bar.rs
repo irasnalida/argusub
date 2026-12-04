@@ -123,7 +123,7 @@ impl Render for StatusView {
             .border_t_1()
             .border_color(rgb(BORDER))
             .text_xs()
-            .font_family("Consolas")
+            .font_family(TAG_FONT)
             .child(
                 div()
                     .text_color(rgb(TEXT_DIM))

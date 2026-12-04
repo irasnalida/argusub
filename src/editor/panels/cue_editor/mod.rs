@@ -25,7 +25,7 @@ pub(in crate::editor) fn cue_editor_style() -> InputEditorStyle {
     InputEditorStyle {
         foreground: rgb(TEXT).into(),
         muted_foreground: rgb(TEXT_DIM).into(),
-        background: rgb(PANEL).into(),
+        background: rgb(BG).into(),
         border: rgb(BORDER).into(),
         selection: rgba(0x3b82f659).into(),
         caret: rgb(TEXT).into(),
@@ -44,7 +44,7 @@ impl Editor {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(PANEL))
+            .bg(rgb(BG))
             .border_b_1()
             .border_color(rgb(BORDER))
             .on_children_prepainted(move |children, _, _| {

@@ -16,7 +16,7 @@ pub const ROW_SELECTED: u32 = 0x213c2c;
 pub const ROW_ACTIVE: u32 = 0x3a3620;
 
 pub const UI_FONT: &str = "Inter";
-pub const TAG_FONT: &str = "Consolas";
+pub const TAG_FONT: &str = "OpenMono";
 
 // ASS override tags in the cue editor's syntax highlighting.
 pub const ASS_TAG_NAME: u32 = ACCENT_TEXT;
