@@ -444,6 +444,31 @@ fn update_color_edit(
     Some(replace_block(text, block, &new_inner))
 }
 
+/// The pre-edit snapshot for one live color-picker session.
+///
+/// The picker writes into the cue while it is open, so cancel and commit need
+/// the text and document flag from before the first edit. Keeping the snapshot
+/// on `Editor` also lets the window-closed handler discard it if the dialog goes
+/// away without reporting a result.
+pub(in crate::editor) struct ColorEditSession {
+    cue_id: u64,
+    field: usize,
+    block_caret: usize,
+    effective_alpha: u8,
+    original_text: String,
+    original_range: Range<usize>,
+    original_modified: bool,
+}
+
+/// Whether a color-picker session left the document dirty.
+///
+/// A live edit can change the text and then return it to the original value, so
+/// the document-level flag must be recomputed from the final text rather than
+/// left set by the last preview refresh.
+fn document_modified(original_modified: bool, original_text: &str, final_text: &str) -> bool {
+    original_modified || final_text != original_text
+}
+
 /// Toggles `style` at `range`, rewriting the override block the range starts in
 /// or wrapping the selection with a toggle pair.
 ///
@@ -626,6 +651,15 @@ impl Editor {
             return;
         };
 
+        // The picker is modal, so this only guards programmatic re-entry. Do
+        // not replace a live session with a second one.
+        if self.color_edit_session.is_some() {
+            if let Some(handle) = self.color_picker_window {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            return;
+        }
+
         let original_modified = self.modified;
         let (original_text, original_range) = {
             let state = self.cue_translation_editor.read(cx);
@@ -649,6 +683,16 @@ impl Editor {
             self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
         }
 
+        self.color_edit_session = Some(ColorEditSession {
+            cue_id,
+            field,
+            block_caret,
+            effective_alpha,
+            original_text,
+            original_range,
+            original_modified,
+        });
+
         let title = [
             "Select Primary Color",
             "Select Secondary Color",
@@ -659,46 +703,23 @@ impl Editor {
         let editor_change = cx.weak_entity();
         let editor_commit = cx.weak_entity();
         let editor_cancel = cx.weak_entity();
-        let cancel_text = original_text;
-        let cancel_range = original_range;
 
         let callbacks = ColorPickerCallbacks {
             on_change: Box::new(move |color, cx| {
                 let _ = editor_change.update(cx, |this, cx| {
-                    this.preview_picked_inline_color(
-                        cue_id,
-                        field,
-                        block_caret,
-                        effective_alpha,
-                        color,
-                        false,
-                        cx,
-                    );
+                    this.preview_picked_inline_color(color, false, cx);
                 });
             }),
             on_commit: Box::new(move |color, cx| {
                 let _ = editor_commit.update(cx, |this, cx| {
-                    this.preview_picked_inline_color(
-                        cue_id,
-                        field,
-                        block_caret,
-                        effective_alpha,
-                        color,
-                        true,
-                        cx,
-                    );
+                    this.preview_picked_inline_color(color, true, cx);
+                    this.finish_color_edit_commit(cx);
                     this.activate_main_window(cx);
                 });
             }),
             on_cancel: Box::new(move |cx| {
                 let _ = editor_cancel.update(cx, |this, cx| {
-                    this.cancel_picked_inline_color(
-                        cue_id,
-                        cancel_text.clone(),
-                        cancel_range.clone(),
-                        original_modified,
-                        cx,
-                    );
+                    this.cancel_picked_inline_color(cx);
                 });
             }),
         };
@@ -711,22 +732,31 @@ impl Editor {
             cx,
             callbacks,
         ) {
+            // `begin_color_edit` may already have changed the cue; undo the
+            // whole session if the dialog could not be shown.
+            self.cancel_picked_inline_color(cx);
             self.status = format!("Error opening color picker: {error:#}").into();
         }
         cx.notify();
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn preview_picked_inline_color(
         &mut self,
-        cue_id: u64,
-        field: usize,
-        block_caret: usize,
-        effective_alpha: u8,
         color: AssColor,
         focus_editor: bool,
         cx: &mut Context<Self>,
     ) {
+        let (cue_id, field, block_caret, effective_alpha) = {
+            let Some(session) = self.color_edit_session.as_ref() else {
+                return;
+            };
+            (
+                session.cue_id,
+                session.field,
+                session.block_caret,
+                session.effective_alpha,
+            )
+        };
         let Some(index) = self.cue_index_by_id(cue_id) else {
             return;
         };
@@ -755,30 +785,61 @@ impl Editor {
         cx.notify();
     }
 
-    fn cancel_picked_inline_color(
-        &mut self,
-        cue_id: u64,
-        original_text: String,
-        original_range: Range<usize>,
-        original_modified: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Finishes a committed picker session.
+    ///
+    /// The live preview can leave the document flag set even when the final
+    /// text was dragged back to its original value, so recompute it from the
+    /// text that is actually left in the cue.
+    fn finish_color_edit_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.color_edit_session.take() else {
+            return;
+        };
+        if let Some(index) = self.cue_index_by_id(session.cue_id) {
+            let final_text = self.cues[index].editor_text(CueField::Translation);
+            self.modified = document_modified(
+                session.original_modified,
+                &session.original_text,
+                &final_text,
+            );
+        }
+        cx.notify();
+    }
+
+    fn cancel_picked_inline_color(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.color_edit_session.take() else {
+            // A late cancel after the session was already consumed still needs
+            // to bring the main window back to the foreground.
+            self.activate_main_window(cx);
+            cx.notify();
+            return;
+        };
+        let ColorEditSession {
+            cue_id,
+            original_text,
+            original_range,
+            original_modified,
+            ..
+        } = session;
+
         if let Some(index) = self.cue_index_by_id(cue_id) {
             let changed = self.cues[index].editor_text(CueField::Translation) != original_text;
             if changed {
-                self.cues[index].set_editor_text(CueField::Translation, original_text);
+                self.cues[index].set_editor_text(CueField::Translation, original_text.clone());
                 self.cue_editor_stale = true;
                 if self.anchor_id == Some(cue_id) {
                     self.pending_cue_selection = Some((cue_id, original_range, true));
                 }
                 self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
-                if !original_modified {
-                    self.modified = false;
-                }
             } else if self.anchor_id == Some(cue_id) {
                 self.cue_editor_stale = true;
                 self.pending_cue_selection = Some((cue_id, original_range, true));
             }
+
+            // The session is discarded: recompute the flag from the restored
+            // text so a drag that ended where it started does not leave the
+            // document dirty.
+            let final_text = self.cues[index].editor_text(CueField::Translation);
+            self.modified = document_modified(original_modified, &original_text, &final_text);
         }
         self.activate_main_window(cx);
         cx.notify();
@@ -1362,6 +1423,19 @@ mod tests {
             update_color_edit(&live, caret, 0, red(), initial.a).expect("update block at 0");
         assert_eq!(updated, "{\\1c&H0000FF&}Hello");
         assert_eq!(sel, 14..14);
+    }
+
+    #[test]
+    fn document_modified_reflects_net_text_change() {
+        assert!(!document_modified(false, "same", "same"));
+        assert!(!document_modified(
+            false,
+            "{\\1c&HFFFFFF&}Hi",
+            "{\\1c&HFFFFFF&}Hi"
+        ));
+        assert!(document_modified(false, "old", "new"));
+        assert!(document_modified(true, "same", "same"));
+        assert!(document_modified(true, "old", "new"));
     }
 
     #[test]

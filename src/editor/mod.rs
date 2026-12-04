@@ -42,7 +42,7 @@ use crate::{
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
-use cue_toolbar::CueStyleDropdownState;
+use cue_toolbar::{ColorEditSession, CueStyleDropdownState};
 use dialogs::color_picker::ColorPickerWindow;
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
@@ -191,6 +191,8 @@ pub struct Editor {
     pub(super) video_zoom_dropdown: Entity<Dropdown>,
     /// The separate color-picker dialog opened from the cue toolbar.
     pub(in crate::editor) color_picker_window: Option<WindowHandle<ColorPickerWindow>>,
+    /// Pre-edit snapshot while the color picker is live-editing the anchor cue.
+    pub(in crate::editor) color_edit_session: Option<ColorEditSession>,
     /// Updated selection range to apply once `cue_editor_stale` reloads the cue editor.
     pub(in crate::editor) pending_cue_selection: Option<(u64, std::ops::Range<usize>, bool)>,
     /// A style change rewrote cue text; reload the cue editor on the next render.
@@ -386,6 +388,7 @@ impl Editor {
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
                     editor.color_picker_window = None;
+                    editor.color_edit_session = None;
                     cx.notify();
                 }
                 if editor
@@ -529,6 +532,7 @@ impl Editor {
             cue_style_names: Vec::new(),
             video_zoom_dropdown,
             color_picker_window: None,
+            color_edit_session: None,
             pending_cue_selection: None,
             cue_editor_stale: false,
             video_display_size: None,
@@ -834,6 +838,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// Discards a live color-picker session when the document it edits is about
+    /// to be replaced. The dialog is closed without restoring the old cues.
+    fn discard_color_edit_session(&mut self, cx: &mut Context<Self>) {
+        self.color_edit_session = None;
+        if let Some(handle) = self.color_picker_window.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     /// Loads a subtitle file into the cue table, replacing the current cues only
     /// when the file parses.
     pub(super) fn open_subtitles(
@@ -863,6 +876,7 @@ impl Editor {
                     video_size.0,
                     video_size.1
                 );
+                self.discard_color_edit_session(cx);
                 self.cues = loaded.cues;
                 self.selected_ids.clear();
                 self.anchor_id = None;
@@ -919,6 +933,7 @@ impl Editor {
         let first_id = first_cue.id;
         trace!("new subtitles ({width}x{height})");
 
+        self.discard_color_edit_session(cx);
         self.cues = vec![first_cue];
         self.selected_ids = [first_id].into_iter().collect();
         self.anchor_id = Some(first_id);
