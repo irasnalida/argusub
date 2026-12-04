@@ -19,14 +19,14 @@ use crate::{
     ui::{
         CaptionButtons, Dropdown, DropdownChanged, FloatChanged, FloatInput, NumberChanged,
         NumberInput, TextChanged, TextInput, TitleAlignment, WindowTitleBar, checkbox,
-        dialog_button, form_group, radio_option,
+        dialog_button, form_section, radio_option,
     },
 };
 
 const PREVIEW_W: f32 = 640.;
-const PREVIEW_H: f32 = 360.;
+const PREVIEW_H: f32 = 216.;
 const PREVIEW_DISPLAY_W: f32 = 384.;
-const PREVIEW_DISPLAY_H: f32 = 216.;
+const PREVIEW_DISPLAY_H: f32 = 130.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NumberField {
@@ -848,7 +848,8 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
         let name = self.name.clone();
         let font = self.fonts.clone();
 
-        let basic = form_group(
+        let basic = form_section(
+            "Style",
             div()
                 .flex()
                 .flex_col()
@@ -918,7 +919,8 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 ),
         );
 
-        let colors = form_group(
+        let colors = form_section(
+            "Colors",
             div()
                 .flex()
                 .flex_col()
@@ -929,7 +931,8 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 .child(self.color_row(ColorField::Back, "Shadow/Back", cx)),
         );
 
-        let transform = form_group(
+        let transform = form_section(
+            "Misc",
             div()
                 .flex()
                 .flex_col()
@@ -970,7 +973,8 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 ),
         );
 
-        let border = form_group(
+        let border = form_section(
+            "Outline and Shadow",
             div()
                 .flex()
                 .flex_col()
@@ -1004,9 +1008,10 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 .child(Self::field("Shadow", self.shadow.clone())),
         );
 
-        let alignment = form_group(self.alignment_grid(cx));
+        let alignment = form_section("Alignment", self.alignment_grid(cx));
 
-        let margins = form_group(
+        let margins = form_section(
+            "Margins",
             div()
                 .flex()
                 .flex_col()
@@ -1016,7 +1021,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 .child(Self::field("Vertical", self.margin_v.clone())),
         );
 
-        let encoding = form_group(Self::field("Charset", self.encoding.clone()));
+        let encoding = form_section("Encoding", Self::field("Charset", self.encoding.clone()));
 
         div()
             .id("style-editor-body")
@@ -1113,7 +1118,7 @@ pub(in crate::editor) fn open_style_editor(
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<StyleEditorWindow>> {
     const EDITOR_W: f32 = 760.;
-    const EDITOR_H: f32 = 760.;
+    const EDITOR_H: f32 = 684.;
     let parent = window.bounds();
     let x = f32::from(parent.origin.x) + (f32::from(parent.size.width) - EDITOR_W) / 2.0;
     let y = f32::from(parent.origin.y) + (f32::from(parent.size.height) - EDITOR_H) / 2.0;

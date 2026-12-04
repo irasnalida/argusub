@@ -43,11 +43,6 @@ pub fn form_section(label: &'static str, content: impl IntoElement) -> Div {
         .child(content)
 }
 
-/// A flat, borderless form group used inside compact dialogs.
-pub fn form_group(content: impl IntoElement) -> Div {
-    div().flex().flex_col().gap_1().child(content)
-}
-
 /// One row in a deferred context menu.
 pub fn context_item(
     id: (&'static str, usize),
