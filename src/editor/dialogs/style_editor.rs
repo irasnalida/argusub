@@ -23,10 +23,21 @@ use crate::{
     },
 };
 
-const PREVIEW_W: f32 = 640.;
-const PREVIEW_H: f32 = 216.;
+const PREVIEW_PLAY_W: f32 = 640.;
+const PREVIEW_PLAY_H: f32 = 360.;
 const PREVIEW_DISPLAY_W: f32 = 384.;
 const PREVIEW_DISPLAY_H: f32 = 130.;
+
+/// Uniform cover scale and centering offsets for fitting the PlayRes frame into
+/// the fixed preview display box. Overflow is cropped by the display container.
+fn preview_cover(play: (f32, f32), display: (f32, f32)) -> (f32, f32, f32) {
+    let scale = (display.0 / play.0).max(display.1 / play.1);
+    (
+        scale,
+        (display.0 - play.0 * scale) / 2.0,
+        (display.1 - play.1 * scale) / 2.0,
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NumberField {
@@ -518,8 +529,8 @@ impl StyleEditorWindow {
         format!(
             "[Script Info]\n\
 ScriptType: v4.00+\n\
-PlayResX: {PREVIEW_W}\n\
-PlayResY: {PREVIEW_H}\n\
+PlayResX: {PREVIEW_PLAY_W}\n\
+PlayResY: {PREVIEW_PLAY_H}\n\
 WrapStyle: 0\n\
 ScaledBorderAndShadow: yes\n\
 \n\
@@ -553,7 +564,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
         let Some(renderer) = self.preview_renderer.as_mut() else {
             return;
         };
-        let frame = (PREVIEW_W as i32, PREVIEW_H as i32);
+        let frame = (PREVIEW_PLAY_W as i32, PREVIEW_PLAY_H as i32);
         if let Err(error) = renderer.load(&script) {
             self.error = Some(format!("Preview failed: {error:#}").into());
             return;
@@ -572,10 +583,13 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
                 else {
                     return;
                 };
-                let scale = PREVIEW_DISPLAY_W / PREVIEW_W;
+                let (scale, offset_x, offset_y) = preview_cover(
+                    (PREVIEW_PLAY_W, PREVIEW_PLAY_H),
+                    (PREVIEW_DISPLAY_W, PREVIEW_DISPLAY_H),
+                );
                 self.preview_rect = Some((
-                    bitmap.x as f32 * scale,
-                    bitmap.y as f32 * scale,
+                    offset_x + bitmap.x as f32 * scale,
+                    offset_y + bitmap.y as f32 * scale,
                     bitmap.w as f32 * scale,
                     bitmap.h as f32 * scale,
                 ));
@@ -1310,5 +1324,18 @@ impl Render for StyleEditorWindow {
             .child(self.body(cx))
             .child(footer)
             .child(self.rename_overlay(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_cover;
+
+    #[test]
+    fn preview_covers_the_16_9_frame_into_the_display_box() {
+        let (scale, offset_x, offset_y) = preview_cover((640.0, 360.0), (384.0, 130.0));
+        assert!((scale - 0.6).abs() < 1e-5);
+        assert!(offset_x.abs() < 1e-5);
+        assert!((offset_y + 43.0).abs() < 1e-4);
     }
 }
