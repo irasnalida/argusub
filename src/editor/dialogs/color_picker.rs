@@ -17,6 +17,7 @@ use crate::{
     ui::{
         CaptionButtons, Dropdown, DropdownChanged, NumberChanged, NumberInput, TextChanged,
         TextInput, TitleAlignment, WindowTitleBar, dialog_button, form_section,
+        swatch_checkerboard,
     },
 };
 
@@ -834,7 +835,7 @@ impl ColorPickerWindow {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .overflow_hidden()
-                    .child(small_checkerboard())
+                    .child(swatch_checkerboard())
                     .child(div().size_full().bg(rgba(self.color.to_rgba()))),
             );
 
@@ -906,7 +907,7 @@ impl ColorPickerWindow {
                     .overflow_hidden()
                     .cursor_pointer()
                     .hover(|style| style.border_color(rgb(ACCENT)))
-                    .child(small_checkerboard())
+                    .child(swatch_checkerboard())
                     .child(div().size_full().bg(rgba(swatch.to_rgba())))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -939,7 +940,7 @@ impl ColorPickerWindow {
                     .overflow_hidden()
                     .cursor_pointer()
                     .hover(|style| style.border_color(rgb(ACCENT)))
-                    .child(small_checkerboard())
+                    .child(swatch_checkerboard())
                     .child(div().size_full().bg(rgba(initial.to_rgba())))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -957,7 +958,7 @@ impl ColorPickerWindow {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .overflow_hidden()
-                    .child(small_checkerboard())
+                    .child(swatch_checkerboard())
                     .child(div().size_full().bg(rgba(self.color.to_rgba()))),
             );
 
@@ -1195,45 +1196,6 @@ fn hex_row(label: &'static str, input: Entity<TextInput>, valid: bool) -> impl I
                 .bg(rgb(BG))
                 .child(input),
         )
-}
-
-fn small_checkerboard() -> impl IntoElement {
-    const CELL: f32 = 6.;
-    const LIGHT: u32 = 0x3b3e45;
-    const DARK: u32 = 0x26282d;
-
-    canvas(
-        |bounds, _, _| bounds,
-        |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let cols = (width / CELL).ceil() as usize;
-            let rows = (height / CELL).ceil() as usize;
-            for row in 0..rows {
-                for col in 0..cols {
-                    let x = col as f32 * CELL;
-                    let y = row as f32 * CELL;
-                    let w = CELL.min(width - x);
-                    let h = CELL.min(height - y);
-                    if w <= 0. || h <= 0. {
-                        continue;
-                    }
-                    let color = if (row + col) % 2 == 0 { LIGHT } else { DARK };
-                    window.paint_quad(fill(
-                        Bounds {
-                            origin: bounds.origin + point(px(x), px(y)),
-                            size: size(px(w), px(h)),
-                        },
-                        rgb(color),
-                    ));
-                }
-            }
-        },
-    )
-    .absolute()
-    .top(px(0.))
-    .left(px(0.))
-    .size_full()
 }
 
 fn bar_thumb_overlay(bounds_ref: Arc<BoundsMutex<Bounds<Pixels>>>, ratio: f32) -> impl IntoElement {

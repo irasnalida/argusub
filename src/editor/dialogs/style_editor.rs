@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::{
     App, Bounds, Context, Entity, MouseButton, Point, Render, RenderImage, SharedString, Size,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    canvas, div, fill, img, point, prelude::*, px, rgb, size,
+    div, img, prelude::*, px, rgb,
 };
 
 use super::{
@@ -19,7 +19,7 @@ use crate::{
     ui::{
         CaptionButtons, Dropdown, DropdownChanged, FloatChanged, FloatInput, NumberChanged,
         NumberInput, TextChanged, TextInput, TitleAlignment, WindowTitleBar, checkbox,
-        dialog_button, form_section, radio_option,
+        dialog_button, form_section, preview_checkerboard, radio_option, swatch_checkerboard,
     },
 };
 
@@ -1100,7 +1100,7 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,Preview,0,0,0,,The quick brown fox\\Nj
             .border_color(rgb(BORDER))
             .bg(rgb(0x0b0c0e))
             .overflow_hidden()
-            .child(checkerboard_element());
+            .child(preview_checkerboard());
         let mut canvas = div()
             .relative()
             .flex_none()
@@ -1164,86 +1164,6 @@ pub(in crate::editor) fn open_style_editor(
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| StyleEditorWindow::new(owner, target, working, format, fonts, window, cx))
     })
-}
-
-/// Classic transparency checkerboard, painted beneath the libass overlay.
-fn checkerboard_element() -> impl IntoElement {
-    const CELL: f32 = 12.;
-    const LIGHT: u32 = 0x34373d;
-    const DARK: u32 = 0x26282d;
-
-    canvas(
-        |bounds, _, _| bounds,
-        |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let cols = (width / CELL).ceil() as usize;
-            let rows = (height / CELL).ceil() as usize;
-            for row in 0..rows {
-                for col in 0..cols {
-                    let x = col as f32 * CELL;
-                    let y = row as f32 * CELL;
-                    let w = CELL.min(width - x);
-                    let h = CELL.min(height - y);
-                    if w <= 0. || h <= 0. {
-                        continue;
-                    }
-                    let color = if (row + col) % 2 == 0 { LIGHT } else { DARK };
-                    window.paint_quad(fill(
-                        Bounds {
-                            origin: bounds.origin + point(px(x), px(y)),
-                            size: size(px(w), px(h)),
-                        },
-                        rgb(color),
-                    ));
-                }
-            }
-        },
-    )
-    .absolute()
-    .top(px(0.))
-    .left(px(0.))
-    .w_full()
-    .h_full()
-}
-
-fn swatch_checkerboard() -> impl IntoElement {
-    const CELL: f32 = 6.;
-    const LIGHT: u32 = 0x3b3e45;
-    const DARK: u32 = 0x26282d;
-
-    canvas(
-        |bounds, _, _| bounds,
-        |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let cols = (width / CELL).ceil() as usize;
-            let rows = (height / CELL).ceil() as usize;
-            for row in 0..rows {
-                for col in 0..cols {
-                    let x = col as f32 * CELL;
-                    let y = row as f32 * CELL;
-                    let w = CELL.min(width - x);
-                    let h = CELL.min(height - y);
-                    if w <= 0. || h <= 0. {
-                        continue;
-                    }
-                    let color = if (row + col) % 2 == 0 { LIGHT } else { DARK };
-                    window.paint_quad(fill(
-                        Bounds {
-                            origin: bounds.origin + point(px(x), px(y)),
-                            size: size(px(w), px(h)),
-                        },
-                        rgb(color),
-                    ));
-                }
-            }
-        },
-    )
-    .absolute()
-    .top(px(0.))
-    .left(px(0.))
-    .size_full()
 }
 
 impl Render for StyleEditorWindow {

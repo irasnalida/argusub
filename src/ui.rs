@@ -4,12 +4,14 @@ use gpui_kit::{
 
 use crate::theme::{BORDER, PANEL_HI, TEXT, TEXT_DIM, TITLEBAR, TITLEBAR_H};
 
+mod checkerboard;
 mod controls;
 mod dropdown;
 mod float_input;
 mod number_input;
 mod text_input;
 
+pub use checkerboard::*;
 pub use controls::*;
 pub use dropdown::*;
 pub use float_input::*;
