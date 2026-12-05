@@ -97,6 +97,14 @@ fn record_session_color(color: AssColor) {
     push_recent_color(&mut palette, color);
 }
 
+/// Applies a palette swatch's RGB while keeping the picker's current alpha.
+fn palette_color(swatch: AssColor, current_alpha: u8) -> AssColor {
+    AssColor {
+        a: current_alpha,
+        ..swatch
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpectrumMode {
     HsvH,
@@ -877,7 +885,7 @@ impl ColorPickerWindow {
 
         let mut grid = div().w(px(204.)).flex_none().flex().flex_wrap().gap(px(4.));
         for (index, &swatch) in self.palette.iter().enumerate() {
-            let selected = swatch == self.color;
+            let selected = palette_color(swatch, self.color.a) == self.color;
             grid = grid.child(
                 div()
                     .id(("color-palette-swatch", index))
@@ -895,7 +903,8 @@ impl ColorPickerWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.set_color_from_rgb(swatch, true, true, cx);
+                            let picked = palette_color(swatch, this.color.a);
+                            this.set_color_from_rgb(picked, true, true, cx);
                             if event.click_count >= 2 {
                                 this.confirm(window, cx);
                             }
@@ -1623,6 +1632,29 @@ mod tests {
             assert!(AssColor::parse(&color.to_override_color()).is_some());
             assert!(parse_html_hex(&format_html_hex(color), color.a).is_some());
         }
+    }
+
+    #[test]
+    fn palette_swatch_keeps_current_alpha() {
+        let swatch = AssColor {
+            r: 12,
+            g: 34,
+            b: 56,
+            a: 0,
+        };
+        let picked = palette_color(swatch, 0x80);
+        assert_eq!(
+            picked,
+            AssColor {
+                r: 12,
+                g: 34,
+                b: 56,
+                a: 0x80,
+            }
+        );
+        // Selection uses the same rule, so the swatch stays highlighted even
+        // though its stored alpha differs from the current one.
+        assert_eq!(palette_color(swatch, 0x80), picked);
     }
 
     #[test]
