@@ -161,6 +161,7 @@ enum DragTarget {
 struct SpectrumKey {
     mode: SpectrumMode,
     quantized_z: u16,
+    scale: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +169,7 @@ struct AxisKey {
     mode: SpectrumMode,
     quantized_x: u16,
     quantized_y: u16,
+    scale: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +177,7 @@ struct AlphaKey {
     r: u8,
     g: u8,
     b: u8,
+    scale: u32,
 }
 
 /// A hex text field that owns its validation state.
@@ -641,13 +644,16 @@ impl ColorPickerWindow {
 
     fn refresh_images(&mut self, window: &mut Window) {
         let (x, y, z) = self.axis_coords();
+        let scale = window.scale_factor();
+        let scale_key = (scale * 100.0).round().max(1.0) as u32;
         let spectrum_key = SpectrumKey {
             mode: self.mode,
             quantized_z: (z * 1024.0).round() as u16,
+            scale: scale_key,
         };
         if self.spectrum_key != Some(spectrum_key) {
             self.spectrum_key = Some(spectrum_key);
-            let image = build_spectrum_image(self.mode, z);
+            let image = build_spectrum_image(self.mode, z, scale);
             if let Some(old) = self.spectrum_image.replace(image) {
                 window.drop_image(old).ok();
             }
@@ -663,10 +669,11 @@ impl ColorPickerWindow {
                 SpectrumMode::HsvH | SpectrumMode::HslH => 0,
                 _ => (y * 255.0).round() as u16,
             },
+            scale: scale_key,
         };
         if self.axis_key != Some(axis_key) {
             self.axis_key = Some(axis_key);
-            let image = build_axis_image(self.mode, x, y);
+            let image = build_axis_image(self.mode, x, y, scale);
             if let Some(old) = self.axis_image.replace(image) {
                 window.drop_image(old).ok();
             }
@@ -676,10 +683,11 @@ impl ColorPickerWindow {
             r: self.color.r,
             g: self.color.g,
             b: self.color.b,
+            scale: scale_key,
         };
         if self.alpha_key != Some(alpha_key) {
             self.alpha_key = Some(alpha_key);
-            let image = build_alpha_image(self.color.r, self.color.g, self.color.b);
+            let image = build_alpha_image(self.color.r, self.color.g, self.color.b, scale);
             if let Some(old) = self.alpha_image.replace(image) {
                 window.drop_image(old).ok();
             }
@@ -1295,10 +1303,15 @@ fn paint_crosshair(window: &mut Window, cx: f32, cy: f32) {
     }
 }
 
-fn build_spectrum_image(mode: SpectrumMode, z: f32) -> Arc<RenderImage> {
-    let side = SPECTRUM_SIZE;
+/// Device-pixel size for a logical dimension at the window's scale factor.
+fn scaled_pixels(logical: f32, scale: f32) -> usize {
+    (logical * scale).ceil().max(1.0) as usize
+}
+
+fn build_spectrum_image(mode: SpectrumMode, z: f32, scale: f32) -> Arc<RenderImage> {
+    let side = scaled_pixels(SPECTRUM_SIZE as f32, scale);
     let mut bgra = vec![0u8; side * side * 4];
-    let denom = (side - 1) as f32;
+    let denom = (side - 1).max(1) as f32;
     for py in 0..side {
         let y = py as f32 / denom;
         for px in 0..side {
@@ -1316,48 +1329,53 @@ fn build_spectrum_image(mode: SpectrumMode, z: f32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
 }
 
-fn build_axis_image(mode: SpectrumMode, x: f32, y: f32) -> Arc<RenderImage> {
-    let mut bgra = vec![0u8; BAR_W * SPECTRUM_SIZE * 4];
-    let denom = (SPECTRUM_SIZE - 1) as f32;
-    for py in 0..SPECTRUM_SIZE {
+fn build_axis_image(mode: SpectrumMode, x: f32, y: f32, scale: f32) -> Arc<RenderImage> {
+    let width = scaled_pixels(BAR_W as f32, scale);
+    let height = scaled_pixels(SPECTRUM_SIZE as f32, scale);
+    let mut bgra = vec![0u8; width * height * 4];
+    let denom = (height - 1).max(1) as f32;
+    for py in 0..height {
         let z = py as f32 / denom;
         let (r, g, b) = match mode {
             SpectrumMode::HsvH | SpectrumMode::HslH => hsv_to_rgb(z * 360.0, 1.0, 1.0),
             _ => sample_spectrum(mode, x, y, z),
         };
-        for px in 0..BAR_W {
-            let i = (py * BAR_W + px) * 4;
+        for px in 0..width {
+            let i = (py * width + px) * 4;
             bgra[i] = b;
             bgra[i + 1] = g;
             bgra[i + 2] = r;
             bgra[i + 3] = 255;
         }
     }
-    let buffer = RgbaImage::from_raw(BAR_W as u32, SPECTRUM_SIZE as u32, bgra)
+    let buffer = RgbaImage::from_raw(width as u32, height as u32, bgra)
         .expect("axis buffer dimensions match");
     Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
 }
 
-fn build_alpha_image(r: u8, g: u8, b: u8) -> Arc<RenderImage> {
-    let mut bgra = vec![0u8; BAR_W * SPECTRUM_SIZE * 4];
-    let denom = (SPECTRUM_SIZE - 1) as f32;
-    for py in 0..SPECTRUM_SIZE {
+fn build_alpha_image(r: u8, g: u8, b: u8, scale: f32) -> Arc<RenderImage> {
+    let width = scaled_pixels(BAR_W as f32, scale);
+    let height = scaled_pixels(SPECTRUM_SIZE as f32, scale);
+    let mut bgra = vec![0u8; width * height * 4];
+    let denom = (height - 1).max(1) as f32;
+    let cell = scaled_pixels(5.0, scale);
+    for py in 0..height {
         // Top of bar = 0 (opaque), bottom = 255 (transparent), matching ASS alpha.
         let opacity = 1.0 - (py as f32 / denom);
-        for px in 0..BAR_W {
-            let check = ((px / 5) + (py / 5)) % 2 == 0;
+        for px in 0..width {
+            let check = ((px / cell) + (py / cell)).is_multiple_of(2);
             let bg = if check { 59.0 } else { 38.0 };
             let cr = (f32::from(r) * opacity + bg * (1.0 - opacity)).round() as u8;
             let cg = (f32::from(g) * opacity + bg * (1.0 - opacity)).round() as u8;
             let cb = (f32::from(b) * opacity + bg * (1.0 - opacity)).round() as u8;
-            let i = (py * BAR_W + px) * 4;
+            let i = (py * width + px) * 4;
             bgra[i] = cb;
             bgra[i + 1] = cg;
             bgra[i + 2] = cr;
             bgra[i + 3] = 255;
         }
     }
-    let buffer = RgbaImage::from_raw(BAR_W as u32, SPECTRUM_SIZE as u32, bgra)
+    let buffer = RgbaImage::from_raw(width as u32, height as u32, bgra)
         .expect("alpha buffer dimensions match");
     Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
 }
@@ -1632,6 +1650,27 @@ mod tests {
             assert!(AssColor::parse(&color.to_override_color()).is_some());
             assert!(parse_html_hex(&format_html_hex(color), color.a).is_some());
         }
+    }
+
+    #[test]
+    fn spectrum_and_bar_bitmaps_follow_the_device_scale() {
+        let spectrum = build_spectrum_image(SpectrumMode::HsvH, 0.5, 2.0);
+        assert_eq!(spectrum.size(0).width.0, (SPECTRUM_SIZE * 2) as i32);
+        assert_eq!(spectrum.size(0).height.0, (SPECTRUM_SIZE * 2) as i32);
+
+        let axis = build_axis_image(SpectrumMode::HsvH, 0.5, 0.5, 2.0);
+        assert_eq!(axis.size(0).width.0, (BAR_W * 2) as i32);
+        assert_eq!(axis.size(0).height.0, (SPECTRUM_SIZE * 2) as i32);
+
+        let alpha = build_alpha_image(12, 34, 56, 1.25);
+        assert_eq!(
+            alpha.size(0).width.0,
+            scaled_pixels(BAR_W as f32, 1.25) as i32
+        );
+        assert_eq!(
+            alpha.size(0).height.0,
+            scaled_pixels(SPECTRUM_SIZE as f32, 1.25) as i32
+        );
     }
 
     #[test]
