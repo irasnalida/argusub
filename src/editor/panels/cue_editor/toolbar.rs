@@ -462,17 +462,38 @@ pub(in crate::editor) struct ColorEditSession {
     preview_range: Range<usize>,
 }
 
-/// A deferred editor update for the color picker.
+/// A deferred cue-editor text update, applied in `Editor::render`.
 ///
-/// The picker only edits the cue model while it is open. On OK, the final text
-/// is applied to the text editor once, through `replace_all`, so the whole
-/// session becomes one undo entry. `text: None` is a focus/selection-only
-/// update (cancel, or OK with no net change).
-pub(in crate::editor) struct ColorEditorApply {
-    cue_id: u64,
-    text: Option<String>,
-    selection: Range<usize>,
-    focus: bool,
+/// Programmatic text changes that should be undoable go through
+/// `EditorState::replace_all`, which records one undo transaction and preserves
+/// the earlier history. Its `Change` event is deferred by the event loop, but
+/// applying from render keeps the editor unleased and lets the cue model settle
+/// first. `text: None` is a focus/selection-only update (cancel, or OK with no
+/// net change).
+pub(in crate::editor) struct CueEditorApply {
+    pub(in crate::editor) cue_id: u64,
+    pub(in crate::editor) field: CueField,
+    pub(in crate::editor) text: Option<String>,
+    pub(in crate::editor) selection: Range<usize>,
+    pub(in crate::editor) focus: bool,
+}
+
+impl CueEditorApply {
+    /// A text replacement that should record one undo entry.
+    pub(in crate::editor) fn text(
+        cue_id: u64,
+        field: CueField,
+        text: String,
+        selection: Range<usize>,
+    ) -> Self {
+        Self {
+            cue_id,
+            field,
+            text: Some(text),
+            selection,
+            focus: true,
+        }
+    }
 }
 
 /// Whether a color-picker session left the document dirty.
@@ -636,7 +657,7 @@ impl Editor {
     fn on_toggle_inline_style(
         &mut self,
         style: InlineStyle,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.anchor_id.is_none() {
@@ -655,7 +676,7 @@ impl Editor {
             range.start,
             range.end
         );
-        self.apply_editor_text(new_text, new_range, window, cx);
+        self.apply_editor_text(new_text, new_range, cx);
     }
 
     fn open_cue_color_picker(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -668,7 +689,7 @@ impl Editor {
 
         // Settle any committed text that is still waiting for the next render
         // before taking a new snapshot of the editor.
-        self.apply_pending_color_editor(window, cx);
+        self.apply_pending_editor(window, cx);
 
         // The picker is modal, so this only guards programmatic re-entry. Do
         // not replace a live session with a second one.
@@ -818,8 +839,9 @@ impl Editor {
             // No net text change: only restore focus/selection, no undo entry.
             (None, session.original_range)
         };
-        self.pending_color_editor_apply = Some(ColorEditorApply {
+        self.pending_editor_apply = Some(CueEditorApply {
             cue_id,
+            field: CueField::Translation,
             text,
             selection,
             focus: true,
@@ -855,8 +877,9 @@ impl Editor {
             &session.original_text,
             &self.cues[index].editor_text(CueField::Translation),
         );
-        self.pending_color_editor_apply = Some(ColorEditorApply {
+        self.pending_editor_apply = Some(CueEditorApply {
             cue_id,
+            field: CueField::Translation,
             text: None,
             selection: session.original_range,
             focus: true,
@@ -866,17 +889,17 @@ impl Editor {
         cx.notify();
     }
 
-    /// Applies the one deferred editor update for a color-picker session.
+    /// Applies the one deferred cue-editor update.
     ///
     /// Runs from `Editor::render`, where a window handle is available and the
     /// model is already final. A text update goes through `replace_all`, which
     /// records one undo transaction and preserves the earlier history.
-    pub(in crate::editor) fn apply_pending_color_editor(
+    pub(in crate::editor) fn apply_pending_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(apply) = self.pending_color_editor_apply.take() else {
+        let Some(apply) = self.pending_editor_apply.take() else {
             return;
         };
         if self.anchor_id != Some(apply.cue_id) {
@@ -886,14 +909,15 @@ impl Editor {
             return;
         };
         // If something else rewrote the cue after the commit, do not apply the
-        // older final text over it.
+        // older text over it.
         if let Some(text) = apply.text.as_ref()
-            && self.cues[index].editor_text(CueField::Translation) != *text
+            && self.cues[index].editor_text(apply.field) != *text
         {
             return;
         }
 
-        self.cue_translation_editor.update(cx, |state, cx| {
+        let editor = self.cue_editor(apply.field).clone();
+        editor.update(cx, |state, cx| {
             let scroll = state.scroll_offset();
             if let Some(text) = apply.text.as_ref()
                 && state.value().as_ref() != text.as_str()
@@ -1047,22 +1071,22 @@ impl Editor {
         state
     }
 
-    /// Replaces the editor text without emitting a change event, then commits it
-    /// to the anchor cue. Emitting here would re-enter the leased `Editor`.
-    fn apply_editor_text(
-        &mut self,
-        text: String,
-        range: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let editor_text = text.clone();
-        self.cue_translation_editor.update(cx, |state, cx| {
-            state.set_value(editor_text, window, cx);
-            state.set_selected_range(range, cx);
-            state.focus(window, cx);
-        });
-        self.commit_cue_text(text, cx);
+    /// Commits a one-shot formatting edit to the cue and queues the matching
+    /// editor update.
+    ///
+    /// The editor text is replaced in `Editor::render` through `replace_all`, so
+    /// the change joins the undo history as one entry instead of clearing it.
+    fn apply_editor_text(&mut self, text: String, range: Range<usize>, cx: &mut Context<Self>) {
+        let Some(cue_id) = self.anchor_id else {
+            return;
+        };
+        self.commit_cue_text(text.clone(), cx);
+        self.pending_editor_apply = Some(CueEditorApply::text(
+            cue_id,
+            CueField::Translation,
+            text,
+            range,
+        ));
         cx.notify();
     }
 

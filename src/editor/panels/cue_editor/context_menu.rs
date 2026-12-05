@@ -20,6 +20,7 @@ use crate::{
 };
 
 use super::Editor;
+use super::toolbar::CueEditorApply;
 use crate::editor::tools::cue_tags::{self, TagTemplate};
 
 /// Menu width, also used to place its right edge against the cue editor.
@@ -123,16 +124,19 @@ impl Editor {
         let Some(menu) = self.cue_menu.take() else {
             return;
         };
+        let Some(cue_id) = self.anchor_id else {
+            return;
+        };
         let editor = self.cue_editor(menu.field).clone();
         let text = editor.read(cx).value().to_string();
         let (new_text, range) = cue_tags::apply_at_caret(&text, menu.range.start, &template);
 
-        editor.update(cx, |state, cx| {
-            state.set_selection_focus(None, cx);
-            state.set_value(new_text.clone(), window, cx);
-            state.set_selected_range(range, cx);
-        });
-        self.commit_cue_field(menu.field, new_text, cx);
+        editor.update(cx, |state, cx| state.set_selection_focus(None, cx));
+        // Commit the model now and let render replace the editor text through
+        // `replace_all`, so this insertion is one undo entry instead of clearing
+        // the history.
+        self.commit_cue_field(menu.field, new_text.clone(), cx);
+        self.pending_editor_apply = Some(CueEditorApply::text(cue_id, menu.field, new_text, range));
         self.refocus_cue_editor(menu.field, window, cx);
 
         trace!(
