@@ -42,7 +42,7 @@ use crate::{
     trace::trace,
     ui::{Dropdown, DropdownChanged, DropdownScrolled},
 };
-use cue_toolbar::{ColorEditSession, CueStyleDropdownState};
+use cue_toolbar::{ColorEditSession, ColorEditorApply, CueStyleDropdownState};
 use dialogs::color_picker::ColorPickerWindow;
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
@@ -193,6 +193,8 @@ pub struct Editor {
     pub(in crate::editor) color_picker_window: Option<WindowHandle<ColorPickerWindow>>,
     /// Pre-edit snapshot while the color picker is live-editing the anchor cue.
     pub(in crate::editor) color_edit_session: Option<ColorEditSession>,
+    /// One deferred editor update for a color-picker session, applied in render.
+    pub(in crate::editor) pending_color_editor_apply: Option<ColorEditorApply>,
     /// Updated selection range to apply once `cue_editor_stale` reloads the cue editor.
     pub(in crate::editor) pending_cue_selection: Option<(u64, std::ops::Range<usize>, bool)>,
     /// A style change rewrote cue text; reload the cue editor on the next render.
@@ -388,7 +390,7 @@ impl Editor {
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
                     editor.color_picker_window = None;
-                    editor.color_edit_session = None;
+                    editor.color_picker_window_closed(cx);
                     cx.notify();
                 }
                 if editor
@@ -533,6 +535,7 @@ impl Editor {
             video_zoom_dropdown,
             color_picker_window: None,
             color_edit_session: None,
+            pending_color_editor_apply: None,
             pending_cue_selection: None,
             cue_editor_stale: false,
             video_display_size: None,
@@ -842,6 +845,7 @@ impl Editor {
     /// to be replaced. The dialog is closed without restoring the old cues.
     fn discard_color_edit_session(&mut self, cx: &mut Context<Self>) {
         self.color_edit_session = None;
+        self.pending_color_editor_apply = None;
         if let Some(handle) = self.color_picker_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
@@ -984,8 +988,12 @@ impl Render for Editor {
         let _bench_render = crate::bench::timer(crate::bench::Stat::EditorRenderTime);
         crate::bench::count(crate::bench::Stat::EditorRender);
 
-        // A style rename or color picker edit may have rewritten the cue under
-        // the editor, which has no window handle of its own in its callback.
+        // A committed color-picker session applies its final text here, where a
+        // window is available and the cue model is already final.
+        self.apply_pending_color_editor(window, cx);
+
+        // A style rename may have rewritten the cue under the editor, which has
+        // no window handle of its own in its change handler.
         if self.cue_editor_stale {
             self.cue_editor_stale = false;
             self.cue_editor_loaded = None;
