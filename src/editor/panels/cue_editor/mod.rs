@@ -37,6 +37,12 @@ pub(in crate::editor) fn cue_editor_style() -> InputEditorStyle {
 impl Editor {
     pub(in crate::editor) fn cue_editor_panel(&self) -> impl IntoElement {
         let bounds = self.cue_editor_bounds.clone();
+        // A color-picker session renders a disposable shadow editor here so
+        // the real translation editor keeps its undo history untouched.
+        let translation = self
+            .preview_translation_editor
+            .as_ref()
+            .unwrap_or(&self.cue_translation_editor);
         div()
             .w_full()
             .flex_1()
@@ -54,7 +60,32 @@ impl Editor {
             })
             .child(self.cue_editor_section(&self.cue_source_editor))
             .child(div().h(px(1.)).w_full().flex_none().bg(rgb(BORDER)))
-            .child(self.cue_editor_section(&self.cue_translation_editor))
+            .child(self.cue_editor_section(translation))
+    }
+
+    /// Creates the read-only editor that displays live color-picker edits.
+    ///
+    /// It is a normal `EditorState`, so highlighting, soft wrap, selection and
+    /// scrolling all behave like the real translation editor. Only its display
+    /// matters: it is discarded when the picker closes.
+    pub(in crate::editor) fn new_color_preview_editor(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(false)
+                .folding(false)
+                .soft_wrap(true)
+                .placeholder("Translation")
+        });
+        editor.update(cx, |state, cx| {
+            state.set_editor_style(cue_editor_style());
+            state.set_readonly(true, cx);
+            highlight::install(state, cx);
+        });
+        editor
     }
 
     fn cue_editor_section(&self, editor: &Entity<EditorState>) -> impl IntoElement {

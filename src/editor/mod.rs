@@ -138,6 +138,9 @@ pub struct Editor {
     pub(super) cue_source_editor: Entity<EditorState>,
     /// The translation editor under the timeline. Formatting tools target this.
     pub(super) cue_translation_editor: Entity<EditorState>,
+    /// Read-only editor rendered in the translation slot during a color-picker
+    /// session. The real editor stays untouched so its undo history survives.
+    pub(in crate::editor) preview_translation_editor: Option<Entity<EditorState>>,
     /// The cue currently loaded into both editors.
     cue_editor_loaded: Option<u64>,
     _cue_source_editor_events: Subscription,
@@ -506,6 +509,7 @@ impl Editor {
             last_cue_style_state: Cell::new(CueStyleDropdownState::default()),
             cue_source_editor,
             cue_translation_editor,
+            preview_translation_editor: None,
             cue_editor_loaded: None,
             _cue_source_editor_events,
             _cue_translation_editor_events,
@@ -845,6 +849,7 @@ impl Editor {
     /// to be replaced. The dialog is closed without restoring the old cues.
     fn discard_color_edit_session(&mut self, cx: &mut Context<Self>) {
         self.color_edit_session = None;
+        self.preview_translation_editor = None;
         self.pending_editor_apply = None;
         if let Some(handle) = self.color_picker_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -993,8 +998,10 @@ impl Render for Editor {
         self.apply_pending_editor(window, cx);
 
         // A style rename may have rewritten the cue under the editor, which has
-        // no window handle of its own in its change handler.
-        if self.cue_editor_stale {
+        // no window handle of its own in its change handler. Do not reload while
+        // the color-picker shadow owns the translation slot: the final apply
+        // already carries the model text, and a reload would clear undo history.
+        if self.cue_editor_stale && self.preview_translation_editor.is_none() {
             self.cue_editor_stale = false;
             self.cue_editor_loaded = None;
             self.load_cue_editor(window, cx);

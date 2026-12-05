@@ -136,7 +136,9 @@ impl Editor {
         // `replace_all`, so this insertion is one undo entry instead of clearing
         // the history.
         self.commit_cue_field(menu.field, new_text.clone(), cx);
-        self.pending_editor_apply = Some(CueEditorApply::text(cue_id, menu.field, new_text, range));
+        self.pending_editor_apply = Some(CueEditorApply::text(
+            editor, cue_id, menu.field, new_text, range,
+        ));
         self.refocus_cue_editor(menu.field, window, cx);
 
         trace!(

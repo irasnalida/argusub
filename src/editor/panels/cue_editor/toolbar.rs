@@ -10,9 +10,10 @@
 
 use std::{collections::BTreeSet, ops::Range, sync::OnceLock};
 
+use gpui_kit::base::input::EditorState;
 use gpui_kit::{
-    App, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Window, div,
-    prelude::*, px, rgb, rgba,
+    App, Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
+    Window, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::{
@@ -473,14 +474,19 @@ pub(in crate::editor) struct ColorEditSession {
 pub(in crate::editor) struct CueEditorApply {
     pub(in crate::editor) cue_id: u64,
     pub(in crate::editor) field: CueField,
+    /// The editor state that receives the update.
+    pub(in crate::editor) editor: Entity<EditorState>,
     pub(in crate::editor) text: Option<String>,
     pub(in crate::editor) selection: Range<usize>,
     pub(in crate::editor) focus: bool,
+    /// Whether the replacement must join the editor's undo history.
+    pub(in crate::editor) record_undo: bool,
 }
 
 impl CueEditorApply {
     /// A text replacement that should record one undo entry.
     pub(in crate::editor) fn text(
+        editor: Entity<EditorState>,
         cue_id: u64,
         field: CueField,
         text: String,
@@ -489,9 +495,49 @@ impl CueEditorApply {
         Self {
             cue_id,
             field,
+            editor,
             text: Some(text),
             selection,
             focus: true,
+            record_undo: true,
+        }
+    }
+
+    /// A silent text replacement for the disposable preview editor.
+    pub(in crate::editor) fn preview(
+        editor: Entity<EditorState>,
+        cue_id: u64,
+        field: CueField,
+        text: String,
+        selection: Range<usize>,
+    ) -> Self {
+        Self {
+            cue_id,
+            field,
+            editor,
+            text: Some(text),
+            selection,
+            focus: false,
+            record_undo: false,
+        }
+    }
+
+    /// A focus/selection-only update with no text replacement.
+    pub(in crate::editor) fn selection(
+        editor: Entity<EditorState>,
+        cue_id: u64,
+        field: CueField,
+        selection: Range<usize>,
+        focus: bool,
+    ) -> Self {
+        Self {
+            cue_id,
+            field,
+            editor,
+            text: None,
+            selection,
+            focus,
+            record_undo: false,
         }
     }
 }
@@ -714,9 +760,21 @@ impl Editor {
         let (live_text, live_range, block_caret) =
             begin_color_edit(&original_text, clamped_range, field, initial);
         if live_text != original_text {
-            self.cues[index].set_editor_text(CueField::Translation, live_text);
+            self.cues[index].set_editor_text(CueField::Translation, live_text.clone());
             self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
         }
+
+        // Show the live text - including the tag the picker is about to edit -
+        // in a disposable editor. The real translation editor is left alone so
+        // its undo history and selection survive the session.
+        let scroll = self.cue_translation_editor.read(cx).scroll_offset();
+        let preview = self.new_color_preview_editor(window, cx);
+        preview.update(cx, |state, cx| {
+            state.set_value(live_text, window, cx);
+            state.set_selected_range(live_range.clone(), cx);
+            state.set_scroll_offset(scroll, cx);
+        });
+        self.preview_translation_editor = Some(preview);
 
         self.color_edit_session = Some(ColorEditSession {
             cue_id,
@@ -802,9 +860,18 @@ impl Editor {
                 color.to_ass(),
                 block_caret
             );
-            self.cues[index].set_editor_text(CueField::Translation, new_text);
+            self.cues[index].set_editor_text(CueField::Translation, new_text.clone());
             if let Some(session) = self.color_edit_session.as_mut() {
-                session.preview_range = new_range;
+                session.preview_range = new_range.clone();
+            }
+            if let Some(preview) = self.preview_translation_editor.clone() {
+                self.pending_editor_apply = Some(CueEditorApply::preview(
+                    preview,
+                    cue_id,
+                    CueField::Translation,
+                    new_text,
+                    new_range,
+                ));
             }
             self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
         }
@@ -813,14 +880,20 @@ impl Editor {
 
     /// Finishes a committed picker session.
     ///
-    /// The live preview only edited the cue model, so the text editor is still
-    /// showing the pre-session text. Queue one final replacement for the next
-    /// render; `replace_all` records it as a single undo entry and keeps the
-    /// previous history.
+    /// The live preview only edited the shadow editor, so the real translation
+    /// editor still shows the pre-session text. Queue one final replacement for
+    /// the next render; `replace_all` records it as a single undo entry and
+    /// keeps the previous history.
     fn finish_color_edit_commit(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.color_edit_session.take() else {
             return;
         };
+        self.preview_translation_editor = None;
+        self.pending_editor_apply = None;
+        // A deferred reload would run `set_value` on the real editor and wipe
+        // the undo entry this session is about to record. The final apply below
+        // already carries the current model text.
+        self.cue_editor_stale = false;
         let cue_id = session.cue_id;
         let Some(index) = self.cue_index_by_id(cue_id) else {
             return;
@@ -842,9 +915,11 @@ impl Editor {
         self.pending_editor_apply = Some(CueEditorApply {
             cue_id,
             field: CueField::Translation,
+            editor: self.cue_translation_editor.clone(),
             text,
             selection,
             focus: true,
+            record_undo: true,
         });
         cx.notify();
     }
@@ -853,10 +928,17 @@ impl Editor {
         let Some(session) = self.color_edit_session.take() else {
             // A late cancel after the session was already consumed still needs
             // to bring the main window back to the foreground.
+            self.preview_translation_editor = None;
+            self.pending_editor_apply = None;
             self.activate_main_window(cx);
             cx.notify();
             return;
         };
+        // The shadow was display-only; the real editor still holds the
+        // pre-session text, selection and undo history.
+        self.preview_translation_editor = None;
+        self.pending_editor_apply = None;
+        self.cue_editor_stale = false;
         let cue_id = session.cue_id;
         let Some(index) = self.cue_index_by_id(cue_id) else {
             self.activate_main_window(cx);
@@ -870,20 +952,20 @@ impl Editor {
             self.refresh_ass_after_edit(CueTableDirty::index(index), cx);
         }
 
-        // The editor was never touched during the session, so this only needs
-        // to restore focus/selection. No undo entry and no reload.
+        // The real editor was never touched during the session, so this only
+        // needs to restore focus/selection. No undo entry and no reload.
         self.modified = document_modified(
             session.original_modified,
             &session.original_text,
             &self.cues[index].editor_text(CueField::Translation),
         );
-        self.pending_editor_apply = Some(CueEditorApply {
+        self.pending_editor_apply = Some(CueEditorApply::selection(
+            self.cue_translation_editor.clone(),
             cue_id,
-            field: CueField::Translation,
-            text: None,
-            selection: session.original_range,
-            focus: true,
-        });
+            CueField::Translation,
+            session.original_range,
+            true,
+        ));
 
         self.activate_main_window(cx);
         cx.notify();
@@ -892,8 +974,9 @@ impl Editor {
     /// Applies the one deferred cue-editor update.
     ///
     /// Runs from `Editor::render`, where a window handle is available and the
-    /// model is already final. A text update goes through `replace_all`, which
-    /// records one undo transaction and preserves the earlier history.
+    /// model is already final. Committed edits use `replace_all` on the real
+    /// editor, which records one undo transaction and preserves the earlier
+    /// history. Preview edits use `set_value` on the disposable shadow editor.
     pub(in crate::editor) fn apply_pending_editor(
         &mut self,
         window: &mut Window,
@@ -916,15 +999,20 @@ impl Editor {
             return;
         }
 
-        let editor = self.cue_editor(apply.field).clone();
-        editor.update(cx, |state, cx| {
+        apply.editor.update(cx, |state, cx| {
             let scroll = state.scroll_offset();
             if let Some(text) = apply.text.as_ref()
                 && state.value().as_ref() != text.as_str()
             {
-                state.replace_all(text.clone(), window, cx);
+                if apply.record_undo {
+                    state.replace_all(text.clone(), window, cx);
+                } else {
+                    // The preview editor's history is disposable, so a silent
+                    // replacement avoids recording a transaction per drag.
+                    state.set_value(text.clone(), window, cx);
+                }
             }
-            state.set_selected_range(apply.selection, cx);
+            state.set_selected_range(apply.selection.clone(), cx);
             state.set_scroll_offset(scroll, cx);
             if apply.focus {
                 state.focus(window, cx);
@@ -1082,6 +1170,7 @@ impl Editor {
         };
         self.commit_cue_text(text.clone(), cx);
         self.pending_editor_apply = Some(CueEditorApply::text(
+            self.cue_translation_editor.clone(),
             cue_id,
             CueField::Translation,
             text,
