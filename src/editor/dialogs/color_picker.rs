@@ -1,9 +1,6 @@
 //! Separate color-picker dialog window used by the cue toolbar and style editor.
 
-use std::{
-    cell::RefCell,
-    sync::{Arc, Mutex, OnceLock},
-};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
     App, Bounds, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -355,25 +352,6 @@ impl ColorPickerWindow {
             on_commit: callbacks.on_commit,
             on_cancel: callbacks.on_cancel,
         }
-    }
-
-    pub(in crate::editor) fn retarget(
-        &mut self,
-        title: SharedString,
-        initial: AssColor,
-        callbacks: ColorPickerCallbacks,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.title = title;
-        self.initial = initial;
-        self.closed_by_confirm = false;
-        self.on_change = callbacks.on_change;
-        self.on_commit = callbacks.on_commit;
-        self.on_cancel = callbacks.on_cancel;
-        self.palette = palette_snapshot();
-        window.set_window_title(self.title.as_ref());
-        self.set_color_from_rgb(initial, true, false, cx);
     }
 
     fn on_rgb_channel_changed(
@@ -1114,8 +1092,7 @@ impl Render for ColorPickerWindow {
     }
 }
 
-/// Opens the color-picker dialog centered on `window`, or retargets and raises the
-/// existing handle if it is still open.
+/// Opens the color-picker dialog centered on `window`.
 pub(in crate::editor) fn open_color_picker(
     slot: &mut Option<WindowHandle<ColorPickerWindow>>,
     title: impl Into<SharedString>,
@@ -1125,25 +1102,6 @@ pub(in crate::editor) fn open_color_picker(
     callbacks: ColorPickerCallbacks,
 ) -> anyhow::Result<()> {
     let title = title.into();
-    let pending = RefCell::new(Some(callbacks));
-
-    if let Some(handle) = *slot {
-        let retarget_title = title.clone();
-        let updated = handle.update(cx, |picker, picker_window, cx| {
-            if let Some(callbacks) = pending.borrow_mut().take() {
-                picker.retarget(retarget_title, initial, callbacks, picker_window, cx);
-            }
-            picker_window.activate_window();
-        });
-        if updated.is_ok() {
-            return Ok(());
-        }
-        *slot = None;
-    }
-
-    let callbacks = pending
-        .into_inner()
-        .expect("color picker callbacks were not consumed");
 
     let parent = window.bounds();
     let x = f32::from(parent.origin.x) + (f32::from(parent.size.width) - PANEL_W) / 2.0;
