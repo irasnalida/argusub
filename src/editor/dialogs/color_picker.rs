@@ -1,6 +1,6 @@
 //! Separate color-picker dialog window used by the cue toolbar and style editor.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::{
     App, Bounds, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -9,7 +9,7 @@ use gpui_kit::{
     fill, img, point, prelude::*, px, rgb, rgba, size,
 };
 use image::{Frame, RgbaImage};
-use parking_lot::Mutex as BoundsMutex;
+use parking_lot::Mutex;
 
 use crate::{
     ass::AssColor,
@@ -77,10 +77,7 @@ const fn default_palette() -> [AssColor; PALETTE_LEN] {
 }
 
 fn palette_snapshot() -> Vec<AssColor> {
-    session_palette_store()
-        .lock()
-        .expect("session palette lock poisoned")
-        .clone()
+    session_palette_store().lock().clone()
 }
 
 fn push_recent_color(palette: &mut Vec<AssColor>, color: AssColor) {
@@ -92,9 +89,7 @@ fn push_recent_color(palette: &mut Vec<AssColor>, color: AssColor) {
 }
 
 fn record_session_color(color: AssColor) {
-    let mut palette = session_palette_store()
-        .lock()
-        .expect("session palette lock poisoned");
+    let mut palette = session_palette_store().lock();
     push_recent_color(&mut palette, color);
 }
 
@@ -237,9 +232,9 @@ pub(in crate::editor) struct ColorPickerWindow {
     ass_field: HexField,
     html_field: HexField,
     drag: Option<DragTarget>,
-    spectrum_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
-    axis_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
-    alpha_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
+    spectrum_bounds: Arc<Mutex<Bounds<Pixels>>>,
+    axis_bounds: Arc<Mutex<Bounds<Pixels>>>,
+    alpha_bounds: Arc<Mutex<Bounds<Pixels>>>,
     spectrum_image: Option<Arc<RenderImage>>,
     spectrum_key: Option<SpectrumKey>,
     axis_image: Option<Arc<RenderImage>>,
@@ -346,9 +341,9 @@ impl ColorPickerWindow {
             ass_field: HexField::new(ass_input),
             html_field: HexField::new(html_input),
             drag: None,
-            spectrum_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
-            axis_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
-            alpha_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
+            spectrum_bounds: Arc::new(Mutex::new(Bounds::default())),
+            axis_bounds: Arc::new(Mutex::new(Bounds::default())),
+            alpha_bounds: Arc::new(Mutex::new(Bounds::default())),
             spectrum_image: None,
             spectrum_key: None,
             axis_image: None,
@@ -1191,7 +1186,7 @@ fn hex_row(label: &'static str, input: Entity<TextInput>, valid: bool) -> impl I
         )
 }
 
-fn bar_thumb_overlay(bounds_ref: Arc<BoundsMutex<Bounds<Pixels>>>, ratio: f32) -> impl IntoElement {
+fn bar_thumb_overlay(bounds_ref: Arc<Mutex<Bounds<Pixels>>>, ratio: f32) -> impl IntoElement {
     canvas(
         move |bounds, _, _| {
             *bounds_ref.lock() = bounds;
