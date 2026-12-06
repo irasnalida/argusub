@@ -33,7 +33,7 @@ use gpui_kit::{
 use gpui_video::VideoSurface;
 use parking_lot::Mutex;
 
-use crate::editor::io::load::load_subtitles;
+use crate::editor::io::load::{self, LoadedSubtitles, load_subtitles};
 use crate::{
     ass::{self, SubtitleFormat, TextEncoding},
     dictionary,
@@ -47,7 +47,7 @@ use dialogs::color_picker::ColorPickerWindow;
 use dialogs::properties::PropertiesWindow;
 use dialogs::style_editor::StyleEditorWindow;
 use dialogs::style_manager::StyleManagerWindow;
-use dialogs::{export_dialog, paste_over, settings, shift_times, unsaved};
+use dialogs::{export_dialog, load_subtitles, paste_over, settings, shift_times, unsaved};
 use model::cue_index::{CueTimeIndexCache, DisplayWindow};
 pub(crate) use model::playhead::{WorkspaceLayout, WorkspaceLayoutState};
 use panels::cue_editor::{
@@ -160,8 +160,12 @@ pub struct Editor {
     shift_times_window: Option<WindowHandle<shift_times::ShiftTimesWindow>>,
     /// The Paste Over dialog, while it is open.
     paste_over_window: Option<WindowHandle<paste_over::PasteOverWindow>>,
+    /// The Load Subtitles dialog, while it is open.
+    load_subtitles_window: Option<WindowHandle<load_subtitles::LoadSubtitlesWindow>>,
     /// Fields checked in the last Paste Over pass, kept for the session.
     paste_over_fields: paste_over::FieldMask,
+    /// Merged subtitle document waiting for the unsaved-changes prompt.
+    pending_loaded_subtitles: Option<(LoadedSubtitles, PathBuf)>,
     /// The unsaved-changes confirmation, while it is open.
     unsaved_window: Option<WindowHandle<unsaved::UnsavedWindow>>,
     /// Position of the open cue-row context menu, in window coordinates.
@@ -425,6 +429,13 @@ impl Editor {
                     cx.notify();
                 }
                 if editor
+                    .load_subtitles_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.load_subtitles_window = None;
+                    cx.notify();
+                }
+                if editor
                     .unsaved_window
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
@@ -444,6 +455,11 @@ impl Editor {
                             });
                         })
                         .detach();
+                    } else {
+                        // Dismissing the prompt with its close button cancels
+                        // whatever document replacement was waiting.
+                        editor.pending_drop = None;
+                        editor.pending_loaded_subtitles = None;
                     }
                     cx.notify();
                 }
@@ -521,7 +537,9 @@ impl Editor {
             export_window: None,
             shift_times_window: None,
             paste_over_window: None,
+            load_subtitles_window: None,
             paste_over_fields: paste_over::default_fields(),
+            pending_loaded_subtitles: None,
             unsaved_window: None,
             row_menu: None,
             cue_menu: None,
@@ -856,6 +874,34 @@ impl Editor {
         }
     }
 
+    /// The current video size, or `(0, 0)` while the stream is still loading.
+    fn current_video_size(&self) -> (u32, u32) {
+        self.player
+            .as_ref()
+            .map(|player| player.video_size())
+            .unwrap_or((0, 0))
+    }
+
+    /// Number of cues in the current document.
+    pub(in crate::editor) fn cue_count(&self) -> usize {
+        self.cues.len()
+    }
+
+    /// Whether replacing the document would discard any visible cue text.
+    pub(in crate::editor) fn has_subtitle_content(&self) -> bool {
+        self.has_source_content() || self.has_translation_content()
+    }
+
+    pub(in crate::editor) fn has_source_content(&self) -> bool {
+        self.cues
+            .iter()
+            .any(|cue| !cue.editor_text(CueField::Source).is_empty())
+    }
+
+    pub(in crate::editor) fn has_translation_content(&self) -> bool {
+        self.cues.iter().any(|cue| !cue.translation.is_empty())
+    }
+
     /// Loads a subtitle file into the cue table, replacing the current cues only
     /// when the file parses.
     pub(super) fn open_subtitles(
@@ -866,57 +912,208 @@ impl Editor {
     ) {
         // The stream may not be parsed yet when a sibling file is auto-loaded, in
         // which case `sync_ass` regenerates the script once the size is known.
-        let video_size = self
-            .player
-            .as_ref()
-            .map(|player| player.video_size())
-            .unwrap_or((0, 0));
+        let video_size = self.current_video_size();
         match load_subtitles(&path, video_size) {
-            Ok(loaded) => {
-                trace!(
-                    "open subtitles: {} ({} cues, {}, {}x{})",
-                    path.display(),
-                    loaded.cues.len(),
-                    if loaded.generated {
-                        "generated"
-                    } else {
-                        "parsed"
-                    },
-                    video_size.0,
-                    video_size.1
-                );
-                self.discard_color_edit_session(cx);
-                self.cues = loaded.cues;
-                self.selected_ids.clear();
-                self.anchor_id = None;
-                self.anchor_index.set(None);
-                self.bump_cue_timing_gen();
-                self.cue_table_dirty = CueTableDirty::All;
-                self.subtitle_path = Some(path.clone());
-                self.subtitle_format =
-                    SubtitleFormat::from_path(&path).unwrap_or(SubtitleFormat::Ass);
-                self.modified = false;
-                self.visual_drag = None;
-                self.visual_hold = None;
-                self.visual_clip = None;
-                self.vector_shape = None;
-                self.drawing_preset = None;
-                self.drawing_guides.clear();
-                self.ocr_drag = None;
-                // The file is loaded whole; visible-only tracks only start after an edit.
-                self.ass_track.reset_full(loaded.script);
-                self.ass_generated = loaded.generated;
-                self.ass_builder = Some(loaded.builder);
-                self.ass_play_res = video_size;
-                self.edit_gen = self.edit_gen.wrapping_add(1);
-                self.status =
-                    format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
-            }
+            Ok(loaded) => self.apply_loaded_subtitles(loaded, path, video_size, window, cx),
             Err(error) => {
                 trace!("open subtitles failed: {error:#}");
                 self.status = format!("Error opening subtitles: {error:#}").into();
             }
         }
+        self.finish_document_load(window, cx);
+    }
+
+    /// Loads one or two files from the Load Subtitles dialog.
+    ///
+    /// The dialog only collects paths; loading, merging and the unsaved prompt
+    /// happen on the main window so the existing document-replacement flow is
+    /// reused unchanged.
+    pub(in crate::editor) fn load_subtitles_from_dialog(
+        &mut self,
+        source: Option<PathBuf>,
+        translation: Option<PathBuf>,
+        align: load::AlignMode,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            // Let the Load Subtitles dialog finish closing and the main window
+            // re-enable before opening another modal prompt over it.
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.stage_loaded_subtitles(source, translation, align, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn stage_loaded_subtitles(
+        &mut self,
+        source: Option<PathBuf>,
+        translation: Option<PathBuf>,
+        align: load::AlignMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let video_size = self.current_video_size();
+
+        // Loading one file into a non-empty document replaces only that text
+        // column. Loading both, or loading into a blank document, rebuilds the
+        // whole document.
+        if self.has_subtitle_content() {
+            match (&source, &translation) {
+                (Some(source_path), None) => {
+                    match load_subtitles(source_path, video_size) {
+                        Ok(loaded) => {
+                            self.import_source_column(loaded.cues, source_path, align, cx);
+                        }
+                        Err(error) => self.report_load_error(error, cx),
+                    }
+                    return;
+                }
+                (None, Some(translation_path)) => {
+                    match load_subtitles(translation_path, video_size) {
+                        Ok(loaded) => {
+                            self.import_translation_column(
+                                loaded.cues,
+                                translation_path,
+                                align,
+                                cx,
+                            );
+                        }
+                        Err(error) => self.report_load_error(error, cx),
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let primary = source
+            .clone()
+            .or_else(|| translation.clone())
+            .unwrap_or_default();
+        match load::load_subtitle_pair(source.as_deref(), translation.as_deref(), align, video_size)
+        {
+            Ok(loaded) => {
+                trace!(
+                    "load subtitles: source={:?} translation={:?} ({} cues, {}x{})",
+                    source,
+                    translation,
+                    loaded.cues.len(),
+                    video_size.0,
+                    video_size.1
+                );
+                if self.modified {
+                    self.pending_loaded_subtitles = Some((loaded, primary));
+                    self.prompt_unsaved_activated(
+                        unsaved::PendingAction::ApplyLoadedSubtitles,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.apply_loaded_subtitles(loaded, primary, video_size, window, cx);
+                    self.finish_document_load(window, cx);
+                }
+            }
+            Err(error) => self.report_load_error(error, cx),
+        }
+    }
+
+    fn report_load_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        trace!("load subtitles failed: {error:#}");
+        self.status = format!("Error loading subtitles: {error:#}").into();
+        cx.notify();
+    }
+
+    fn import_source_column(
+        &mut self,
+        imported: Vec<Cue>,
+        path: &Path,
+        align: load::AlignMode,
+        cx: &mut Context<Self>,
+    ) {
+        load::import_source_cues(&mut self.cues, &imported, align);
+        self.cue_editor_stale = true;
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
+        self.status = format!(
+            "Imported source subtitles: {} ({} cues)",
+            path.display(),
+            imported.len()
+        )
+        .into();
+        cx.notify();
+    }
+
+    fn import_translation_column(
+        &mut self,
+        imported: Vec<Cue>,
+        path: &Path,
+        align: load::AlignMode,
+        cx: &mut Context<Self>,
+    ) {
+        load::import_translation_cues(&mut self.cues, &imported, align);
+        self.cue_editor_stale = true;
+        self.refresh_ass_after_edit(CueTableDirty::All, cx);
+        self.status = format!(
+            "Imported translation subtitles: {} ({} cues)",
+            path.display(),
+            imported.len()
+        )
+        .into();
+        cx.notify();
+    }
+
+    fn apply_pending_loaded_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((loaded, path)) = self.pending_loaded_subtitles.take() else {
+            return;
+        };
+        let video_size = self.current_video_size();
+        self.apply_loaded_subtitles(loaded, path, video_size, window, cx);
+        self.finish_document_load(window, cx);
+    }
+
+    fn apply_loaded_subtitles(
+        &mut self,
+        loaded: LoadedSubtitles,
+        path: PathBuf,
+        video_size: (u32, u32),
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.discard_color_edit_session(cx);
+        self.pending_loaded_subtitles = None;
+        self.cues = loaded.cues;
+        self.selected_ids.clear();
+        self.anchor_id = None;
+        self.anchor_index.set(None);
+        self.bump_cue_timing_gen();
+        self.cue_table_dirty = CueTableDirty::All;
+        self.subtitle_path = Some(path.clone());
+        self.subtitle_format = SubtitleFormat::from_path(&path).unwrap_or(SubtitleFormat::Ass);
+        self.modified = false;
+        self.visual_drag = None;
+        self.visual_hold = None;
+        self.visual_clip = None;
+        self.vector_shape = None;
+        self.drawing_preset = None;
+        self.drawing_guides.clear();
+        self.ocr_drag = None;
+        // The file is loaded whole; visible-only tracks only start after an edit.
+        self.ass_track.reset_full(loaded.script);
+        self.ass_generated = loaded.generated;
+        self.ass_builder = Some(loaded.builder);
+        self.ass_play_res = video_size;
+        self.edit_gen = self.edit_gen.wrapping_add(1);
+        self.status = format!("Subtitles: {} ({} cues)", path.display(), self.cues.len()).into();
+    }
+
+    fn finish_document_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_active_cue(cx);
         // The cue the editor pointed at may be gone, or its id may now name a
         // different cue, so always reload.
@@ -983,6 +1180,19 @@ impl Editor {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = editor.update(cx, |editor, cx| editor.new_subtitles(window, cx));
+            });
+        });
+    }
+
+    /// Applies a merged document after the unsaved prompt has been resolved.
+    pub(super) fn apply_pending_loaded_now(&mut self, cx: &mut Context<Self>) {
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.apply_pending_loaded_subtitles(window, cx);
+                });
             });
         });
     }

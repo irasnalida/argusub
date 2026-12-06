@@ -206,34 +206,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.request_action(super::unsaved::PendingAction::OpenSubtitles, window, cx);
-    }
-
-    /// Opens the subtitle picker. Runs after the unsaved-changes prompt, if any.
-    pub(super) fn pick_subtitles(&mut self, cx: &mut Context<Self>) {
-        self.activate_main_window(cx);
-        let handle = self.main_window;
-        let editor = cx.weak_entity();
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |_this, cx| match rx.await {
-            Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.into_iter().next() {
-                    let _ = handle.update(cx, |_, window, cx| {
-                        let _ =
-                            editor.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
-                    });
-                }
-            }
-            Ok(Ok(None)) => trace!("open subtitles: dialog cancelled"),
-            Ok(Err(error)) => trace!("open subtitles: dialog failed: {error:#}"),
-            Err(error) => trace!("open subtitles: dialog channel closed: {error}"),
-        })
-        .detach();
+        self.open_load_subtitles(window, cx);
     }
 
     /// Opens the first supported file dragged from the operating system.
@@ -263,7 +236,7 @@ impl Editor {
         // A video drop keeps the loaded subtitles; only a subtitle replaces the
         // document and therefore needs the unsaved-changes prompt.
         if kind == file_drop::FileKind::Subtitles && self.modified {
-            self.prompt_unsaved(super::unsaved::PendingAction::OpenDropped, window, cx);
+            self.prompt_unsaved_activated(super::unsaved::PendingAction::OpenDropped, window, cx);
         } else {
             self.open_pending_drop(cx);
         }

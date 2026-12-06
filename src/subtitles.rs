@@ -162,14 +162,17 @@ impl Cue {
                 }
             }
             TextChoice::Both => {
+                let source = source();
                 if self.translation.is_empty() {
-                    Cow::Owned(source())
+                    Cow::Owned(source)
+                } else if source.is_empty() {
+                    // A translation-only document should not save with a
+                    // leading separator.
+                    Cow::Borrowed(&self.translation)
                 } else {
                     Cow::Owned(format!(
                         "{}{}{}",
-                        source(),
-                        BILINGUAL_SEPARATOR,
-                        self.translation
+                        source, BILINGUAL_SEPARATOR, self.translation
                     ))
                 }
             }
@@ -523,5 +526,11 @@ mod tests {
         cue.translation.clear();
         assert_eq!(cue.event_text(TextChoice::Translation), "Hello");
         assert_eq!(cue.event_text(TextChoice::Both), "Hello");
+
+        // Translation-only cues save the translation without a leading `<tr>`.
+        cue.text.clear();
+        cue.prefix.clear();
+        cue.translation = "Hola".to_string();
+        assert_eq!(cue.event_text(TextChoice::Both), "Hola");
     }
 }

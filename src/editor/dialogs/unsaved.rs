@@ -1,5 +1,7 @@
 //! The unsaved-changes confirmation and the document actions it guards.
 
+use std::time::Duration;
+
 use gpui_kit::{
     Bounds, Context, IntoElement, Point, Render, SharedString, Size, TitlebarOptions, WeakEntity,
     Window, WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, rgb,
@@ -18,7 +20,7 @@ const PANEL_H: f32 = 180.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::editor) enum PendingAction {
     NewSubtitles,
-    OpenSubtitles,
+    ApplyLoadedSubtitles,
     OpenDropped,
     Exit,
 }
@@ -143,10 +145,37 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.modified {
-            self.prompt_unsaved(action, window, cx);
+            self.prompt_unsaved_activated(action, window, cx);
         } else {
             self.run_action(action, cx);
         }
+    }
+
+    /// Activates the main window, then opens the unsaved prompt after the OS
+    /// has had a chance to make it the active window. `WindowKind::Dialog`
+    /// derives its modal parent from `GetActiveWindow`, so opening the prompt
+    /// during a drop or immediately after another dialog closes can otherwise
+    /// leave the main window interactive.
+    pub(in crate::editor) fn prompt_unsaved_activated(
+        &mut self,
+        action: PendingAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.activate_window();
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.prompt_unsaved(action, window, cx);
+                });
+            });
+        })
+        .detach();
     }
 
     pub(in crate::editor) fn prompt_unsaved(
@@ -227,6 +256,7 @@ impl Editor {
             UnsavedChoice::Discard => self.run_action(action, cx),
             UnsavedChoice::Cancel => {
                 self.pending_drop = None;
+                self.pending_loaded_subtitles = None;
             }
         }
         cx.notify();
@@ -240,9 +270,9 @@ impl Editor {
                 self.pending_drop = None;
                 self.new_subtitles_now(cx);
             }
-            PendingAction::OpenSubtitles => {
+            PendingAction::ApplyLoadedSubtitles => {
                 self.pending_drop = None;
-                self.pick_subtitles(cx);
+                self.apply_pending_loaded_now(cx);
             }
             PendingAction::OpenDropped => self.open_pending_drop(cx),
             PendingAction::Exit => {

@@ -4,6 +4,7 @@ use crate::editor::{Editor, shortcuts_catalog};
 
 pub(in crate::editor) mod color_picker;
 pub(in crate::editor) mod export_dialog;
+pub(in crate::editor) mod load_subtitles;
 pub(in crate::editor) mod paste_over;
 pub(in crate::editor) mod properties;
 pub(in crate::editor) mod settings;
