@@ -20,6 +20,7 @@ const PANEL_H: f32 = 180.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::editor) enum PendingAction {
     NewSubtitles,
+    LoadBilingualSubtitles,
     ApplyLoadedSubtitles,
     Exit,
 }
@@ -268,6 +269,10 @@ impl Editor {
             PendingAction::NewSubtitles => {
                 self.pending_drop = None;
                 self.new_subtitles_now(cx);
+            }
+            PendingAction::LoadBilingualSubtitles => {
+                self.pending_drop = None;
+                self.pick_bilingual_subtitles(cx);
             }
             PendingAction::ApplyLoadedSubtitles => {
                 self.pending_drop = None;

@@ -209,6 +209,47 @@ impl Editor {
         self.open_load_subtitles(window, cx);
     }
 
+    /// Loads one bilingual subtitle file directly, without the two-slot dialog.
+    pub(super) fn on_load_bilingual_subtitles(
+        &mut self,
+        _: &LoadBilingualSubtitles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_action(
+            super::unsaved::PendingAction::LoadBilingualSubtitles,
+            window,
+            cx,
+        );
+    }
+
+    /// Opens the native picker for one subtitle file and loads both columns.
+    pub(super) fn pick_bilingual_subtitles(&mut self, cx: &mut Context<Self>) {
+        self.activate_main_window(cx);
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |_this, cx| match rx.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ =
+                            editor.update(cx, |editor, cx| editor.open_subtitles(path, window, cx));
+                    });
+                }
+            }
+            Ok(Ok(None)) => trace!("load bilingual subtitles: dialog cancelled"),
+            Ok(Err(error)) => trace!("load bilingual subtitles: dialog failed: {error:#}"),
+            Err(error) => trace!("load bilingual subtitles: dialog channel closed: {error}"),
+        })
+        .detach();
+    }
+
     /// Opens the first supported file dragged from the operating system.
     pub(super) fn on_file_drop(
         &mut self,

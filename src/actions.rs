@@ -13,6 +13,7 @@ actions!(
         SetEndTime,
         OpenFile,
         OpenSubtitles,
+        LoadBilingualSubtitles,
         NewSubtitles,
         OpenSettings,
         SaveSubtitles,

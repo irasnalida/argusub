@@ -41,6 +41,13 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     shortcut: OPEN_SUBTITLES,
                     run: |editor, window, cx| editor.on_open_subtitles(&OpenSubtitles, window, cx),
                 },
+                Item {
+                    label: "Load Subtitle <tr>...",
+                    shortcut: "",
+                    run: |editor, window, cx| {
+                        editor.on_load_bilingual_subtitles(&LoadBilingualSubtitles, window, cx)
+                    },
+                },
                 Sep,
                 Item {
                     label: "Save Subtitles",

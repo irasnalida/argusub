@@ -1289,6 +1289,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_play_current_line))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_open_subtitles))
+            .on_action(cx.listener(Self::on_load_bilingual_subtitles))
             .on_action(cx.listener(Self::on_new_subtitles))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_save_subtitles))
