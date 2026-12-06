@@ -618,6 +618,26 @@ impl Editor {
                 }),
             ))
             .child(context_item(
+                ("cue-menu-copy-source", 10),
+                "Copy Source Text",
+                "",
+                has_selection,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.copy_cue_text(CueField::Source, window, cx);
+                }),
+            ))
+            .child(context_item(
+                ("cue-menu-copy-translation", 11),
+                "Copy Translation Text",
+                "",
+                has_selection,
+                cx.listener(|this, _, window, cx| {
+                    this.row_menu = None;
+                    this.copy_cue_text(CueField::Translation, window, cx);
+                }),
+            ))
+            .child(context_item(
                 ("cue-menu-cut", 5),
                 "Cut Lines",
                 "Ctrl+X",

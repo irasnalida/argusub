@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use gpui_kit::{ClipboardItem, Context, Modifiers, Window};
 
 use crate::{
-    subtitles::{Cue, DEFAULT_STYLE_NAME, TextChoice, format_ts},
+    subtitles::{Cue, CueField, DEFAULT_STYLE_NAME, TextChoice, format_ts},
     trace::trace,
 };
 
@@ -335,6 +335,38 @@ impl Editor {
         self.status = format!("Copied {count} line(s)").into();
         cx.notify();
         true
+    }
+
+    /// Copies only the selected rows' text for one cue field.
+    pub(super) fn copy_cue_text(
+        &mut self,
+        field: CueField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.selected_row_ids();
+        let lines: Vec<String> = self
+            .cues
+            .iter()
+            .filter(|cue| ids.contains(&cue.id))
+            .map(|cue| cue.editor_text(field))
+            .collect();
+        if lines.is_empty() {
+            self.status = "Select a line to copy".into();
+            cx.notify();
+            return;
+        }
+
+        let count = lines.len();
+        cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\r\n")));
+        trace!("row: copied {count} {} text line(s)", field.label());
+        self.focus_table(window, cx);
+        self.status = format!(
+            "Copied {count} {} text line(s)",
+            field.label().to_ascii_lowercase()
+        )
+        .into();
+        cx.notify();
     }
 
     pub(super) fn cut_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
