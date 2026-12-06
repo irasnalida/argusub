@@ -58,6 +58,9 @@ impl NumberInput {
         self.value
     }
 
+    /// Replaces the value without emitting [`NumberChanged`]. Callers can push
+    /// derived values back into the input without re-triggering their own
+    /// change handlers.
     pub fn set_value(&mut self, value: i32, cx: &mut Context<Self>) {
         let value = value.clamp(self.min, self.max);
         if self.value == Some(value) {

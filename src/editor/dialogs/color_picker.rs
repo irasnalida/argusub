@@ -236,7 +236,6 @@ pub(in crate::editor) struct ColorPickerWindow {
     alpha: Entity<NumberInput>,
     ass_field: HexField,
     html_field: HexField,
-    syncing_inputs: bool,
     drag: Option<DragTarget>,
     spectrum_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
     axis_bounds: Arc<BoundsMutex<Bounds<Pixels>>>,
@@ -346,7 +345,6 @@ impl ColorPickerWindow {
             alpha,
             ass_field: HexField::new(ass_input),
             html_field: HexField::new(html_input),
-            syncing_inputs: false,
             drag: None,
             spectrum_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
             axis_bounds: Arc::new(BoundsMutex::new(Bounds::default())),
@@ -372,9 +370,6 @@ impl ColorPickerWindow {
         value: Option<i32>,
         cx: &mut Context<Self>,
     ) {
-        if self.syncing_inputs {
-            return;
-        }
         let Some(value) = value else {
             return;
         };
@@ -389,9 +384,6 @@ impl ColorPickerWindow {
     }
 
     fn on_alpha_changed(&mut self, value: Option<i32>, cx: &mut Context<Self>) {
-        if self.syncing_inputs {
-            return;
-        }
         let Some(value) = value else {
             return;
         };
@@ -406,9 +398,6 @@ impl ColorPickerWindow {
     }
 
     fn on_ass_text_changed(&mut self, cx: &mut Context<Self>) {
-        if self.syncing_inputs {
-            return;
-        }
         let current_alpha = self.color.a;
         let Some(parsed) = self.ass_field.read_user_edit(cx, |text| {
             let mut parsed = AssColor::parse(text)?;
@@ -424,9 +413,6 @@ impl ColorPickerWindow {
     }
 
     fn on_html_text_changed(&mut self, cx: &mut Context<Self>) {
-        if self.syncing_inputs {
-            return;
-        }
         let current_alpha = self.color.a;
         let Some(parsed) = self
             .html_field
@@ -490,8 +476,9 @@ impl ColorPickerWindow {
         update_html: bool,
         cx: &mut Context<Self>,
     ) {
-        self.syncing_inputs = true;
         let color = self.color;
+        // `TextInput`/`NumberInput::set_value` are silent by contract, so these
+        // writes cannot re-enter the change handlers above.
         self.red
             .update(cx, |input, cx| input.set_value(i32::from(color.r), cx));
         self.green
@@ -506,7 +493,6 @@ impl ColorPickerWindow {
         if update_html {
             self.html_field.set_canonical(format_html_hex(color), cx);
         }
-        self.syncing_inputs = false;
     }
 
     fn axis_coords(&self) -> (f32, f32, f32) {
