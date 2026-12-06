@@ -213,11 +213,11 @@ impl Editor {
     pub(super) fn on_file_drop(
         &mut self,
         paths: &ExternalPaths,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let dropped = paths.paths();
-        let Some((path, kind)) = file_drop::first_supported(dropped) else {
+        let Some((path, _kind)) = file_drop::first_supported(dropped) else {
             let name = dropped
                 .first()
                 .and_then(|path| path.file_name())
@@ -233,17 +233,10 @@ impl Editor {
 
         trace!("drop: {}", path.display());
         self.pending_drop = Some(path);
-        // A video drop keeps the loaded subtitles; only a subtitle replaces the
-        // document and therefore needs the unsaved-changes prompt.
-        if kind == file_drop::FileKind::Subtitles && self.modified {
-            self.prompt_unsaved_activated(super::unsaved::PendingAction::OpenDropped, window, cx);
-        } else {
-            self.open_pending_drop(cx);
-        }
+        self.open_pending_drop(cx);
     }
 
-    /// Opens the file from the latest drop after the current update unwinds,
-    /// so a prompt or save can run first and no entity is re-entered.
+    /// Opens the file from the latest drop after the current update unwinds.
     pub(super) fn open_pending_drop(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.pending_drop.take() else {
             return;
@@ -260,7 +253,7 @@ impl Editor {
     fn open_dropped(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match file_drop::classify(&path) {
             file_drop::FileKind::Video => self.open(path, window, cx),
-            file_drop::FileKind::Subtitles => self.open_subtitles(path, window, cx),
+            file_drop::FileKind::Subtitles => self.open_dropped_subtitle(path, window, cx),
             file_drop::FileKind::Unsupported => {
                 self.status = format!("Unsupported file: {}", path.display()).into();
                 cx.notify();

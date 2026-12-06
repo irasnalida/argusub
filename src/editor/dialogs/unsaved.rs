@@ -21,7 +21,6 @@ const PANEL_H: f32 = 180.;
 pub(in crate::editor) enum PendingAction {
     NewSubtitles,
     ApplyLoadedSubtitles,
-    OpenDropped,
     Exit,
 }
 
@@ -274,7 +273,6 @@ impl Editor {
                 self.pending_drop = None;
                 self.apply_pending_loaded_now(cx);
             }
-            PendingAction::OpenDropped => self.open_pending_drop(cx),
             PendingAction::Exit => {
                 self.pending_drop = None;
                 self.allow_close = true;

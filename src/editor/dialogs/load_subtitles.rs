@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{
     Bounds, Context, IntoElement, PathPromptOptions, Point, Render, SharedString, Size,
@@ -19,6 +20,8 @@ use crate::ui::{
 
 const PANEL_W: f32 = 540.;
 const PANEL_H: f32 = 360.;
+const DROP_PANEL_W: f32 = 440.;
+const DROP_PANEL_H: f32 = 220.;
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -392,6 +395,118 @@ impl Render for LoadSubtitlesWindow {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DroppedRole {
+    Source,
+    Translation,
+}
+
+pub(in crate::editor) struct DroppedSubtitlesWindow {
+    editor: WeakEntity<Editor>,
+    path: PathBuf,
+}
+
+impl DroppedSubtitlesWindow {
+    fn new(editor: WeakEntity<Editor>, path: PathBuf) -> Self {
+        Self { editor, path }
+    }
+
+    fn choose(&mut self, role: DroppedRole, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            window.remove_window();
+            return;
+        };
+        let path = self.path.clone();
+        editor.update(cx, |editor, cx| match role {
+            DroppedRole::Source => {
+                editor.load_subtitles_from_dialog(Some(path), None, AlignMode::CueOrder, cx);
+            }
+            DroppedRole::Translation => {
+                editor.load_subtitles_from_dialog(None, Some(path), AlignMode::CueOrder, cx);
+            }
+        });
+        window.remove_window();
+    }
+}
+
+impl Render for DroppedSubtitlesWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let file = self.path.display().to_string();
+        let body = div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(TEXT))
+                    .child("Where should this subtitle go?"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_DIM))
+                    .overflow_hidden()
+                    .child(file),
+            );
+
+        let footer = div()
+            .h(px(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .px_4()
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .child(dialog_button(
+                "drop-subtitles-cancel",
+                "Cancel".into(),
+                false,
+                false,
+                cx.listener(|_, _, window, _| window.remove_window()),
+            ))
+            .child(dialog_button(
+                "drop-subtitles-source",
+                "Source".into(),
+                false,
+                false,
+                cx.listener(|this, _, window, cx| this.choose(DroppedRole::Source, window, cx)),
+            ))
+            .child(dialog_button(
+                "drop-subtitles-translation",
+                "Translation".into(),
+                true,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.choose(DroppedRole::Translation, window, cx)
+                }),
+            ));
+
+        div()
+            .id("drop-subtitles-window")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family(UI_FONT)
+            .child(
+                WindowTitleBar::new("Load Dropped Subtitle")
+                    .caption_buttons(CaptionButtons::close_only())
+                    .title_alignment(TitleAlignment::Start)
+                    .render(window),
+            )
+            .child(body)
+            .child(footer)
+    }
+}
+
 impl Editor {
     /// Opens the Load Subtitles dialog, focusing it if it is already open.
     pub(in crate::editor) fn open_load_subtitles(
@@ -445,6 +560,92 @@ impl Editor {
             Ok(handle) => self.load_subtitles_window = Some(handle),
             Err(error) => {
                 self.status = format!("Error opening the Load Subtitles dialog: {error:#}").into();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks where a subtitle dropped on the editor should be loaded.
+    pub(in crate::editor) fn open_dropped_subtitle(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.activate_window();
+        let handle = self.main_window;
+        let editor = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.show_dropped_subtitle(path, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn show_dropped_subtitle(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.drop_subtitles_window {
+            let next = path.clone();
+            if handle
+                .update(cx, |view, window, cx| {
+                    view.path = next;
+                    window.activate_window();
+                    cx.notify();
+                })
+                .is_ok()
+            {
+                return;
+            }
+            self.drop_subtitles_window = None;
+        }
+
+        let parent = window.bounds();
+        let x = f32::from(parent.origin.x) + (f32::from(parent.size.width) - DROP_PANEL_W) / 2.0;
+        let y = f32::from(parent.origin.y) + (f32::from(parent.size.height) - DROP_PANEL_H) / 2.0;
+        let bounds = Bounds {
+            origin: Point {
+                x: px(x.max(0.0)),
+                y: px(y.max(0.0)),
+            },
+            size: Size {
+                width: px(DROP_PANEL_W),
+                height: px(DROP_PANEL_H),
+            },
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Load Dropped Subtitle".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            focus: true,
+            show: true,
+            kind: WindowKind::Dialog,
+            is_resizable: false,
+            is_minimizable: false,
+            ..Default::default()
+        };
+
+        let editor = cx.weak_entity();
+        let result = cx.open_window(options, move |_window, cx| {
+            cx.new(|_| DroppedSubtitlesWindow::new(editor, path))
+        });
+        match result {
+            Ok(handle) => self.drop_subtitles_window = Some(handle),
+            Err(error) => {
+                self.status =
+                    format!("Error opening the dropped subtitle dialog: {error:#}").into();
             }
         }
         cx.notify();

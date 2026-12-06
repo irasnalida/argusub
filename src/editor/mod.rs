@@ -162,6 +162,8 @@ pub struct Editor {
     paste_over_window: Option<WindowHandle<paste_over::PasteOverWindow>>,
     /// The Load Subtitles dialog, while it is open.
     load_subtitles_window: Option<WindowHandle<load_subtitles::LoadSubtitlesWindow>>,
+    /// Role chooser for a subtitle dropped onto the editor.
+    drop_subtitles_window: Option<WindowHandle<load_subtitles::DroppedSubtitlesWindow>>,
     /// Fields checked in the last Paste Over pass, kept for the session.
     paste_over_fields: paste_over::FieldMask,
     /// Merged subtitle document waiting for the unsaved-changes prompt.
@@ -436,6 +438,13 @@ impl Editor {
                     cx.notify();
                 }
                 if editor
+                    .drop_subtitles_window
+                    .is_some_and(|handle| handle.window_id() == window_id)
+                {
+                    editor.drop_subtitles_window = None;
+                    cx.notify();
+                }
+                if editor
                     .unsaved_window
                     .is_some_and(|handle| handle.window_id() == window_id)
                 {
@@ -538,6 +547,7 @@ impl Editor {
             shift_times_window: None,
             paste_over_window: None,
             load_subtitles_window: None,
+            drop_subtitles_window: None,
             paste_over_fields: paste_over::default_fields(),
             pending_loaded_subtitles: None,
             unsaved_window: None,
