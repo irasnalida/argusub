@@ -395,7 +395,11 @@ impl ColorPickerWindow {
         let Some(value) = value else {
             return;
         };
-        self.color.a = value.clamp(0, 255) as u8;
+        let alpha = value.clamp(0, 255) as u8;
+        if self.color.a == alpha {
+            return;
+        }
+        self.color.a = alpha;
         self.sync_inputs(cx);
         (self.on_change)(self.color, cx);
         cx.notify();
@@ -452,8 +456,8 @@ impl ColorPickerWindow {
         emit_change: bool,
         cx: &mut Context<Self>,
     ) {
-        let rgb_changed =
-            next.r != self.color.r || next.g != self.color.g || next.b != self.color.b;
+        let previous = self.color;
+        let rgb_changed = next.r != previous.r || next.g != previous.g || next.b != previous.b;
         self.color = next;
         if rgb_changed {
             let (h, s, v) = rgb_to_hsv(next.r, next.g, next.b);
@@ -470,7 +474,7 @@ impl ColorPickerWindow {
             );
         }
         self.sync_selected_inputs(update_ass, update_html, cx);
-        if emit_change {
+        if emit_change && self.color != previous {
             (self.on_change)(self.color, cx);
         }
         cx.notify();
@@ -545,6 +549,7 @@ impl ColorPickerWindow {
     }
 
     fn apply_xyz(&mut self, x: f32, y: f32, z: f32, cx: &mut Context<Self>) {
+        let previous = self.color;
         match self.mode {
             SpectrumMode::HsvH => self.hsv = (z * 360.0, x, y),
             SpectrumMode::HsvS => self.hsv = (x * 360.0, z, y),
@@ -598,7 +603,9 @@ impl ColorPickerWindow {
         }
 
         self.sync_inputs(cx);
-        (self.on_change)(self.color, cx);
+        if self.color != previous {
+            (self.on_change)(self.color, cx);
+        }
         cx.notify();
     }
 
