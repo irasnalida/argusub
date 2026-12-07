@@ -8,7 +8,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    subtitles::{Cue, CueField, format_ts},
+    ass::format_ass_ts,
+    subtitles::{Cue, CueField},
     theme::*,
     trace::trace,
     ui::{context_item, context_separator},
@@ -20,16 +21,16 @@ use super::{
 };
 
 // Cue table columns. Shared by the header and the rows so they stay aligned.
-const COL_INDEX_W: f32 = 40.;
-const COL_START_W: f32 = 110.;
-const COL_END_W: f32 = 110.;
+const COL_INDEX_W: f32 = 36.;
+const COL_START_W: f32 = 96.;
+const COL_END_W: f32 = 96.;
 const COL_STYLE_W: f32 = 64.;
 const COL_CPS_W: f32 = 32.;
 
 const HEADER_FONT_SIZE: f32 = 11.;
 const HEADER_H: f32 = 24.;
-const ROW_H: f32 = 30.;
-const ROW_FONT_SIZE: f32 = 14.;
+const ROW_H: f32 = 28.;
+const ROW_FONT_SIZE: f32 = 13.;
 
 /// Which rows of `CueTableView` need to be re-formatted on the next sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,8 +101,8 @@ impl CueTableRow {
             id: cue.id,
             start_ms: cue.start_ms,
             end_ms: cue.end_ms,
-            start_ts: SharedString::from(format_ts(cue.start_ms)),
-            end_ts: SharedString::from(format_ts(cue.end_ms)),
+            start_ts: SharedString::from(format_ass_ts(cue.start_ms)),
+            end_ts: SharedString::from(format_ass_ts(cue.end_ms)),
             style: SharedString::from(cue.style.clone()),
             cps,
             source: SharedString::from(source),

@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use gpui_kit::{ClipboardItem, Context, Modifiers, Window};
 
 use crate::{
-    subtitles::{Cue, CueField, DEFAULT_STYLE_NAME, TextChoice, format_ts},
+    ass::format_ass_ts,
+    subtitles::{Cue, CueField, DEFAULT_STYLE_NAME, TextChoice},
     trace::trace,
 };
 
@@ -299,7 +300,7 @@ impl Editor {
         );
         self.refresh_ass_after_edit(CueTableDirty::from_indices(dirty), cx);
         let edge = if start { "start" } else { "end" };
-        let time = format_ts(now);
+        let time = format_ass_ts(now);
         self.status = if ids.len() == 1 {
             format!("Set {edge} to {time}").into()
         } else {
