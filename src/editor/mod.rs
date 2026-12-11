@@ -209,6 +209,9 @@ pub struct Editor {
     /// A style change rewrote cue text; reload the cue editor on the next render.
     cue_editor_stale: bool,
     video_display_size: Option<(f32, f32)>,
+    /// The window scale the display size is laid out for, so zoom stays relative
+    /// to the source's physical pixels like Aegisub.
+    video_scale_factor: f32,
     /// The active visual typesetting tool.
     pub(in crate::editor) visual_tool: tools::visual_tool::VisualTool,
     /// Pointer position over the video, in video-local display pixels.
@@ -571,6 +574,7 @@ impl Editor {
             pending_cue_selection: None,
             cue_editor_stale: false,
             video_display_size: None,
+            video_scale_factor: 1.0,
             visual_tool: tools::visual_tool::VisualTool::default(),
             visual_hover: None,
             visual_shift: false,
@@ -744,10 +748,11 @@ impl Editor {
     pub(crate) fn playback_slots_for(
         state: WorkspaceLayoutState,
         viewport: Size<Pixels>,
+        scale_factor: f32,
     ) -> PlaybackSlots {
-        let display_size = state
-            .video_display_size
-            .or_else(|| video_pane::initial_display_size(viewport, state.video_source_size));
+        let display_size = state.video_display_size.or_else(|| {
+            video_pane::initial_display_size(viewport, state.video_source_size, scale_factor)
+        });
         let layout = video_pane::VideoPaneLayout::new(viewport, display_size);
         let controls_h = GLOBAL_H + TRANSPORT_H;
         let controls_y =
@@ -1238,6 +1243,9 @@ impl Render for Editor {
         }
 
         let viewport = window.viewport_size();
+        // The zoom is relative to the source's physical pixels; remember the
+        // window scale so event handlers that resize the video can match it.
+        self.video_scale_factor = window.scale_factor();
 
         // Size the video once, the first time it is shown; later window
         // resizes never change this size. This mirrors Aegisub's fixed-size
@@ -1246,8 +1254,11 @@ impl Render for Editor {
         if self.video_display_size.is_none()
             && let Some(player) = &self.player
         {
-            self.video_display_size =
-                video_pane::initial_display_size(viewport, player.video_size());
+            self.video_display_size = video_pane::initial_display_size(
+                viewport,
+                player.video_size(),
+                self.video_scale_factor,
+            );
         }
         let layout = video_pane::VideoPaneLayout::new(viewport, self.video_display_size);
         self.sync_workspace_layout(cx);

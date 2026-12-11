@@ -101,9 +101,8 @@ impl Editor {
 
     /// The video zoom, derived from the pane size and the source's size.
     fn video_zoom(&self) -> Option<f32> {
-        let (source_w, _) = self.player.as_ref()?.video_size();
-        let (display_w, _) = self.video_display_size?;
-        (source_w > 0).then_some(display_w / source_w as f32)
+        let source = self.player.as_ref()?.video_size();
+        video_pane::display_zoom(source, self.video_display_size?, self.video_scale_factor)
     }
 
     /// Applies a zoom choice from the transport dropdown.
@@ -140,7 +139,8 @@ impl Editor {
         let Some((width, height)) = self.player.as_ref().map(|player| player.video_size()) else {
             return;
         };
-        let Some(size) = video_pane::zoomed_size((width, height), zoom) else {
+        let Some(size) = video_pane::zoomed_size((width, height), zoom, self.video_scale_factor)
+        else {
             return;
         };
         self.video_display_size = Some(size);

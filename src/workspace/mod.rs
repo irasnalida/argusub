@@ -45,7 +45,7 @@ impl Render for WorkspaceView {
 
         let viewport = window.viewport_size();
         let layout_state = self.layout.read(cx).state();
-        let slots = Editor::playback_slots_for(layout_state, viewport);
+        let slots = Editor::playback_slots_for(layout_state, viewport, window.scale_factor());
         let controls = div()
             .absolute()
             .left(px(0.))

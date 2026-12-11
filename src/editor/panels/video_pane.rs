@@ -16,8 +16,8 @@ use crate::{ocr::OcrArea, subtitles::Cue, theme::*, trace::trace};
 
 use super::Editor;
 pub(in crate::editor) use super::video_layout::{
-    VIDEO_ZOOM_STEP, VideoPaneLayout, initial_display_size, zoom_at, zoom_index, zoom_labels,
-    zoomed_size,
+    VIDEO_ZOOM_STEP, VideoPaneLayout, display_zoom, initial_display_size, zoom_at, zoom_index,
+    zoom_labels, zoomed_size,
 };
 use crate::editor::{CueTableDirty, model::cue_index::DisplayWindow};
 /// Aegisub's default `Colour/Visual Tools/*` colours.
@@ -3449,7 +3449,7 @@ mod tests {
     #[test]
     fn hd_video_in_small_window_quarters_the_zoom() {
         assert_eq!(
-            initial_display_size(view(1280., 820.), (1920, 1080)),
+            initial_display_size(view(1280., 820.), (1920, 1080), 1.0),
             Some((480., 270.))
         );
     }
@@ -3457,7 +3457,7 @@ mod tests {
     #[test]
     fn hd_video_in_hd_window_halves_the_zoom() {
         assert_eq!(
-            initial_display_size(view(1920., 1080.), (1920, 1080)),
+            initial_display_size(view(1920., 1080.), (1920, 1080), 1.0),
             Some((960., 540.))
         );
     }
@@ -3465,14 +3465,25 @@ mod tests {
     #[test]
     fn small_video_keeps_its_native_size() {
         assert_eq!(
-            initial_display_size(view(1280., 820.), (640, 480)),
+            initial_display_size(view(1280., 820.), (640, 480), 1.0),
             Some((640., 480.))
         );
     }
 
     #[test]
     fn missing_source_size_has_no_display_size() {
-        assert_eq!(initial_display_size(view(1280., 820.), (0, 0)), None);
+        assert_eq!(initial_display_size(view(1280., 820.), (0, 0), 1.0), None);
+    }
+
+    #[test]
+    fn zoom_stays_relative_to_source_pixels_on_scaled_displays() {
+        // A 125% window must not draw the 37.5% video 25% larger.
+        assert_eq!(
+            initial_display_size(view(1920., 1080.), (1920, 1080), 1.25),
+            Some((768., 432.))
+        );
+        assert_eq!(zoomed_size((1920, 816), 0.5, 1.25), Some((768., 326.)));
+        assert_eq!(display_zoom((1920, 816), (768., 326.), 1.25), Some(0.5));
     }
 
     #[test]
@@ -3487,8 +3498,8 @@ mod tests {
         assert_eq!(zoom_index(3.0), 23);
         assert_eq!(zoom_index(4.0), 23);
 
-        assert_eq!(zoomed_size((1920, 816), 0.5), Some((960., 408.)));
-        assert_eq!(zoomed_size((0, 0), 0.5), None);
+        assert_eq!(zoomed_size((1920, 816), 0.5, 1.0), Some((960., 408.)));
+        assert_eq!(zoomed_size((0, 0), 0.5, 1.0), None);
 
         assert_eq!(zoom_labels().len(), VIDEO_ZOOM_LEVELS);
         assert_eq!(zoom_labels()[0], "12.5%");

@@ -25,16 +25,10 @@ pub(in crate::editor) const MIN_TABLE_H: f32 = 0.;
 pub(in crate::editor) fn initial_display_size(
     view: Size<Pixels>,
     source: (u32, u32),
+    scale_factor: f32,
 ) -> Option<(f32, f32)> {
-    let (source_w, source_h) = source;
-    if source_w == 0 || source_h == 0 {
-        return None;
-    }
     let zoom = initial_zoom(view, source);
-    Some((
-        (source_w as f32 * zoom).round(),
-        (source_h as f32 * zoom).round(),
-    ))
+    zoomed_size(source, zoom, scale_factor)
 }
 
 /// Aegisub's `FrameMain::OnVideoOpen` zoom reduction: quarter the zoom when the
@@ -66,16 +60,36 @@ pub(in crate::editor) fn zoom_index(zoom: f32) -> usize {
         as usize
 }
 
-/// The video's display size at `zoom`, for the pane and the swap chain.
-pub(in crate::editor) fn zoomed_size(source: (u32, u32), zoom: f32) -> Option<(f32, f32)> {
+/// The video's display size at `zoom`, in logical pixels, for the pane and the
+/// swap chain.
+///
+/// Aegisub's zoom is relative to the source's native (physical) pixels, so a
+/// 50% zoom draws a 1920-wide source 960 physical pixels wide. GPUI lays the
+/// pane out in logical pixels, so divide by the window scale; otherwise the
+/// video would grow by the display's scaling factor (e.g. 25% at 125%).
+pub(in crate::editor) fn zoomed_size(
+    source: (u32, u32),
+    zoom: f32,
+    scale_factor: f32,
+) -> Option<(f32, f32)> {
     if source.0 == 0 || source.1 == 0 {
         return None;
     }
     let zoom = zoom.clamp(MIN_VIDEO_ZOOM, VIDEO_ZOOM_LEVELS as f32 * VIDEO_ZOOM_STEP);
+    let scale = scale_factor.max(f32::EPSILON);
     Some((
-        (source.0 as f32 * zoom).round(),
-        (source.1 as f32 * zoom).round(),
+        (source.0 as f32 * zoom / scale).round(),
+        (source.1 as f32 * zoom / scale).round(),
     ))
+}
+
+/// The zoom a logical display size represents, matching `zoomed_size`.
+pub(in crate::editor) fn display_zoom(
+    source: (u32, u32),
+    display: (f32, f32),
+    scale_factor: f32,
+) -> Option<f32> {
+    (source.0 > 0).then(|| display.0 * scale_factor / source.0 as f32)
 }
 
 /// The dropdown's labels, matching Aegisub's 12.5% steps.
